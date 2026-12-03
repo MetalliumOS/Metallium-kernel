@@ -19,7 +19,7 @@ a build without `DESKTOP` is the same as before.
 The desktop's crate `metallium-desktop-boot` exports one function:
 
 ```rust
-pub fn metallium_desktop_run(display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, manager: u32, power: u64) -> !
+pub fn metallium_desktop_run(display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, manager: u32, power: u64, control: u64) -> !
 ```
 
 The screen task calls it instead of starting the console, and never gets control back. The arguments are plain integers, so the OS needs
@@ -33,6 +33,7 @@ none of the desktop's types:
 | `framebuffer`, `fb_handle` | slot of the scanout buffer's memory capability, and the handle to map it at (`metallium_driver_rt::mem_map`, `va`) |
 | `manager` | the program manager's task id, 0 if there is none |
 | `power` | slot of the power right (`R_POWER`), 0 if there is none |
+| `control` | slot of a send capability to the program manager's control endpoint (`docs/PROGRAMS.md`: `INSTALL`, `START`, `STATE`, ...), 0 if there is none: how a desktop starts programs |
 
 If there is no display endpoint (no program manager) the console runs instead.
 
