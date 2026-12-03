@@ -30,8 +30,10 @@ QEMU_USB_INPUT := -device qemu-xhci,id=xhci -device usb-kbd,id=kbd0,bus=xhci.0 -
 # a hub with seven keyboards, a keyboard and a tablet beside it: ten devices (the driver used to take six)
 QEMU_USB_MANY_INPUT := -device qemu-xhci,id=xhci -device usb-hub,id=hub1,bus=xhci.0,port=1 -device usb-kbd,id=kbd1,bus=xhci.0,port=1.1 -device usb-kbd,id=kbd2,bus=xhci.0,port=1.2 -device usb-kbd,id=kbd3,bus=xhci.0,port=1.3 -device usb-kbd,id=kbd4,bus=xhci.0,port=1.4 -device usb-kbd,id=kbd5,bus=xhci.0,port=1.5 -device usb-kbd,id=kbd6,bus=xhci.0,port=1.6 -device usb-kbd,id=kbd7,bus=xhci.0,port=1.7 -device usb-kbd,id=kbd0,bus=xhci.0,port=2 -device usb-tablet,id=tab0,bus=xhci.0,port=3
 QEMU_USB_HUB_INPUT := -device qemu-xhci,id=xhci -device usb-hub,id=hub1,bus=xhci.0,port=1 -device usb-kbd,id=kbd0,bus=xhci.0,port=1.1 -device usb-tablet,id=tab0,bus=xhci.0,port=1.2
+# SCREEN=540x1170: a phone held upright (the display driver and QEMU's display follow; default 1024x768)
+SCREEN ?=
 QEMU_DEV := -drive if=none,id=d0,file=$(DISK),format=raw -device virtio-blk-pci,drive=d0,disable-legacy=on,iommu_platform=on \
-            -device virtio-gpu-pci,disable-legacy=on,iommu_platform=on,xres=1024,yres=768 \
+            -device virtio-gpu-pci,disable-legacy=on,iommu_platform=on,xres=$(or $(word 1,$(subst x, ,$(SCREEN))),1024),yres=$(or $(word 2,$(subst x, ,$(SCREEN))),768) \
             $(QEMU_INPUT) \
             -netdev user,id=n0,hostfwd=tcp:127.0.0.1:$(NET_FWD_PORT)-:7777 -device virtio-net-pci,netdev=n0,disable-legacy=on,iommu_platform=on \
             -device virtio-rng-pci,disable-legacy=on,iommu_platform=on
@@ -133,7 +135,7 @@ USER_RUSTFLAGS := RUSTFLAGS="-C relocation-model=pic $(DESKTOP_FLAGS) $(GREETER_
 endif
 
 user:
-	cd user && $(USER_RUSTFLAGS) cargo build --release
+	cd user && $(if $(SCREEN),METALLIUM_SCREEN=$(SCREEN) )$(USER_RUSTFLAGS) cargo build --release
 	mkdir -p user/build
 	cp $(USER_ELF) user/build/user.elf
 

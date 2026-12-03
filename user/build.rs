@@ -5,4 +5,5 @@ fn main() {
         println!("cargo:rustc-link-arg={a}");
     }
     println!("cargo:rerun-if-changed=link.ld");
+    println!("cargo:rerun-if-env-changed=METALLIUM_SCREEN");
 }

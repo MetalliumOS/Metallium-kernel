@@ -9,8 +9,36 @@ use metallium_driver_rt::virtio;
 use metallium_driver_rt::*;
 
 /// The screen size: a property of the machine's display, so it lives with its driver, not in the protocol (a board gives its own).
-pub const W: usize = 1024;
-pub const H: usize = 768;
+/// `make run-window SCREEN=540x1170` builds for another size (a phone held upright); the default is 1024x768. The kernel's framebuffers hold 768 pages.
+const SIZE: (usize, usize) = parse_size(option_env!("METALLIUM_SCREEN"));
+pub const W: usize = SIZE.0;
+pub const H: usize = SIZE.1;
+const _: () = assert!(W * H * 4 <= 768 * 4096, "the screen does not fit the kernel's framebuffer (768 pages)");
+
+const fn parse_size(s: Option<&str>) -> (usize, usize) {
+    let Some(s) = s else { return (1024, 768) };
+    let b = s.as_bytes();
+    let (mut w, mut h, mut i, mut after_x) = (0usize, 0usize, 0, false);
+    while i < b.len() {
+        match b[i] {
+            b'x' => after_x = true,
+            d @ b'0'..=b'9' => {
+                if after_x {
+                    h = h * 10 + (d - b'0') as usize
+                } else {
+                    w = w * 10 + (d - b'0') as usize
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if w == 0 || h == 0 {
+        (1024, 768)
+    } else {
+        (w, h)
+    }
+}
 const FB_BYTES: usize = W * H * 4;
 const WATCHDOG_TICKS: u64 = 500;
 
