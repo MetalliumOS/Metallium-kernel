@@ -1,8 +1,7 @@
-# Mimbo-OS
+# Metallium-OS
 
-A mobile operating system, written in Rust, on a capability microkernel. Mimbo-OS starts from the Metallium-OS kernel as it was
-before the KDE Plasma port (no POSIX layer, nothing built for porting Linux desktop software) and grows it into a general-purpose OS
-for phones and tablets, with its own shell, toolkit and settings, and without KDE or a POSIX layer.
+A mobile operating system, written in Rust, on a capability microkernel. Metallium-OS is a general-purpose OS for phones and tablets,
+with its own shell, toolkit and settings, and without KDE or a POSIX layer.
 
 > **Status: early.** What exists today is the kernel and the userspace described in the sections below (it boots on QEMU `virt`).
 > Everything in "Where this is going" is a plan, not something that exists yet.
@@ -16,12 +15,12 @@ first example of that split).
 | piece | what it is |
 |---|---|
 | **Shell** | A Metro-style shell: a start screen of live tiles, a typography-led design with flat colour and motion instead of chrome, swipe navigation between a start screen and an app list, an app bar, a lock screen and an action centre for notifications. Inspired by Microsoft's Metro design language; not affiliated with Microsoft. |
-| **Metro GUI toolkit** | The toolkit the shell and every app use: tiles, panoramic and pivot pages, lists, app bars, text, transitions. Written for Mimbo-OS from the start, on the capability IPC the kernel provides. Built on `metallium-gfx` (drawing) and `metallium-input` (touch events and the gesture recogniser: tap, context menu, pan, fling, pinch), which exist today. |
+| **Metro GUI toolkit** | The toolkit the shell and every app use: tiles, panoramic and pivot pages, lists, app bars, text, transitions. Written for Metallium-OS from the start, on the capability IPC the kernel provides. Built on `metallium-gfx` (drawing) and `metallium-input` (touch events and the gesture recogniser: tap, context menu, pan, fling, pinch), which exist today. |
 | **Settings app** | One place for every setting a mobile device has: airplane mode, Wi-Fi, Bluetooth, mobile data, display (brightness, rotation, scaling, night light), sound and haptics, notifications, battery and power saver, storage, location, accounts, screen lock and biometrics, encryption, date, time, language and keyboard, accessibility, updates and "about". |
 | **Per-app capabilities** | The settings app also shows, for each app, the capabilities it was granted (files, network, camera, microphone, location, contacts, background running, and so on). A person can revoke a grant, turn it into "ask every time" or a time-limited grant, and see which apps used what and when. This builds on what the kernel already has: capability tables, `CAP_GRANT` / `CAP_REVOKE`, and the signed program package format (`docs/PROGRAMS.md`). The kernel enforces; the settings app is the human face of it. |
 
 **Deliberately not here:** a POSIX emulation layer (pipes, sockets, epoll and friends), mlibc and its toolchain, and KDE or Qt.
-Apps talk to the system through capability IPC and the Mimbo toolkit.
+Apps talk to the system through capability IPC and the Metro toolkit.
 
 ### Kernel work to bring over from Metallium-OS
 
