@@ -1,7 +1,7 @@
 # Metallium-OS
 
 A mobile operating system, written in Rust, on a capability microkernel. Metallium-OS is a general-purpose OS for phones and tablets,
-with its own shell, toolkit and settings, and without KDE or a POSIX layer.
+with its own shell, toolkit and settings.
 
 > **Status: early.** What exists today is the kernel and the userspace described in the sections below (it boots on QEMU `virt`).
 > Everything in "Where this is going" is a plan, not something that exists yet.
@@ -19,13 +19,11 @@ first example of that split).
 | **Settings app** | One place for every setting a mobile device has: airplane mode, Wi-Fi, Bluetooth, mobile data, display (brightness, rotation, scaling, night light), sound and haptics, notifications, battery and power saver, storage, location, accounts, screen lock and biometrics, encryption, date, time, language and keyboard, accessibility, updates and "about". |
 | **Per-app capabilities** | The settings app also shows, for each app, the capabilities it was granted (files, network, camera, microphone, location, contacts, background running, and so on). A person can revoke a grant, turn it into "ask every time" or a time-limited grant, and see which apps used what and when. This builds on what the kernel already has: capability tables, `CAP_GRANT` / `CAP_REVOKE`, and the signed program package format (`docs/PROGRAMS.md`). The kernel enforces; the settings app is the human face of it. |
 
-**Deliberately not here:** a POSIX emulation layer (pipes, sockets, epoll and friends), mlibc and its toolchain, and KDE or Qt.
 Apps talk to the system through capability IPC and the Metro toolkit.
 
-### Kernel work to bring over from Metallium-OS
+### Planned kernel work
 
-The Plasma port added several kernel features. Some were driven by porting but are ordinary features any OS needs. They were left out of
-this repository on purpose and will be brought over one at a time, each as its own small commit, after reading what it changed:
+Several kernel features are ordinary things any OS needs and are not here yet. They will be added one at a time, each as its own small commit:
 
 | feature | why a native OS wants it |
 |---|---|
@@ -34,8 +32,6 @@ this repository on purpose and will be brought over one at a time, each as its o
 | waiting on several endpoints at once | one loop for a window server, file server or any service with many clients |
 | `mmap` / `munmap` / `mprotect` and higher per-program limits | return memory to the system, guard pages, loading code; the limits are tunable numbers |
 | a larger, richer VFS | longer paths and more entries; to be reviewed before it is taken |
-
-Not taken: anything that exists only to emulate POSIX or to run Linux desktop software.
 
 ### Roadmap (rough order)
 
@@ -286,7 +282,7 @@ through the shared session, start 150 threads in a row and check that every fram
 
 ## The std-like layer
 `programs/src/` (the library `metallium_programs`) is what a Metallium-OS program links: a native API shaped like Rust's `std` where that
-fits, with no POSIX in it. `heap` is the allocator (a coalescing free list over `HEAP_GROW`), so `Vec`, `String`, `Box`,
+fits. `heap` is the allocator (a coalescing free list over `HEAP_GROW`), so `Vec`, `String`, `Box`,
 `BTreeMap` and `Arc` work; `io` has `Read`/`Write`, `stdin`/`stdout`/`stderr` (standard error is its own operation on the
 console endpoint) and `print!`/`println!`/`eprintln!`; `fs` has `File`, `OpenOptions`, `read`/`write`, `metadata`,
 `read_dir`, `create_dir`, `remove_*` over the VFS session (one lock, so threads share it safely); `thread` has `spawn`,
@@ -589,7 +585,7 @@ scripts, job control or tab completion); real SoC/mobile drivers; ARM CCA/RME re
 isolation here is plain EL0 + MMU); an IOMMU for devices other than the block device (only virtio-blk, virtio-gpu and the keyboard are
 behind the SMMU; the SMMU is driven with polling command completion, wired interrupts and stage 2
 only, with no ATS/PRI/MSI);
-POSIX semantics beyond the basics
+Filesystem semantics beyond the basics
 (no permissions, timestamps, hard links, mmap; `/data` holds at most 1024 files and directories, paths
 under 128 bytes, 4 KiB per IPC round trip); EROFS tail-packing, fragments/packed inodes, MicroLZMA and
 DEFLATE and ZSTD dictionaries -- such images are rejected, never
