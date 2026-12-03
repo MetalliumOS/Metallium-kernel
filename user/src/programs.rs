@@ -533,6 +533,8 @@ pub fn console_session() -> ! {
     // the consoles of the other ttys: when a user has logged in on one (its greeter did it), the session's manager is handed to that console, which starts on its own buffer
     // (and tty 0's: its console was started above; a logout there brings the greeter back, and the next login is handed over the same way)
     let (mut started, mut started0) = ([false; 3], true);
+    // the conductor's slot holding each console's session manager endpoint (0: none): released when the session ends, so a login does not leave a dead slot behind
+    let (mut held, mut held0) = ([0u64; 3], 0u64);
     loop {
         if let (Some(d), true) = (desk, with_sessions) {
             let (st, r) = call(29, [6, d, 0]);
@@ -540,6 +542,10 @@ pub fn console_session() -> ! {
             let (id, m, slot) = ((r[0] >> 8) & 0xFFFF, (r[0] >> 24) & 0xFFFF, (r[0] >> 40) & 0xFF);
             if started0 && !live {
                 started0 = false;
+                if held0 != 0 {
+                    svc(CAP_REVOKE, held0, 1, 0, 0, 0); // (the console's copy is derived from it and ends with the session anyway)
+                    held0 = 0;
+                }
                 println!("[client] tty 0: the session ended; the console is back at the greeter");
             } else if !started0 && live && m != 0 && slot != 0 {
                 let ctl = svc(5, slot, d, 0b101, 0, 0)[0] as i64;
@@ -547,6 +553,7 @@ pub fn console_session() -> ! {
                 let (st, _) = call(23, [crate::info::INFO_CONSOLE, ctl.max(0) as u64, w2]);
                 println!("[client] tty 0: session {id}'s program manager is task {m}, control endpoint in the console's slot {ctl}; its console started (status {st})");
                 started0 = true;
+                held0 = slot;
             }
         }
         for (i, &c) in tty_consoles.iter().enumerate() {
@@ -554,6 +561,10 @@ pub fn console_session() -> ! {
             let live = st == 0 && r[0] & 0xFF == 0;
             if started[i] && !live {
                 started[i] = false;
+                if held[i] != 0 {
+                    svc(CAP_REVOKE, held[i], 1, 0, 0, 0);
+                    held[i] = 0;
+                }
                 println!("[client] tty {}: the session ended; the console is back at the greeter", i + 1);
             }
             if started[i] || !live {
@@ -567,6 +578,7 @@ pub fn console_session() -> ! {
             let (st, _) = call(18 + i as u64, [crate::info::INFO_CONSOLE, ctl.max(0) as u64, m << 8]);
             println!("[client] tty {}: session {id}'s program manager is task {m}, control endpoint in the console's slot {ctl}; its console started (status {st})", i + 1);
             started[i] = true;
+            held[i] = slot;
         }
         sleep(20);
     }

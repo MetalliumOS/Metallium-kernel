@@ -79,6 +79,8 @@ DESKTOP_REPO := "https://github.com/anthonydarkoonx/metallium-os"
 DESKTOP_FLAGS := --cfg desktop --extern metallium_desktop_boot=$(DESKTOP_OUT)/libmetallium_desktop_boot.rlib $$(for d in $(DESKTOP_OUT)/deps $(DESKTOP_OUT)/build/*/*/out; do test -d $$d && printf -- '-L dependency=%s ' $$d; done)
 # The desktop's programs: its `os/` workspace builds them as position-independent programs; they are signed and put in the system image by
 # tools/mkmap.py (METALLIUM_EXTRA_PACKAGES) and installed by default through `/etc/program-defaults`.
+# (a desktop without an `os/` workspace has no programs of its own to build)
+ifneq ($(wildcard $(DESKTOP_DIR)/os/Cargo.toml),)
 DESKTOP_PKG := $(DESKTOP_DIR)/target-metallium-os/pkg
 export METALLIUM_EXTRA_PACKAGES := $(DESKTOP_PKG)
 DESKTOP_PIE := -C relocation-model=pic -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=-znorelro
@@ -94,13 +96,16 @@ desktop-programs:
 	cp $(DESKTOP_DIR)/os/packages/*.manifest $(DESKTOP_PKG)/packages/
 	cp $(DESKTOP_DIR)/os/defaults $(DESKTOP_PKG)/defaults
 disk: desktop-programs
+endif
 
 desktop-lib:
 	cp $(DESKTOP_DIR)/Cargo.lock $(DESKTOP_DIR)/Cargo.lock.metallium-os-bak
 	cd $(DESKTOP_DIR) && RUSTFLAGS='-C relocation-model=pic -Zembed-metadata=yes' cargo build --release --target $(TARGET) -p metallium-desktop-boot --target-dir target-metallium-os --config 'profile.release.lto="fat"' \
 	  --config 'patch.$(DESKTOP_REPO).metallium-driver-rt.path="$(CURDIR)/libs/metallium-driver-rt"' \
-	  --config 'patch.$(DESKTOP_REPO).metallium-gfx.path="$(CURDIR)/libs/metallium-gfx"'; rc=$$?; \
+	  --config 'patch.$(DESKTOP_REPO).metallium-gfx.path="$(CURDIR)/libs/metallium-gfx"' \
+	  --config 'patch.$(DESKTOP_REPO).metallium-input.path="$(CURDIR)/libs/metallium-input"'; rc=$$?; \
 	  mv $(DESKTOP_DIR)/Cargo.lock.metallium-os-bak $(DESKTOP_DIR)/Cargo.lock; exit $$rc
+	@touch user/src/main.rs # (cargo does not see the --extern library in RUSTFLAGS: without this a changed desktop would not be linked in)
 user: desktop-lib
 endif
 
@@ -120,6 +125,7 @@ greeter-lib:
 	  --config 'patch.$(GREETER_REPO).metallium-driver-rt.path="$(CURDIR)/libs/metallium-driver-rt"' \
 	  --config 'patch.$(GREETER_REPO).metallium-gfx.path="$(CURDIR)/libs/metallium-gfx"'; rc=$$?; \
 	  if [ -f $(GREETER_DIR)/Cargo.lock.metallium-os-bak ]; then mv $(GREETER_DIR)/Cargo.lock.metallium-os-bak $(GREETER_DIR)/Cargo.lock; fi; exit $$rc
+	@touch user/src/main.rs # (as for the desktop: a changed greeter must be linked in again)
 user: greeter-lib
 endif
 ifneq ($(DESKTOP)$(GREETER),)
