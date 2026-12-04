@@ -22,7 +22,7 @@ The desktop's crate `metallium-desktop-boot` exports one function:
 pub fn metallium_desktop_run(display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, manager: u32, power: u64, control: u64) -> !
 ```
 
-The screen task calls it instead of starting the console, and never gets control back. The arguments are plain integers, so the OS needs
+The screen task calls it instead of starting the console. It normally never gets control back; a desktop that has a Log out button (eclipse-shell) returns when the user chose it, and the screen task then ends the session (`LOGOUT`) and goes back to the greeter. A desktop's Switch user button asks the input driver (`INPUT_SWITCH`) for the next tty. The arguments are plain integers, so the OS needs
 none of the desktop's types:
 
 | Argument | Meaning |

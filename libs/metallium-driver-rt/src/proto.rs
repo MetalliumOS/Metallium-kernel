@@ -96,6 +96,9 @@ pub mod input {
     pub const INPUT_ASSIGN: u64 = 73;
     /// Which tty is in front (the driver switches on Ctrl+Alt+F1..F12 and tells the display driver): reply [tty, 0, 0].
     pub const INPUT_ACTIVE: u64 = 74;
+    /// Bring the next tty that has a screen to the front (what Ctrl+Alt+F<n> does, for a desktop's "switch user" button). Only a task of the tty in front may ask. Reply [0, tty, 0] when it
+    /// switched, [1, 0, 0] when there is nowhere to go.
+    pub const INPUT_SWITCH: u64 = 75;
 
     /// An input event, packed in a word: `kind` (low byte), `code` (next 16 bits), `value` (high 32 bits).
     pub mod ev {

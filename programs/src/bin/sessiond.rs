@@ -222,7 +222,9 @@ impl Svc {
                 return [E_FAILED, 0, 0];
             };
             cmd.files(true).scope(&home).quota(HOME_QUOTA).budget_pages(SESSION_PAGES);
-            cmd.give(ep.0 as u8, 0, 0b111).give(DISPLAY, 3, 0b101);
+            cmd.give(ep.0 as u8, 0, 0b111);
+            // (no display endpoint here: the console of the tty the user logged in on makes its own and grants a send copy straight to this manager, slot 3 --
+            // the conductor's capability table has no room for one more slot per session, see docs/MULTIUSER-PLAN.md)
             cmd.give(FACTORY, 5, R_EP_CREATE | R_GRANT).give(SPAWN, 6, R_SPAWN | R_SPAWN_FS | R_GRANT);
             ctl = Some(ep);
         } else {

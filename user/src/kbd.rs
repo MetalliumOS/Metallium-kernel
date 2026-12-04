@@ -490,6 +490,27 @@ pub fn kbd_driver() -> ! {
                 }
             }
             INPUT_ACTIVE => reply([k.active as u64, 0, 0]),
+            INPUT_SWITCH if mine => {
+                // the next tty (in order, wrapping) the display driver has a buffer for
+                let from = k.active;
+                let mut to = None;
+                for d in 1..12 {
+                    let t = (from + d) % 12;
+                    let (st, r) = call(GPU_SLOT, [crate::proto::gpu::GPU_SCANOUT, t as u64, 0]);
+                    if st == 0 && r[0] == 0 {
+                        to = Some(t);
+                        break;
+                    }
+                }
+                match to {
+                    Some(t) => {
+                        k.switched(t);
+                        println!("[kbd] tty {t} is in front (switch user from tty {from})");
+                        reply([0, t as u64, 0])
+                    }
+                    None => reply([1, 0, 0]),
+                }
+            }
             _ => reply([0, 0, 0]),
         };
     }

@@ -49,27 +49,53 @@ fn present(fb: *mut u32, term: &[u32], ox: usize, oy: usize) -> bool {
     true
 }
 
+/// The slot a program manager keeps its display endpoint in (`progmgr.rs` `DISPLAY`).
+#[cfg(desktop)]
+const MANAGER_DISPLAY_SLOT: u64 = 3;
+
 /// Hand the screen to a desktop, if the image was built with one (`make run-window DESKTOP=<path>`, docs/DESKTOP-INTERFACE.md).
 /// `w2` is what `console_session` sends: the display endpoint's slot (bits 0..8), the program manager's task (8..16) and the power
 /// right's slot (16..24); `ctl` is the slot of a send capability to the program manager's control endpoint (0 if there is none), so a desktop can install and start programs.
 /// Returns only when there is no desktop in the image or no display endpoint to serve it on.
 #[cfg(desktop)]
-fn desktop(ctl: u64, w2: u64) {
-    let display = w2 & 0xFF;
+/// Runs the desktop, if the image has one; true when it came back because the user logged out of it (the session is ended here). A desktop that never returns is fine too.
+fn desktop(ctl: u64, w2: u64) -> bool {
+    let mut display = w2 & 0xFF;
+    // bit 24 of `w2`: the sessions are on, so this console makes its own display endpoint and gives its session's program manager a send copy in the slot it keeps it in
+    // (the manager has none yet: `sessiond` does not give it the shared one). A boot task may grant to anyone; it holds an endpoint factory in slot 9.
+    if (w2 >> 24) & 1 != 0 {
+        let manager = (w2 >> 8) & 0xFF;
+        let ep = svc(27, 9, 0, 0, 0, 0)[0] as i64; // EP_CREATE
+        let granted = ep > 0 && manager != 0 && svc(5, ep as u64, manager, 0b101, MANAGER_DISPLAY_SLOT + 1, 0)[0] as i64 >= 0;
+        println!("[console] own display endpoint {ep}, send copy to the manager task {manager} in its slot {MANAGER_DISPLAY_SLOT}: {granted}");
+        display = if granted { ep as u64 } else { 0 };
+    }
     if display != 0 {
         println!("[console] handing the screen to the desktop");
-        metallium_desktop_boot::metallium_desktop_run(display, 1, 4, 2, FB_VA, ((w2 >> 8) & 0xFF) as u32, (w2 >> 16) & 0xFF, ctl)
+        #[allow(unreachable_code)]
+        {
+            metallium_desktop_boot::metallium_desktop_run(display, 1, 4, 2, FB_VA, ((w2 >> 8) & 0xFF) as u32, (w2 >> 16) & 0xFF, ctl);
+            // it came back: the user chose Log out. End the session, and drop this session's display endpoint (the next login makes a new one)
+            let _ = svc(6, display, 1, 0, 0, 0); // CAP_REVOKE of our own endpoint
+            println!("[console] logged out of the desktop: {}", crate::greeter::logout());
+            return true;
+        }
     }
+    false
 }
 #[cfg(not(desktop))]
-fn desktop(_ctl: u64, _w2: u64) {}
+fn desktop(_ctl: u64, _w2: u64) -> bool {
+    false
+}
 
 /// The terminal's pixels, made once: a console that goes back to the greeter and starts again must not leave a buffer behind each time.
 static mut TERM: Option<&'static mut [u32]> = None;
 
 /// Run the console until the user logs out (which returns); without a session service it does not return.
 pub fn run(facts: crate::info::Facts, ctl: u64, w2: u64) {
-    desktop(ctl, w2);
+    if desktop(ctl, w2) {
+        return;
+    }
     if mem_map(2, FB_VA, true) != 0 {
         println!("[console] cannot map the framebuffer");
         exit(1)

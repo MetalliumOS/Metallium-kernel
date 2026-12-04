@@ -517,7 +517,9 @@ pub fn console_session() -> ! {
         }
         println!("[client] interactive session: session {id}'s program manager is task {mgr}, control endpoint in the console's slot {ctl_slot}");
     }
-    let w2 = (disp_slot.max(0) as u64 & 0xFF) | (mgr.max(0) as u64) << 8 | (power_slot.max(0) as u64 & 0xFF) << 16;
+    // (bit 24: the console makes its own display endpoint for this session's manager: see `screen::desktop`)
+    let own = if with_sessions { 1u64 << 24 } else { 0 };
+    let w2 = (disp_slot.max(0) as u64 & 0xFF) | (mgr.max(0) as u64) << 8 | (power_slot.max(0) as u64 & 0xFF) << 16 | own;
     let (st, _) = call(23, [crate::info::INFO_CONSOLE, ctl_slot.max(0) as u64, w2]);
     println!("[client] interactive session: the console has the screen (status {st})");
     let tty_consoles = if with_sessions { start_tty_greeters(sysinfo(2)[3] == 16) } else { alloc::vec::Vec::new() };
@@ -549,7 +551,7 @@ pub fn console_session() -> ! {
                 println!("[client] tty 0: the session ended; the console is back at the greeter");
             } else if !started0 && live && m != 0 && slot != 0 {
                 let ctl = svc(5, slot, d, 0b101, 0, 0)[0] as i64;
-                let w2 = (disp_slot.max(0) as u64 & 0xFF) | m << 8 | (power_slot.max(0) as u64 & 0xFF) << 16;
+                let w2 = (disp_slot.max(0) as u64 & 0xFF) | m << 8 | (power_slot.max(0) as u64 & 0xFF) << 16 | 1 << 24;
                 let (st, _) = call(23, [crate::info::INFO_CONSOLE, ctl.max(0) as u64, w2]);
                 println!("[client] tty 0: session {id}'s program manager is task {m}, control endpoint in the console's slot {ctl}; its console started (status {st})");
                 started0 = true;
@@ -575,7 +577,7 @@ pub fn console_session() -> ! {
                 continue;
             }
             let ctl = svc(5, slot, c, 0b101, 0, 0)[0] as i64; // CAP_GRANT to the console: send, and the right to give a copy to the programs it starts
-            let (st, _) = call(18 + i as u64, [crate::info::INFO_CONSOLE, ctl.max(0) as u64, m << 8]);
+            let (st, _) = call(18 + i as u64, [crate::info::INFO_CONSOLE, ctl.max(0) as u64, m << 8 | 1 << 24]);
             println!("[client] tty {}: session {id}'s program manager is task {m}, control endpoint in the console's slot {ctl}; its console started (status {st})", i + 1);
             started[i] = true;
             held[i] = slot;
