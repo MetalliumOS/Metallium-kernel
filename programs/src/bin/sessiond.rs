@@ -30,6 +30,7 @@ use metallium_programs::*;
 //   STATUS w0 = 4 -> [number of users, number of sessions, 0]
 //   ACTIVE w0 = 5 -> [OK | session id << 8 | the session's program manager task << 24 | the parent's slot for its control endpoint << 40 (both 0 in test mode; the slot is in the *parent's* table: the conductor passes it on), w1 w2 = the user name (16 bytes, NUL padded)] of the newest live session, or [E_BAD, 0, 0] if there is none: the screen task asks it
 //   FROM   w0 = 6, w1 = a task id -> as ACTIVE, for the session that task logged in (the greeter of a tty: the conductor hands that tty's console the session's manager), or [E_BAD, 0, 0]
+//   LAST   w0 = 7 -> [OK, w1 w2 = the user name (16 bytes, NUL padded)] of whoever logged in last (kept across restarts in /data/lastuser), or [E_BAD, 0, 0]: the greeter fills in the user name with it
 //          (ACTIVE: the screen task asks it after the greeter returns, to learn whose session has the screen (until each session has its own screen, the newest login has it)
 // Actions: CREATE (secret: the passphrase; reply w0 = status | uid << 8, w1 w2 = the recovery key: show it once), LOGIN (the passphrase; reply w1 = the session id),
 // RESET (the 16 recovery-key bytes: opens the account's domain for a following SETPASS), SETPASS (the new passphrase: after a RESET, or by the user's own session `acting`).
@@ -39,6 +40,7 @@ const OP_LOGOUT: u64 = 3;
 const OP_STATUS: u64 = 4;
 const OP_ACTIVE: u64 = 5;
 const OP_FROM: u64 = 6;
+const OP_LAST: u64 = 7;
 const ACT_CREATE: u64 = 1;
 const ACT_LOGIN: u64 = 2;
 const ACT_RESET: u64 = 3;
@@ -131,6 +133,8 @@ struct Svc {
     pending: Option<(u64, u64, bool, u64, String, Vec<u8>)>,
     /// The account whose domain a recovery key has just opened (a SETPASS must follow).
     resetting: Option<u32>,
+    /// Who logged in last (the greeter offers the name again).
+    last: String,
 }
 
 impl Svc {
@@ -147,6 +151,10 @@ impl Svc {
             }
         }
         v
+    }
+
+    fn load_last() -> String {
+        fs::read_to_string("/data/lastuser").map(|t| String::from(t.trim())).unwrap_or_default()
     }
 
     fn save(&self) -> bool {
@@ -247,6 +255,10 @@ impl Svc {
         self.next_session += 1;
         let id = self.next_session;
         println!("[sessiond] {name} logged in: session {id} (task {})", child.id());
+        if self.last != name {
+            self.last = name.clone();
+            let _ = fs::write("/data/lastuser", name.as_bytes());
+        }
         self.sessions.push(Session { id, uid, name: name.clone(), by, ctl, child });
         [OK, id, 0]
     }
@@ -351,6 +363,14 @@ impl Svc {
             OP_LOGOUT => self.logout(w[1]),
             OP_STATUS => [self.accounts.len() as u64, self.sessions.len() as u64, 0],
             OP_ACTIVE => self.sessions.last().map_or([E_BAD, 0, 0], Self::describe),
+            OP_LAST => {
+                if self.last.is_empty() {
+                    return [E_BAD, 0, 0];
+                }
+                let mut raw = [0u8; 16];
+                raw[..self.last.len().min(16)].copy_from_slice(&self.last.as_bytes()[..self.last.len().min(16)]);
+                [OK, u64::from_le_bytes(raw[..8].try_into().unwrap()), u64::from_le_bytes(raw[8..].try_into().unwrap())]
+            }
             OP_FROM => self.sessions.iter().rev().find(|s| s.by == w[1]).map_or([E_BAD, 0, 0], Self::describe),
             _ => [E_BAD, 0, 0],
         }
@@ -359,7 +379,7 @@ impl Svc {
 
 program!("sessiond", |_c| {
     process::set_capabilities(SPAWN as u64, FACTORY as u64);
-    let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None };
+    let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last() };
     println!("[sessiond] up: {} account(s)", svc.accounts.len());
     let ctl = Endpoint(0);
     loop {

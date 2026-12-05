@@ -125,7 +125,8 @@ greeter-lib:
 	cp -f $(GREETER_DIR)/Cargo.lock $(GREETER_DIR)/Cargo.lock.metallium-os-bak 2>/dev/null || true
 	cd $(GREETER_DIR) && RUSTFLAGS='-C relocation-model=pic -Zembed-metadata=yes' cargo build --release --target $(TARGET) -p metallium-greeter-boot $(if $(GREETER_FEATURES),--features $(GREETER_FEATURES)) --target-dir target-metallium-os --config 'profile.release.lto="fat"' \
 	  --config 'patch.$(GREETER_REPO).metallium-driver-rt.path="$(CURDIR)/libs/metallium-driver-rt"' \
-	  --config 'patch.$(GREETER_REPO).metallium-gfx.path="$(CURDIR)/libs/metallium-gfx"'; rc=$$?; \
+	  --config 'patch.$(GREETER_REPO).metallium-gfx.path="$(CURDIR)/libs/metallium-gfx"' \
+	  --config 'patch.$(GREETER_REPO).metallium-input.path="$(CURDIR)/libs/metallium-input"'; rc=$$?; \
 	  if [ -f $(GREETER_DIR)/Cargo.lock.metallium-os-bak ]; then mv $(GREETER_DIR)/Cargo.lock.metallium-os-bak $(GREETER_DIR)/Cargo.lock; fi; exit $$rc
 	@touch user/src/main.rs # (as for the desktop: a changed greeter must be linked in again)
 user: greeter-lib

@@ -83,6 +83,15 @@ class Boot:
         self.type(text)
         self.key("ret")
 
+    def login(self, name, passphrase, prev):
+        """The login screen fills in the name that logged in last (`prev`) and waits for the passphrase: another name is typed over it."""
+        if name != prev:
+            self.key("tab")
+            for _ in prev:
+                self.key("backspace")
+            self.line(name)
+        self.line(passphrase)
+
     def shot(self, name):
         path = f"build-greeter-{name}.ppm"
         self.q({"execute": "screendump", "arguments": {"filename": os.path.abspath(path)}})
@@ -140,8 +149,7 @@ if key:
         b.key("f2", ctrl=True, alt=True)  # tty 1
         time.sleep(3)
         b.shot("7-tty1-login")
-        b.line("tester")
-        b.line("second-pass")
+        b.login("tester", "second-pass", "root")
         ok = b.wait("tty 1: session 2's program manager", 180)
         check("a login on tty 1 starts that session's program manager and hands it to tty 1's console", ok)
         check("tty 1's console started on its own buffer", ok and b.wait("its console started (status 0)", 30) and b.log().count("[shell] ready") == 2)
@@ -165,8 +173,7 @@ if key:
         check("logout on tty 1 ends that session and the console goes back to the greeter", ok)
         time.sleep(4)
         b.shot("11-tty1-after-logout")
-        b.line("tester")
-        b.line("second-pass")
+        b.login("tester", "second-pass", "tester")
         check("a new login on tty 1 gets a new session and a console again", b.wait("tty 1: session 3's program manager", 180) and b.log().count("[shell] ready") == 3)
         # logout on tty 0, which has the screen task: the same, with the first user
         b.key("f1", ctrl=True, alt=True)
@@ -175,8 +182,7 @@ if key:
         check("logout on tty 0 ends the session and the console goes back to the greeter", b.wait("[sessiond] session 1 ended", 60) and b.wait("tty 0: the session ended", 60))
         time.sleep(4)
         b.shot("12-tty0-after-logout")
-        b.line("root")
-        b.line(PASS1)
+        b.login("root", PASS1, "tester")
         check("a new login on tty 0 gets a new session and the console again", b.wait("tty 0: session 4's program manager", 180) and b.log().count("[shell] ready") == 4)
         time.sleep(3)
         b.shot("13-tty0-again")
@@ -227,8 +233,7 @@ check("no passphrase is on the disk in the clear", PASS1.encode() not in disk)
 b = Boot("second")
 check("with an account the greeter starts at the login screen", b.wait("[greeter] up (Log in screen)"))
 time.sleep(2)
-b.line("root")
-b.line(PASS2)  # (the old passphrase is the only valid one so far)
+b.line(PASS2)  # (the name that logged in last is filled in; the old passphrase is the only valid one so far)
 time.sleep(8)
 check("the new passphrase does not work before the recovery", "[greeter] done" not in b.log())
 b.key("r", ctrl=True)  # Ctrl+R: forgot my passphrase

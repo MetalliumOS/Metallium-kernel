@@ -37,6 +37,8 @@ with the volume still locked the built-in prompt takes over. A crate that has it
 A greeter is an ordinary part of the screen task: it must not write the passphrase anywhere, and should zero its copy after the last chunk. The file system does not
 start serving until the volume is open, so a greeter has no `/data` (or `/system`) to read: it draws what it has built in.
 
+A greeter's "switch user" button can ask the input driver for the next tty (`INPUT_SWITCH`, `proto.rs`); only a task of the tty in front may.
+
 ## A greeter that exists
 [`metallium-greeter`](https://github.com/anthonydarkoonx/metallium-greeter) implements this contract: unlock, first-boot setup (the administrator and a recovery key shown once), login, recovery
 with the key. `make run-window GREETER=../metallium-greeter` links it in; `make greeter-test GREETER=../metallium-greeter` builds it with its `log-key` feature (the test reads the key from the
