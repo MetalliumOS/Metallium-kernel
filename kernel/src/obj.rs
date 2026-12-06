@@ -63,15 +63,15 @@ pub const OBJ_GPU_FB1: u16 = 28;
 pub const TTY_MAX: usize = 12;
 /// The framebuffer objects of ttys 4..11 (ids 28..=30 serve ttys 1..3, 31 is free): the first ids after the single session pages, `FIRST_DYNAMIC` moved up by their number.
 pub const OBJ_GPU_FB_MORE: u16 = (64 + 2 * MAX_SESSIONS) as u16;
-/// Machines with less RAM than this (a test machine of 64 MiB) have four ttys; 33 MiB of buffers for the rest do not fit there.
+/// The machine has four ttys unless the kernel is built with `METALLIUM_TTYS=12` (Ctrl+Alt+F1..F12 are not wanted on a phone, and the other eight buffers are 24 MiB); twelve also need this much RAM.
 const TTY_RAM_FOR_ALL: usize = 96 << 20;
 /// The object id of the framebuffer of tty `t` (1..TTY_MAX).
 pub const fn fb_obj(t: usize) -> u16 {
     if t <= 3 { OBJ_GPU_FB1 + t as u16 - 1 } else { OBJ_GPU_FB_MORE + t as u16 - 4 }
 }
-/// How many ttys this machine has (tty 0 included), where sessions run: 12 with the RAM for it, else 4.
+/// How many ttys this machine has (tty 0 included), where sessions run: 4, or 12 if built with `METALLIUM_TTYS=12` and the RAM is there.
 pub fn tty_buffers() -> usize {
-    if crate::mem::total_frames() * crate::mem::PAGE >= TTY_RAM_FOR_ALL { TTY_MAX } else { 4 }
+    if option_env!("METALLIUM_TTYS") == Some("12") && crate::mem::total_frames() * crate::mem::PAGE >= TTY_RAM_FOR_ALL { TTY_MAX } else { 4 }
 }
 /// The keyboard: registers, config copy, and one page holding its event queue and buffers.
 pub const OBJ_KBD_MMIO: u16 = 19;

@@ -607,7 +607,7 @@ greeter-test:
 
 # ... and the interactive boot itself: a login starts the user's own program manager, and the console is given its control endpoint (no test mode; the conductor starts the service)
 # The same on two ttys (the conductor makes a second account; the test logs in on tty 1 with Ctrl+Alt+F2 and checks that session's console and program manager)
-# (`make greeter-test-tty GREETER=... RAM_MIB=128 GREETER_TTYS=12 GREETER_LOGIN_TTY=9`: with 96 MiB of RAM or more the machine has twelve ttys; log in on tty 9 with Ctrl+Alt+F10)
+# (twelve ttys are opt-in: `touch kernel/src/obj.rs; METALLIUM_TTYS=12 make greeter-test-tty GREETER=... RAM_MIB=128 GREETER_TTYS=12 GREETER_LOGIN_TTY=9` logs in on tty 9 with Ctrl+Alt+F10)
 GREETER_TTYS ?= 4
 GREETER_LOGIN_TTY ?= 1
 greeter-test-tty:
