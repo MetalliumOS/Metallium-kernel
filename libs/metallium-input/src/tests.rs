@@ -463,3 +463,11 @@ fn touch_words_never_panic() {
         }
     }
 }
+
+#[test]
+fn touch_is_not_the_front_event() {
+    // the driver protocol's kind 5 is `FRONT` (a tty came to the front): the translator must ignore it, and touch must not share its number
+    assert_ne!(TOUCH, 5);
+    let mut t = Translator::new(1000, 1000);
+    assert!(feed_all(&mut t, &[word(5, 0, 1)], 0).is_empty());
+}

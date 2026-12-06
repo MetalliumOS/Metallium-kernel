@@ -113,6 +113,9 @@ pub mod input {
         pub const WHEEL: u64 = 4;
         /// Your tty has come to the front (`value` = the tty): repaint and present again. Sent to the tty's queue when it is switched to.
         pub const FRONT: u64 = 5;
+        /// One finger's change (`libs/metallium-input`, `touch_word`): `code` = contact id (bits 0..3) | phase << 4 (0 down, 1 move, 2 up, 3 cancel) | pressure << 8,
+        /// `value` = x | y << 16 as for `MOVE`. No driver sends it yet.
+        pub const TOUCH: u64 = 6;
         pub fn pack(kind: u64, code: u16, value: i32) -> u64 {
             kind | (code as u64) << 8 | (value as u32 as u64) << 32
         }

@@ -13,7 +13,8 @@ pub const MOVE: u64 = 2;
 pub const BUTTON: u64 = 3;
 pub const WHEEL: u64 = 4;
 /// One contact of a touch device.
-pub const TOUCH: u64 = 5;
+/// (6: 5 is the driver protocol's `ev::FRONT`, "your tty came to the front"; `proto::input::ev::TOUCH` is this number.)
+pub const TOUCH: u64 = 6;
 pub const TOUCH_DOWN: u16 = 0;
 pub const TOUCH_MOVE: u16 = 1;
 pub const TOUCH_UP: u16 = 2;
