@@ -12,6 +12,10 @@ SOCK = "build-greeter.sock"
 results = []
 MANAGER = os.environ.get("GREETER_MANAGER") == "1"
 TTY = os.environ.get("GREETER_TTY") == "1"  # (the interactive boot with a second account made by the conductor, `opt/metallium/only=16`: a second login on tty 1)
+# `make greeter-test-tty RAM_MIB=128 GREETER_TTYS=12 GREETER_LOGIN_TTY=9`: on a machine with the RAM for all twelve ttys, log in on a higher one (Ctrl+Alt+F10 for tty 9)
+NTTY = int(os.environ.get("GREETER_TTYS", "4"))
+LOGIN = int(os.environ.get("GREETER_LOGIN_TTY", "1"))
+FK = f"f{LOGIN + 1}"
 
 
 def check(what, ok):
@@ -144,13 +148,13 @@ if key:
         check("the machine has no program manager of its own (the session service and the session's manager only)", log.count("[progmgr] starting") == 1 and "[progmgr] cannot set up" not in log)
     if TTY:
         check("the conductor made the second account", b.wait("[client] test: the account tester is made", 120) and "tester is made (replies 0 0): PASS" in b.log())
-        check("each of the other ttys has a console task with its input and buffer, and was asked for a login", b.wait("tty 3: console task", 60) and b.log().count("greeter asked (status 0)") == 3)
+        check("each of the other ttys has a console task with its input and buffer, and was asked for a login", b.wait(f"tty {NTTY - 1}: console task", 60) and b.log().count("greeter asked (status 0)") == NTTY - 1)
         time.sleep(3)
-        b.key("f2", ctrl=True, alt=True)  # tty 1
+        b.key(FK, ctrl=True, alt=True)  # tty 1
         time.sleep(3)
         b.shot("7-tty1-login")
         b.login("tester", "second-pass", "root")
-        ok = b.wait("tty 1: session 2's program manager", 180)
+        ok = b.wait(f"tty {LOGIN}: session 2's program manager", 180)
         check("a login on tty 1 starts that session's program manager and hands it to tty 1's console", ok)
         check("tty 1's console started on its own buffer", ok and b.wait("its console started (status 0)", 30) and b.log().count("[shell] ready") == 2)
         time.sleep(3)
@@ -166,15 +170,15 @@ if key:
         log = b.log()
         check("two sessions, each with its own program manager", log.count("[progmgr] starting") == 2 and "[progmgr] cannot set up" not in log)
         # logout on tty 1: the session ends, the console is the greeter again, and a new login there is handed the new session
-        b.key("f2", ctrl=True, alt=True)
+        b.key(FK, ctrl=True, alt=True)
         time.sleep(2)
         b.line("logout")
-        ok = b.wait("[sessiond] session 2 ended", 60) and b.wait("tty 1: the session ended", 60)
+        ok = b.wait("[sessiond] session 2 ended", 60) and b.wait(f"tty {LOGIN}: the session ended", 60)
         check("logout on tty 1 ends that session and the console goes back to the greeter", ok)
         time.sleep(4)
         b.shot("11-tty1-after-logout")
         b.login("tester", "second-pass", "tester")
-        check("a new login on tty 1 gets a new session and a console again", b.wait("tty 1: session 3's program manager", 180) and b.log().count("[shell] ready") == 3)
+        check("a new login on tty 1 gets a new session and a console again", b.wait(f"tty {LOGIN}: session 3's program manager", 180) and b.log().count("[shell] ready") == 3)
         # logout on tty 0, which has the screen task: the same, with the first user
         b.key("f1", ctrl=True, alt=True)
         time.sleep(2)
@@ -202,7 +206,7 @@ if key:
         b.key("f1", ctrl=True, alt=True)
         time.sleep(1.5)
         a0 = grab("a0")
-        b.key("f2", ctrl=True, alt=True)
+        b.key(FK, ctrl=True, alt=True)
         time.sleep(1.5)
         b0 = grab("b0")
         b.key("f1", ctrl=True, alt=True)
@@ -210,7 +214,7 @@ if key:
         b.line("echo onlyzero")
         time.sleep(1.5)
         a1 = grab("a1")
-        b.key("f2", ctrl=True, alt=True)
+        b.key(FK, ctrl=True, alt=True)
         time.sleep(1.5)
         b1 = grab("b1")
         b.line("echo onlyone")

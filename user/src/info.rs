@@ -140,6 +140,21 @@ pub fn tty_console_task() -> ! {
     }
 }
 
+/// The tty dispatcher (role 23): the conductor's one capability to all the consoles of the other ttys. A request carries the tty number in the high half of `w[0]` (the request itself in the
+/// low half); it is passed on to that tty's console (slot = the tty number) and the console's answer comes back. A tty this machine does not have gets `u64::MAX`.
+pub fn tty_dispatcher() -> ! {
+    loop {
+        let m = recv(0);
+        let (tty, op) = (m.w[0] >> 32, m.w[0] & 0xFFFF_FFFF);
+        if tty == 0 || tty >= 12 {
+            reply([u64::MAX, 0, 0]);
+            continue;
+        }
+        let (st, r) = call(tty, [op, m.w[1], m.w[2]]);
+        reply(if st == 0 { r } else { [u64::MAX, st as u64, 0] });
+    }
+}
+
 /// The conductor tells the screen task to take over the display once the tests are done.
 pub fn conductor_start() {
     let (st, r) = call(23, [INFO_START, 0, 0]);

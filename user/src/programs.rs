@@ -534,9 +534,9 @@ pub fn console_session() -> ! {
     }
     // the consoles of the other ttys: when a user has logged in on one (its greeter did it), the session's manager is handed to that console, which starts on its own buffer
     // (and tty 0's: its console was started above; a logout there brings the greeter back, and the next login is handed over the same way)
-    let (mut started, mut started0) = ([false; 3], true);
+    let (mut started, mut started0) = (alloc::vec![false; tty_consoles.len()], true);
     // the conductor's slot holding each console's session manager endpoint (0: none): released when the session ends, so a login does not leave a dead slot behind
-    let (mut held, mut held0) = ([0u64; 3], 0u64);
+    let (mut held, mut held0) = (alloc::vec![0u64; tty_consoles.len()], 0u64);
     loop {
         if let (Some(d), true) = (desk, with_sessions) {
             let (st, r) = call(29, [6, d, 0]);
@@ -577,7 +577,7 @@ pub fn console_session() -> ! {
                 continue;
             }
             let ctl = svc(5, slot, c, 0b101, 0, 0)[0] as i64; // CAP_GRANT to the console: send, and the right to give a copy to the programs it starts
-            let (st, _) = call(18 + i as u64, [crate::info::INFO_CONSOLE, ctl.max(0) as u64, m << 8 | 1 << 24]);
+            let (st, _) = call(18, [crate::info::INFO_CONSOLE | (i as u64 + 1) << 32, ctl.max(0) as u64, m << 8 | 1 << 24]); // (through the dispatcher)
             println!("[client] tty {}: session {id}'s program manager is task {m}, control endpoint in the console's slot {ctl}; its console started (status {st})", i + 1);
             started[i] = true;
             held[i] = slot;
@@ -589,7 +589,7 @@ pub fn console_session() -> ! {
 /// The consoles of ttys 1..3 (role 22), in tty order: each is given its tty's input and buffer, and asked to run the greeter there. `second_user` (the test mode `only=16`): the conductor makes the
 /// account "tester" (passphrase "second-pass") from the first user's session, so a test can log in on another tty (accounts are made only from an administrator's session and the greeter has no screen for it).
 fn start_tty_greeters(second_user: bool) -> alloc::vec::Vec<u64> {
-    let consoles: alloc::vec::Vec<u64> = (0..64u64).filter(|&t| { let r = sysinfo_at(3, t); r[0] as i64 == 0 && r[3] != 0 && r[5] == 22 }).collect();
+    let consoles: alloc::vec::Vec<u64> = (0..128u64).filter(|&t| { let r = sysinfo_at(3, t); r[0] as i64 == 0 && r[3] != 0 && r[5] == 22 }).collect();
     if second_user {
         let first = call(29, [5, 0, 0]);
         let acting = (first.1[0] >> 8) & 0xFFFF;
@@ -605,7 +605,7 @@ fn start_tty_greeters(second_user: bool) -> alloc::vec::Vec<u64> {
     for (i, &c) in consoles.iter().enumerate() {
         let tty = i as u64 + 1;
         let (a, b) = (call(14, [crate::proto::input::INPUT_ASSIGN, c, tty]), call(21, [crate::proto::gpu::GPU_BIND, c, tty]));
-        let g = call(18 + i as u64, [crate::info::INFO_GREETER, 0, 0]);
+        let g = call(18, [crate::info::INFO_GREETER | tty << 32, 0, 0]); // (through the dispatcher)
         println!("[client] tty {tty}: console task {c} has its input and buffer (replies {} {}), greeter asked (status {})", a.1[0], b.1[0], g.0);
     }
     consoles
@@ -1719,12 +1719,12 @@ pub fn tty_test() {
     println!("[tty] done");
     // the consoles of ttys 1..3 (role 22): the conductor plays the session service and gives tty 1's console its input and its buffer, then tells it to start; tools/tty-test.py
     // switches to tty 1 (Ctrl+Alt+F2) and checks that the console is on the screen, and that a key typed there reaches it and not the console of tty 2 (which is never started)
-    let consoles: alloc::vec::Vec<u64> = (0..64u64).filter(|&t| { let r = sysinfo_at(3, t); r[0] as i64 == 0 && r[3] != 0 && r[5] == 22 }).collect();
+    let consoles: alloc::vec::Vec<u64> = (0..128u64).filter(|&t| { let r = sysinfo_at(3, t); r[0] as i64 == 0 && r[3] != 0 && r[5] == 22 }).collect();
     println!("[tty] TEST the boot has one console task for each of the ttys 1..3 ({}): {}", consoles.len(), verdict(consoles.len() == 3));
     if let Some(&c) = consoles.first() {
         let (a, b) = (call(14, [INPUT_ASSIGN, c, 1]), call(21, [GPU_BIND, c, 1]));
         println!("[tty] TEST the console of tty 1 is given its input and bound to its buffer (replies {} {}): {}", a.1[0], b.1[0], verdict(a.0 == 0 && a.1[0] == 0 && b.0 == 0 && b.1[0] == 0));
-        let (st, r) = call(18, [crate::info::INFO_CONSOLE, 0, 0]);
+        let (st, r) = call(18, [crate::info::INFO_CONSOLE | 1 << 32, 0, 0]); // (through the dispatcher)
         println!("[tty] TEST the console of tty 1 starts (status {st}, reply {}): {}", r[0], verdict(st == 0 && r[0] == 0));
         println!("[tty] console: started");
     }

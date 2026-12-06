@@ -150,12 +150,20 @@ pub static DRIVERS: [Driver; 7] = [
         cap(4, Kind::Memory, OBJ_GPU_FB, DEV),
         cap(5, Kind::Irq, IRQ_GPU, R_RECV),
         cap(6, Kind::Memory, OBJ_GPU_PCICFG, R_MAP),
-        // the other ttys' framebuffers (absent, and so not mapped by the driver, unless the machine runs sessions)
-        cap(7, Kind::Memory, OBJ_GPU_FB1, DEV),
-        cap(8, Kind::Memory, OBJ_GPU_FB1 + 1, DEV),
-        cap(9, Kind::Memory, OBJ_GPU_FB1 + 2, DEV),
+        // the other ttys' framebuffers (absent, and so not mapped by the driver, unless the machine runs sessions): slots 7..9 for ttys 1..3, 16..23 for ttys 4..11 (slot 15 is the console's)
+        cap(7, Kind::Memory, fb_obj(1), DEV),
+        cap(8, Kind::Memory, fb_obj(2), DEV),
+        cap(9, Kind::Memory, fb_obj(3), DEV),
+        cap(16, Kind::Memory, fb_obj(4), DEV),
+        cap(17, Kind::Memory, fb_obj(5), DEV),
+        cap(18, Kind::Memory, fb_obj(6), DEV),
+        cap(19, Kind::Memory, fb_obj(7), DEV),
+        cap(20, Kind::Memory, fb_obj(8), DEV),
+        cap(21, Kind::Memory, fb_obj(9), DEV),
+        cap(22, Kind::Memory, fb_obj(10), DEV),
+        cap(23, Kind::Memory, fb_obj(11), DEV),
     ],
-        dma: &[OBJ_GPU_QUEUE, OBJ_GPU_CMD, OBJ_GPU_FB, OBJ_GPU_FB1, OBJ_GPU_FB1 + 1, OBJ_GPU_FB1 + 2],
+        dma: &[OBJ_GPU_QUEUE, OBJ_GPU_CMD, OBJ_GPU_FB, fb_obj(1), fb_obj(2), fb_obj(3), fb_obj(4), fb_obj(5), fb_obj(6), fb_obj(7), fb_obj(8), fb_obj(9), fb_obj(10), fb_obj(11)],
         tasks: &[
         task(12, "gpu-driver", SchedClass::Interactive, true, 1, Phase::Drivers, None),
         task(13, "console", SchedClass::Interactive, true, 1, Phase::Console, None), // (the VFS server finds it by its role)
@@ -413,9 +421,9 @@ fn setup_gpu(_f: &pci::Func, d: &Exposed) {
     let fb = mem::alloc_contig(FB_PAGES, mem::OWNER_KERNEL).expect("framebuffer");
     set(OBJ_GPU_FB, ObjKind::Dma, fb, FB_PAGES, 0);
     if crate::platform::interactive() || crate::platform::only() == 15 {
-        for k in 0..TTY_BUFFERS - 1 {
+        for t in 1..tty_buffers() {
             let fb = mem::alloc_contig(FB_PAGES, mem::OWNER_KERNEL).expect("tty framebuffer");
-            set(OBJ_GPU_FB1 + k as u16, ObjKind::Dma, fb, FB_PAGES, 0);
+            set(fb_obj(t), ObjKind::Dma, fb, FB_PAGES, 0);
         }
     }
     irq::register(IRQ_GPU as usize, d.irq_id);

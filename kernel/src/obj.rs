@@ -59,7 +59,20 @@ pub const FB_PAGES: usize = 768;
 /// The framebuffers of the other ttys (docs/MULTIUSER-PLAN.md, *TTYs*): 1024 x 768 each, like `OBJ_GPU_FB`, which is tty 0's. Made only where sessions run (the interactive boot, `only=15`):
 /// three more are 9 MiB, which a test machine of 64 MiB does not spare.
 pub const OBJ_GPU_FB1: u16 = 28;
-pub const TTY_BUFFERS: usize = 4;
+/// The most ttys (Ctrl+Alt+F1..F12): tty 0 and `TTY_MAX - 1` more buffers, which the machine makes only if it has the RAM (`tty_buffers`).
+pub const TTY_MAX: usize = 12;
+/// The framebuffer objects of ttys 4..11 (ids 28..=30 serve ttys 1..3, 31 is free): the first ids after the single session pages, `FIRST_DYNAMIC` moved up by their number.
+pub const OBJ_GPU_FB_MORE: u16 = (64 + 2 * MAX_SESSIONS) as u16;
+/// Machines with less RAM than this (a test machine of 64 MiB) have four ttys; 33 MiB of buffers for the rest do not fit there.
+const TTY_RAM_FOR_ALL: usize = 96 << 20;
+/// The object id of the framebuffer of tty `t` (1..TTY_MAX).
+pub const fn fb_obj(t: usize) -> u16 {
+    if t <= 3 { OBJ_GPU_FB1 + t as u16 - 1 } else { OBJ_GPU_FB_MORE + t as u16 - 4 }
+}
+/// How many ttys this machine has (tty 0 included), where sessions run: 12 with the RAM for it, else 4.
+pub fn tty_buffers() -> usize {
+    if crate::mem::total_frames() * crate::mem::PAGE >= TTY_RAM_FOR_ALL { TTY_MAX } else { 4 }
+}
 /// The keyboard: registers, config copy, and one page holding its event queue and buffers.
 pub const OBJ_KBD_MMIO: u16 = 19;
 pub const OBJ_KBD_PCICFG: u16 = 20;
@@ -143,7 +156,7 @@ pub const FIRST_PLATFORM_OBJ: u16 = 52;
 pub const MAX_SESSIONS: usize = 256; // (one more than can be used: the pool bits are whole words)
 pub const OBJ_SHM_VFS_PROG0: u16 = 64;
 pub const OBJ_SHM_NET_PROG0: u16 = OBJ_SHM_VFS_PROG0 + MAX_SESSIONS as u16;
-const FIRST_DYNAMIC: usize = 64 + 2 * MAX_SESSIONS;
+const FIRST_DYNAMIC: usize = 64 + 2 * MAX_SESSIONS + (TTY_MAX - 4); // (the extra framebuffers' ids lie between)
 
 static SESSIONS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 

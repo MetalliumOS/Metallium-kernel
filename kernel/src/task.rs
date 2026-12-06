@@ -351,13 +351,10 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
                     // (`make tty-test`: the conductor draws into two ttys' buffers and has the display driver switch between them)
                     install(t, tid, 16, Kind::Memory, obj::OBJ_GPU_FB1, R_MAP | R_WRITE);
                     install(t, tid, 17, Kind::Memory, obj::OBJ_GPU_FB1 + 1, R_MAP | R_WRITE);
-                    for k in 0..obj::TTY_BUFFERS - 1 {
-                        install(t, tid, 18 + k, Kind::Endpoint, ipc::EP_TTY + k as u16, R_SEND); // (the consoles of ttys 1..3: told to start)
-                    }
+                    install(t, tid, 18, Kind::Endpoint, ipc::EP_TTYD, R_SEND); // (the consoles of the other ttys, through their dispatcher: told to start)
                 } else if sessions_in_boot() {
-                    for k in 0..obj::TTY_BUFFERS - 1 {
-                        install(t, tid, 18 + k, Kind::Endpoint, ipc::EP_TTY + k as u16, R_SEND); // (the consoles of ttys 1..3: told to run the greeter, then to start the session's console)
-                    }
+                    // (the consoles of the other ttys, through their dispatcher: told to run the greeter, then to start the session's console. One slot however many ttys there are.)
+                    install(t, tid, 18, Kind::Endpoint, ipc::EP_TTYD, R_SEND);
                 } else if !crate::platform::interactive() {
                     for k in 0..ipc::BENCH_PAIRS {
                         install(t, tid, 16 + k, Kind::Endpoint, ipc::EP_BENCH_GO + k as u16, R_SEND);
@@ -470,12 +467,19 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
                 }
             }
         }
+        23 => {
+            // the tty dispatcher: receives the conductor's requests on `EP_TTYD` and passes each on to the console of the tty it names (slot `k` reaches the console of tty `k`)
+            install(t, tid, 0, Kind::Endpoint, ipc::EP_TTYD, R_RECV);
+            for k in 1..obj::tty_buffers() {
+                install(t, tid, k, Kind::Endpoint, ipc::EP_TTY + k as u16 - 1, R_SEND);
+            }
+        }
         22 => {
-            // the console of tty `k` (1..3): what the screen task has, but its own buffer, endpoint and file page. It waits for the conductor to say a session has its tty
-            let k = (0..tid).filter(|&i| INFO.read(i).role == 22).count();
+            // the console of tty `k` (1..11): what the screen task has, but its own buffer, endpoint and file page. It waits for the conductor to say a session has its tty
+            let k = (0..tid).filter(|&i| INFO.read(i).role == 22).count(); // (0 for tty 1: its endpoint is `EP_TTY + k`, its buffer `fb_obj(k + 1)`)
             install(t, tid, 0, Kind::Endpoint, ipc::EP_TTY + k as u16, R_RECV);
             install(t, tid, 1, Kind::Endpoint, ipc::EP_GPU, R_SEND);
-            install(t, tid, 2, Kind::Memory, obj::OBJ_GPU_FB1 + k as u16, R_MAP | R_WRITE);
+            install(t, tid, 2, Kind::Memory, obj::fb_obj(k + 1), R_MAP | R_WRITE);
             install(t, tid, 3, Kind::Endpoint, ipc::EP_BLK, R_SEND);
             install(t, tid, 4, Kind::Endpoint, ipc::EP_KBD, R_SEND);
             install(t, tid, 5, Kind::Endpoint, ipc::EP_VFS, R_SEND);

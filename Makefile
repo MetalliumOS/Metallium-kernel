@@ -607,10 +607,13 @@ greeter-test:
 
 # ... and the interactive boot itself: a login starts the user's own program manager, and the console is given its control endpoint (no test mode; the conductor starts the service)
 # The same on two ttys (the conductor makes a second account; the test logs in on tty 1 with Ctrl+Alt+F2 and checks that session's console and program manager)
+# (`make greeter-test-tty GREETER=... RAM_MIB=128 GREETER_TTYS=12 GREETER_LOGIN_TTY=9`: with 96 MiB of RAM or more the machine has twelve ttys; log in on tty 9 with Ctrl+Alt+F10)
+GREETER_TTYS ?= 4
+GREETER_LOGIN_TTY ?= 1
 greeter-test-tty:
 	@test -n "$(GREETER)" || { echo "greeter-test-tty needs GREETER=<the greeter repository>"; exit 1; }
 	@$(MAKE) --no-print-directory user kernel disk GREETER=$(GREETER) GREETER_FEATURES=log-key
-	@GREETER_MANAGER=1 GREETER_TTY=1 python3 tools/greeter-test.py '$(QEMU)'
+	@GREETER_MANAGER=1 GREETER_TTY=1 GREETER_TTYS=$(GREETER_TTYS) GREETER_LOGIN_TTY=$(GREETER_LOGIN_TTY) python3 tools/greeter-test.py '$(QEMU)'
 
 greeter-test-manager:
 	@test -n "$(GREETER)" || { echo "greeter-test-manager needs GREETER=<the greeter repository>"; exit 1; }

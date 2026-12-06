@@ -53,7 +53,7 @@ const NSTREAMS: usize = 1 << STREAMS_LOG2;
 const STE_BYTES: usize = 64;
 const CMDQ_LOG2: u32 = 4; // 16 commands (we synchronise after every batch)
 const EVTQ_LOG2: u32 = 7; // 128 events
-const MAX_TABLES: usize = 12;
+const MAX_TABLES: usize = 40;
 
 fn r32(off: usize) -> u32 {
     // SAFETY: `BASE + off` is an SMMUv3 register (4-/8-aligned by the register map) in the device block (l1[0]); volatile MMIO.
@@ -280,7 +280,7 @@ pub fn init() {
 pub fn attach(sid: u16, role: u8, objs: &[u16]) {
     let sid = sid as usize;
     // objects first: the OBJ lock ranks below the SMMU lock
-    let mut regions = [(0usize, 0usize); 8];
+    let mut regions = [(0usize, 0usize); 16]; // (the display driver's: the queue, the command page and twelve ttys' buffers)
     let mut n = 0;
     for &o in objs {
         if let Some(m) = obj::get(o) {

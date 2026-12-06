@@ -62,9 +62,13 @@ const RESP_OK_NODATA: u32 = 0x1100;
 const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 /// VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM: a pixel is the 32-bit word 0x00RRGGBB.
 const FORMAT_B8G8R8X8: u32 = 2;
-/// Buffer `b` is virtio resource `b + 1`, mapped at handle `FB_VA + b * FB_STRIDE` (the driver's slot 4 for buffer 0, 7.. for the others).
+/// Buffer `b` is virtio resource `b + 1`, mapped at handle `FB_VA + b * FB_STRIDE` (the driver's slot 4 for buffer 0, `fb_slot` for the others).
 const FB_STRIDE: usize = 0x40_0000;
-const MAX_BUFFERS: usize = 4;
+const MAX_BUFFERS: usize = 12;
+/// The driver\'s capability slot of tty `b`\'s buffer (b >= 1): 7..9 for ttys 1..3, 16..23 for ttys 4..11 (slot 15 is the console\'s).
+const fn fb_slot(b: usize) -> u64 {
+    if b <= 3 { 6 + b as u64 } else { 12 + b as u64 }
+}
 
 fn put32(off: usize, v: u32) {
     // SAFETY: CMD_VA is the command page mapped read-write (mem_map in gpu_init); callers use offsets < RESP + response size, well inside 4096 bytes.
@@ -234,10 +238,10 @@ fn gpu_init() -> Result<Gpu, &'static str> {
     }
     // the other ttys' buffers, where the machine has them (the kernel makes them only where sessions run): each its own resource, none on the screen yet
     for b in 1..MAX_BUFFERS {
-        if mem_map(7 + b as u64 - 1, FB_VA + b * FB_STRIDE, true) != 0 {
+        if mem_map(fb_slot(b), FB_VA + b * FB_STRIDE, true) != 0 {
             break;
         }
-        let (s, pa, pages, _) = cap_info(7 + b as u64 - 1);
+        let (s, pa, pages, _) = cap_info(fb_slot(b));
         if s != 0 || (pages as usize) * 4096 < FB_BYTES || !g.create(b as u32 + 1, W, H) || !g.attach(b as u32 + 1, pa, FB_BYTES) {
             return Err("could not set up a tty's buffer");
         }
@@ -257,7 +261,7 @@ pub fn gpu_driver() -> ! {
         }
     };
     // which buffer a task is bound to (`GPU_BIND`): its presents go to that buffer whatever they name; a task that is not here may name any
-    let mut bound = [(u16::MAX, 0u8); 8];
+    let mut bound = [(u16::MAX, 0u8); 16];
     loop {
         let m = recv(0);
         let (op, mut buffer) = (m.w[0] & 0xFF, (m.w[0] >> BUFFER_SHIFT) as usize & 0xFF);

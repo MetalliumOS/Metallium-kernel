@@ -116,7 +116,7 @@ struct Kbd {
     switch: Option<usize>,
     swallow: u16,
     /// Which tty each task's input belongs to (`INPUT_ASSIGN`); a task that is not here is on tty 0.
-    assigned: [(u16, u8); 8],
+    assigned: [(u16, u8); 16],
     /// Callers of a tty that is not in front, parked (`defer`) instead of answered with nothing at once: (task, tty, tick to answer at the latest). They are answered when their tty
     /// comes to the front, or when their time is up (so a session behind can go on with its own work: it polls again, gets nothing, and is parked again). A time is only noticed
     /// when the driver wakes up for something else: the tty in front polls or waits all the time.
@@ -414,7 +414,7 @@ fn kbd_init() -> Result<Kbd, &'static str> {
         active: 0,
         switch: None,
         swallow: 0,
-        assigned: [(u16::MAX, 0); 8],
+        assigned: [(u16::MAX, 0); 16],
         parked: [(0, 0, 0); 16],
         nparked: 0,
     })
