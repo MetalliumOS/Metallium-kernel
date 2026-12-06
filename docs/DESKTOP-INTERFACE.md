@@ -64,3 +64,8 @@ Boots in QEMU (`make run-window DESKTOP=../metallium-os-desktop`): the composito
 run on the real system calls, installed and started by default. Not done: the desktop's other programs (terminal, files, settings, task manager,
 capabilities manager: each needs a program and an OS-side `Env`), and the OS-side features the desktop's design lists (`docs/DESKTOP.md` in the desktop
 repository, §14: `KILL_OF`, start with an argument, `opens`). The test suites were not run with a desktop linked in.
+
+## Touch (2026-12-06)
+
+An input driver reports a finger as `TOUCH` words (kind 5; `libs/metallium-input/src/driver.rs`, `touch_word`): one word per contact that changed. `code` = contact id (bits 0..3, 1..15; 0 is the mouse) | phase << 4 (0 down, 1 move, 2 up, 3 cancel) | pressure << 8; `value` = `x | y << 16`, each 0..32767 of the device's range, as for `MOVE`. The translator keeps which contacts are down and turns the words into `Event::Pointer` with `kind = Touch`, `id` = the contact, a `Down` that holds the left button, and `Cancel` (no `Up`) when the device takes a contact back; a move or an end for a contact that never went down is dropped. Gestures (tap, long press, pan, fling, pinch of two contacts) are the desktop's, through `Recognizer`. Host-tested only: no driver in the tree produces `TOUCH` words yet (`user/src/kbd.rs` and `xhci.rs` report one absolute pointer).
+

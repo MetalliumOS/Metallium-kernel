@@ -2,7 +2,9 @@
 //!
 //! A word is `kind` (low byte), `code` (next 16 bits), `value` (high 32 bits). Kinds: `KEY` (value 1 pressed, 0 released, 2 repeat), `MOVE` (the
 //! absolute position, `x | y << 16`, each 0 ..= 32767 of the device's range), `BUTTON` (code 1 left, 2 right, 3 middle), `WHEEL` (signed clicks).
-//! Touch will be added as one more kind (`TOUCH`, reserved here as 5) without changing the others.
+//! `TOUCH` (one contact's change; see [`touch_word`]): `code` holds the contact id (bits 0..3, 1 ..= 15; 0 is the mouse and is ignored), the phase (bits 4..5:
+//! [`TOUCH_DOWN`], [`TOUCH_MOVE`], [`TOUCH_UP`], [`TOUCH_CANCEL`]) and the pressure (bits 8..15, 0 when the device has none); `value` is the position as for `MOVE`.
+//! A driver sends one word per contact that changed; the translator keeps which contacts are down, so a driver need not repeat the others.
 
 use crate::event::*;
 
@@ -10,8 +12,22 @@ pub const KEY: u64 = 1;
 pub const MOVE: u64 = 2;
 pub const BUTTON: u64 = 3;
 pub const WHEEL: u64 = 4;
-/// Reserved for the touch driver path.
+/// One contact of a touch device.
 pub const TOUCH: u64 = 5;
+pub const TOUCH_DOWN: u16 = 0;
+pub const TOUCH_MOVE: u16 = 1;
+pub const TOUCH_UP: u16 = 2;
+/// The device took the contact back (a palm, a gesture the hardware claimed): the program sees `Cancel`, not `Up`.
+pub const TOUCH_CANCEL: u16 = 3;
+/// The most contacts at once: ids 1 ..= 15.
+pub const MAX_CONTACTS: u8 = 15;
+
+/// The packed word for one contact's change: `id` 1 ..= 15, `phase` one of the `TOUCH_*` constants, `x` and `y` in the driver's 0 ..= 32767 range, `pressure` 0 ..= 255.
+pub const fn touch_word(id: u8, phase: u16, x: i32, y: i32, pressure: u8) -> u64 {
+    let code = (id as u16 & 0xF) | (phase & 3) << 4 | (pressure as u16) << 8;
+    let value = (x as u32 & 0xFFFF) | (y as u32 & 0xFFFF) << 16;
+    TOUCH | (code as u64) << 8 | (value as u64) << 32
+}
 
 /// Pixels of scroll per wheel click.
 pub const WHEEL_STEP_LP: i32 = 40;
@@ -52,6 +68,8 @@ pub struct Translator {
     buttons: u8,
     mods: u8,
     inside: bool,
+    /// The contacts that are down (bit `id`).
+    touching: u16,
     /// Left-handed: the left and right buttons are swapped.
     swap: bool,
 }
@@ -59,7 +77,7 @@ pub struct Translator {
 impl Translator {
     /// `w_lp` and `h_lp` are the screen size in logical pixels.
     pub fn new(w_lp: i32, h_lp: i32) -> Translator {
-        Translator { w_lp, h_lp, x: Fx::ZERO, y: Fx::ZERO, buttons: 0, mods: 0, inside: false, swap: false }
+        Translator { w_lp, h_lp, x: Fx::ZERO, y: Fx::ZERO, buttons: 0, mods: 0, inside: false, touching: 0, swap: false }
     }
 
     pub fn set_size(&mut self, w_lp: i32, h_lp: i32) {
@@ -120,6 +138,48 @@ impl Translator {
                     self.buttons &= !bit;
                 }
                 out(Event::Pointer(self.pointer(if down { Phase::Down } else { Phase::Up }, bit, now_ms)));
+            }
+            TOUCH => {
+                let id = (code & 0xF) as u8;
+                if id == 0 {
+                    return; // (0 is the mouse)
+                }
+                let (phase, pressure) = ((code >> 4) & 3, (code >> 8) as u8);
+                let bit = 1u16 << id;
+                let down = self.touching & bit != 0;
+                let (x, y) = (abs_to_fx(value & 0xFFFF, self.w_lp), abs_to_fx((value >> 16) & 0xFFFF, self.h_lp));
+                let mut ev = |phase, held: bool| {
+                    out(Event::Pointer(Pointer {
+                        id,
+                        kind: PointerKind::Touch,
+                        phase,
+                        x,
+                        y,
+                        // a finger down is the left button held, so a program that knows only the mouse works
+                        buttons: if held { BTN_LEFT } else { 0 },
+                        button: if matches!(phase, Phase::Down | Phase::Up) { BTN_LEFT } else { 0 },
+                        pressure,
+                        time: now_ms,
+                    }))
+                };
+                match phase {
+                    // (a second `Down` for a contact already down is a move: a driver may repeat it)
+                    TOUCH_DOWN | TOUCH_MOVE if down => ev(Phase::Move, true),
+                    TOUCH_DOWN => {
+                        self.touching |= bit;
+                        ev(Phase::Down, true);
+                    }
+                    // a move or an end for a contact nobody saw go down says nothing a program can use
+                    TOUCH_UP if down => {
+                        self.touching &= !bit;
+                        ev(Phase::Up, false);
+                    }
+                    TOUCH_CANCEL if down => {
+                        self.touching &= !bit;
+                        ev(Phase::Cancel, false);
+                    }
+                    _ => {}
+                }
             }
             WHEEL => {
                 let clicks = value.clamp(-100, 100);

@@ -361,3 +361,105 @@ fn left_handed_swaps_the_buttons_even_while_one_is_held() {
     assert_eq!(buttons(feed_all(&mut t, &[word(BUTTON, 2, 0)], 3)), std::vec![(Phase::Up, BTN_RIGHT, 0)]);
     assert_eq!(buttons(feed_all(&mut t, &[word(BUTTON, 3, 1)], 4)), std::vec![(Phase::Down, BTN_MIDDLE, BTN_MIDDLE)]);
 }
+
+// ---- touch ---------------------------------------------------------------------------------------------------------------
+
+fn pointers(v: &[Event]) -> Vec<Pointer> {
+    v.iter().filter_map(|e| if let Event::Pointer(p) = e { Some(*p) } else { None }).collect()
+}
+
+#[test]
+fn touch_word_round_trips() {
+    let w = touch_word(7, TOUCH_MOVE, 16384, 8192, 200);
+    assert_eq!(w & 0xFF, TOUCH);
+    let mut t = Translator::new(1024, 768);
+    feed_all(&mut t, &[touch_word(7, TOUCH_DOWN, 0, 0, 1)], 0);
+    let p = pointers(&feed_all(&mut t, &[w], 5))[0];
+    assert_eq!((p.id, p.kind, p.phase, p.pressure, p.time), (7, PointerKind::Touch, Phase::Move, 200, 5));
+    assert_eq!((p.x, p.y), (Fx::from_int(512), Fx::from_int(192)));
+}
+
+#[test]
+fn a_touch_goes_down_moves_and_lifts_with_the_left_button() {
+    let mut t = Translator::new(1000, 1000);
+    let v = pointers(&feed_all(
+        &mut t,
+        &[touch_word(1, TOUCH_DOWN, 100, 100, 90), touch_word(1, TOUCH_MOVE, 200, 100, 95), touch_word(1, TOUCH_UP, 200, 100, 0)],
+        10,
+    ));
+    let phases: Vec<Phase> = v.iter().map(|p| p.phase).collect();
+    assert_eq!(phases, [Phase::Down, Phase::Move, Phase::Up]);
+    assert!(v.iter().all(|p| p.id == 1 && p.kind == PointerKind::Touch));
+    assert_eq!((v[0].buttons, v[0].button), (BTN_LEFT, BTN_LEFT));
+    assert_eq!((v[1].buttons, v[1].button), (BTN_LEFT, 0));
+    assert_eq!((v[2].buttons, v[2].button), (0, BTN_LEFT));
+}
+
+#[test]
+fn contacts_are_independent() {
+    let mut t = Translator::new(1000, 1000);
+    let v = pointers(&feed_all(
+        &mut t,
+        &[touch_word(1, TOUCH_DOWN, 0, 0, 0), touch_word(2, TOUCH_DOWN, 9000, 9000, 0), touch_word(1, TOUCH_UP, 0, 0, 0), touch_word(2, TOUCH_MOVE, 9100, 9000, 0)],
+        0,
+    ));
+    let seen: Vec<(u8, Phase)> = v.iter().map(|p| (p.id, p.phase)).collect();
+    assert_eq!(seen, [(1, Phase::Down), (2, Phase::Down), (1, Phase::Up), (2, Phase::Move)]);
+    assert_eq!(v[3].buttons, BTN_LEFT); // contact 2 is still down after contact 1 lifted
+}
+
+#[test]
+fn cancel_ends_a_contact_without_an_up() {
+    let mut t = Translator::new(1000, 1000);
+    let v = pointers(&feed_all(&mut t, &[touch_word(3, TOUCH_DOWN, 5, 5, 0), touch_word(3, TOUCH_CANCEL, 5, 5, 0), touch_word(3, TOUCH_UP, 5, 5, 0)], 0));
+    assert_eq!(v.iter().map(|p| p.phase).collect::<Vec<_>>(), [Phase::Down, Phase::Cancel]);
+    assert_eq!(v[1].buttons, 0);
+}
+
+#[test]
+fn stray_and_repeated_touch_words_are_dropped_or_made_moves() {
+    let mut t = Translator::new(1000, 1000);
+    // moves and ends for contacts that never went down, and contact 0 (the mouse), give nothing
+    let v = feed_all(&mut t, &[touch_word(4, TOUCH_MOVE, 1, 1, 0), touch_word(4, TOUCH_UP, 1, 1, 0), touch_word(4, TOUCH_CANCEL, 1, 1, 0), touch_word(0, TOUCH_DOWN, 1, 1, 0)], 0);
+    assert!(v.is_empty());
+    // a repeated Down is a move, and the contact can go down again after it lifted
+    let v = pointers(&feed_all(&mut t, &[touch_word(4, TOUCH_DOWN, 1, 1, 0), touch_word(4, TOUCH_DOWN, 2, 2, 0), touch_word(4, TOUCH_UP, 2, 2, 0), touch_word(4, TOUCH_DOWN, 3, 3, 0)], 0));
+    assert_eq!(v.iter().map(|p| p.phase).collect::<Vec<_>>(), [Phase::Down, Phase::Move, Phase::Up, Phase::Down]);
+}
+
+#[test]
+fn touch_does_not_disturb_the_mouse() {
+    let mut t = Translator::new(1000, 1000);
+    feed_all(&mut t, &[word(MOVE, 0, 100 | 100 << 16), word(BUTTON, 1, 1)], 0);
+    let v = pointers(&feed_all(&mut t, &[touch_word(1, TOUCH_DOWN, 5000, 5000, 0), touch_word(1, TOUCH_UP, 5000, 5000, 0)], 0));
+    assert!(v.iter().all(|p| p.id == 1));
+    // the mouse's button is still held and its next event carries it
+    let m = pointers(&feed_all(&mut t, &[word(MOVE, 0, 120 | 120 << 16)], 0));
+    assert_eq!(m.last().map(|p| (p.id, p.kind, p.buttons)), Some((0, PointerKind::Mouse, BTN_LEFT)));
+}
+
+#[test]
+fn touch_words_make_gestures() {
+    let mut t = Translator::new(1000, 1000);
+    let mut r = Recognizer::new();
+    let mut run = |t: &mut Translator, w: u64, now: u32| -> Vec<Gesture> { pointers(&feed_all(t, &[w], now)).iter().filter_map(|p| r.event(p)).collect() };
+    // a tap
+    let mut g = run(&mut t, touch_word(1, TOUCH_DOWN, 16384, 16384, 80), 0);
+    g.extend(run(&mut t, touch_word(1, TOUCH_UP, 16384, 16384, 0), 100));
+    assert!(matches!(g.as_slice(), [Gesture::Tap { .. }]));
+    // two fingers moving apart make a pinch with a factor above 1
+    let mut g = run(&mut t, touch_word(1, TOUCH_DOWN, 12000, 16384, 0), 200);
+    g.extend(run(&mut t, touch_word(2, TOUCH_DOWN, 20000, 16384, 0), 200));
+    g.extend(run(&mut t, touch_word(2, TOUCH_MOVE, 24000, 16384, 0), 220));
+    assert!(matches!(g.as_slice(), [Gesture::Pinch { factor_q8, .. }] if *factor_q8 > 256));
+}
+
+#[test]
+fn touch_words_never_panic() {
+    let mut t = Translator::new(1, 1);
+    for code in 0..=u16::MAX {
+        for value in [0, 1, i32::MAX, i32::MIN, -1] {
+            t.feed(TOUCH | (code as u64) << 8 | (value as u32 as u64) << 32, 0, &mut |_| {});
+        }
+    }
+}
