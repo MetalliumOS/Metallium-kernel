@@ -25,6 +25,7 @@ endif
 NET_FWD_PORT ?= 18077
 # the input devices: virtio keyboard and tablet (the USB test swaps them for an xHCI controller with a USB keyboard and tablet)
 QEMU_INPUT := -device virtio-keyboard-pci,disable-legacy=on,iommu_platform=on -device virtio-tablet-pci,disable-legacy=on,iommu_platform=on
+QEMU_TOUCH_INPUT := -device virtio-keyboard-pci,disable-legacy=on,iommu_platform=on -device virtio-multitouch-pci,disable-legacy=on,iommu_platform=on
 QEMU_USB_INPUT := -device qemu-xhci,id=xhci -device usb-kbd,id=kbd0,bus=xhci.0 -device usb-tablet,id=tab0,bus=xhci.0
 # ... or with a hub on the first port and both devices behind it
 # a hub with seven keyboards, a keyboard and a tablet beside it: ten devices (the driver used to take six)
@@ -619,6 +620,10 @@ greeter-test-manager:
 	@test -n "$(GREETER)" || { echo "greeter-test-manager needs GREETER=<the greeter repository>"; exit 1; }
 	@$(MAKE) --no-print-directory user kernel disk GREETER=$(GREETER) GREETER_FEATURES=log-key
 	@GREETER_MANAGER=1 python3 tools/greeter-test.py '$(QEMU)'
+
+# Touch: a virtio multitouch device instead of the tablet; the harness touches through QMP and the client that waits for input (`only=10`) prints the finger events it gets (tools/touch-test.py)
+touch-test: kernel disk
+	@python3 tools/touch-test.py '$(subst $(QEMU_INPUT),$(QEMU_TOUCH_INPUT),$(QEMU)) -fw_cfg name=opt/metallium/only,string=10'
 
 # The display driver's ttys: a buffer for each, and the driver shows the one it is told to (the conductor plays the input driver; tools/tty-test.py takes screenshots through QMP)
 tty-test: kernel disk

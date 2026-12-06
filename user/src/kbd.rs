@@ -23,6 +23,29 @@ const EV_ABS: u16 = 3;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
 const REL_WHEEL: u16 = 8;
+// the multitouch protocol (Linux "type B": a slot per finger; virtio-input carries it unchanged)
+const ABS_MT_SLOT: u16 = 0x2f;
+const ABS_MT_POSITION_X: u16 = 0x35;
+const ABS_MT_POSITION_Y: u16 = 0x36;
+const ABS_MT_TRACKING_ID: u16 = 0x39;
+const ABS_MT_PRESSURE: u16 = 0x3a;
+/// Fingers followed at once (the contact id of slot `s` is `s + 1`, and `metallium_input::driver::MAX_CONTACTS` is 15).
+const MT_SLOTS: usize = 10;
+use metallium_input::driver::{touch_word, TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP};
+
+/// One finger of a multitouch device: where it is, and what the frame being read has changed.
+#[derive(Clone, Copy, Default)]
+struct Finger {
+    active: bool,
+    /// The tracking id of the contact in this slot (`u32::MAX`: none). A device may repeat it with every update (QEMU's does): the same id is the same finger.
+    tid: u32,
+    x: i32,
+    y: i32,
+    pressure: u8,
+    /// A tracking id arrived: the contact goes down at the end of the frame, when its position is known.
+    begin: bool,
+    moved: bool,
+}
 const BTN_LEFT: u16 = 0x110;
 const CFG_EV_BITS: u8 = 0x11;
 const KEY_LCTRL: u16 = 29;
@@ -90,6 +113,8 @@ struct Dev {
     queue_va: usize,
     queue_pa: u64,
     pointer: bool,
+    /// A multitouch device (it has `ABS_MT_SLOT`): its events are fingers, not a pointer.
+    touch: bool,
 }
 
 struct Kbd {
@@ -111,6 +136,9 @@ struct Kbd {
     px: i32,
     py: i32,
     moved: bool,
+    /// The fingers of a multitouch device, and the slot its events are about now.
+    fingers: [Finger; MT_SLOTS],
+    slot: usize,
     /// The tty in front (its tasks get the input), the switch Ctrl+Alt+F<n> asked for that the main loop has not done yet, and the F-keys whose release is to be swallowed too.
     active: usize,
     switch: Option<usize>,
@@ -182,6 +210,75 @@ impl Kbd {
         let at = (self.ev_head + self.ev_len) % self.evs.len();
         self.evs[at] = e;
         self.ev_len += 1;
+    }
+
+    /// A finger's change, as a `TOUCH` word. A move replaces the same finger's move nobody has taken yet (looking back past other fingers' events), but never a down or an up.
+    fn push_touch(&mut self, id: u8, phase: u16, f: &Finger) {
+        let e = touch_word(id, phase, f.x, f.y, f.pressure);
+        if phase == TOUCH_MOVE {
+            for back in 1..=self.ev_len {
+                let at = (self.ev_head + self.ev_len - back) % self.evs.len();
+                let w = self.evs[at];
+                if w & 0xff == ev::TOUCH && (w >> 8) as u16 & 0xF == id as u16 {
+                    if (w >> 12) & 3 == TOUCH_MOVE as u64 {
+                        self.evs[at] = e;
+                        return;
+                    }
+                    break; // (this finger's last event is its down: the move has to come after it)
+                }
+            }
+        }
+        self.push_event(e);
+    }
+
+    /// One event of a multitouch device: the frame is collected, and at its end (`EV_SYN`) each finger that changed gives a `TOUCH` word.
+    fn touch_event(&mut self, ty: u16, code: u16, value: u32) {
+        let s = self.slot;
+        match (ty, code) {
+            (EV_ABS, ABS_MT_SLOT) => self.slot = if (value as usize) < MT_SLOTS { value as usize } else { MT_SLOTS }, // (MT_SLOTS: none)
+            (EV_ABS, ABS_MT_TRACKING_ID) if s < MT_SLOTS && value == self.fingers[s].tid => {} // (the same finger again)
+            (EV_ABS, ABS_MT_TRACKING_ID) if s < MT_SLOTS => {
+                self.fingers[s].tid = value;
+                if self.fingers[s].begin && value == u32::MAX {
+                    // down and up inside one frame: both go out, in order
+                    self.push_touch(s as u8 + 1, TOUCH_DOWN, &self.fingers[s].clone());
+                    self.fingers[s].begin = false;
+                    self.fingers[s].active = true;
+                }
+                if self.fingers[s].active {
+                    // a finger lifted, or a new one in the slot before the old one was reported lifting
+                    let f = self.fingers[s];
+                    self.push_touch(s as u8 + 1, TOUCH_UP, &f);
+                    self.fingers[s].active = false;
+                }
+                if value != u32::MAX {
+                    self.fingers[s].begin = true;
+                }
+            }
+            (EV_ABS, ABS_MT_POSITION_X) if s < MT_SLOTS => {
+                self.fingers[s].x = value.min(32767) as i32;
+                self.fingers[s].moved = true;
+            }
+            (EV_ABS, ABS_MT_POSITION_Y) if s < MT_SLOTS => {
+                self.fingers[s].y = value.min(32767) as i32;
+                self.fingers[s].moved = true;
+            }
+            (EV_ABS, ABS_MT_PRESSURE) if s < MT_SLOTS => self.fingers[s].pressure = value.min(255) as u8,
+            (EV_SYN, _) => {
+                for s in 0..MT_SLOTS {
+                    let f = self.fingers[s];
+                    if f.begin {
+                        self.push_touch(s as u8 + 1, TOUCH_DOWN, &f);
+                        self.fingers[s].begin = false;
+                        self.fingers[s].active = true;
+                    } else if f.moved && f.active {
+                        self.push_touch(s as u8 + 1, TOUCH_MOVE, &f);
+                    }
+                    self.fingers[s].moved = false;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The pointer's position changed: report it, replacing a position report nobody has taken yet.
@@ -277,10 +374,12 @@ impl Kbd {
                 let e = (d.queue_va + BUF_OFF + 8 * id as usize) as *const u8;
                 // SAFETY: `e` points at event buffer `id` (id < NBUF checked above) at BUF_OFF + 8*id, inside the queue page (0x400 + 16*8 <= 4096); 8-aligned; the device wrote it and `next_used` flushed it.
                 let (ty, code, value) = unsafe { (read_volatile(e as *const u16), read_volatile(e.add(2) as *const u16), read_volatile(e.add(4) as *const u32)) };
-                let (pa, va, pointer) = (d.queue_pa + (BUF_OFF + 8 * id as usize) as u64, d.queue_va + BUF_OFF + 8 * id as usize, d.pointer);
+                let (pa, va, pointer, touch) = (d.queue_pa + (BUF_OFF + 8 * id as usize) as u64, d.queue_va + BUF_OFF + 8 * id as usize, d.pointer, d.touch);
                 d.q.post(id, virtio::Buf { pa, va, len: 8, dev_writes: true });
                 posted = true;
-                if pointer {
+                if touch {
+                    self.touch_event(ty, code, value);
+                } else if pointer {
                     self.pointer_event(ty, code, value);
                 } else if ty == EV_KEY {
                     self.key(code, value);
@@ -332,7 +431,8 @@ impl Kbd {
             self.ev_len -= 1;
             n += 1;
         }
-        r[0] = n as u64 | (self.dev.iter().flatten().any(|d| d.pointer) as u64 | self.usb.as_ref().is_some_and(|u| u.pointers > 0) as u64) << 8;
+        r[0] = n as u64 | (self.dev.iter().flatten().any(|d| d.pointer) as u64 | self.usb.as_ref().is_some_and(|u| u.pointers > 0) as u64) << 8
+            | (self.dev.iter().flatten().any(|d| d.touch) as u64) << 9;
         r
     }
 }
@@ -363,13 +463,16 @@ fn dev_init(which: usize, base: u64) -> Result<Dev, &'static str> {
     // a pointer has absolute axes: ask the device which kinds of events it produces (virtio-input's EV_BITS query)
     pci.set_config8(0, CFG_EV_BITS);
     pci.set_config8(1, EV_ABS as u8);
-    let pointer = pci.config8(2) != 0;
+    let abs_bytes = pci.config8(2) as usize;
+    // a multitouch device has the slot axis (bit ABS_MT_SLOT of the bitmap, which starts at byte 8 of the device configuration): its events are fingers, not a pointer
+    let touch = abs_bytes > ABS_MT_SLOT as usize / 8 && pci.config8(8 + ABS_MT_SLOT as usize / 8) & (1 << (ABS_MT_SLOT % 8)) != 0;
+    let pointer = abs_bytes != 0 && !touch;
     pci.start()?;
     // SAFETY: `queue_va` is the queue page just mapped (checked) read-write; the device has not been given a queue yet.
     unsafe { core::ptr::write_bytes(queue_va as *mut u8, 0, 4096) }; // forget a crashed predecessor's ring state
     let q = pci.queue(0, NBUF, queue_va, queue_pa)?; // queue 0 is the event queue
     pci.driver_ok();
-    let mut d = Dev { pci, q, queue_va, queue_pa, pointer };
+    let mut d = Dev { pci, q, queue_va, queue_pa, pointer, touch };
     for id in 0..NBUF {
         d.q.post(id, virtio::Buf { pa: queue_pa + (BUF_OFF + 8 * id as usize) as u64, va: queue_va + BUF_OFF + 8 * id as usize, len: 8, dev_writes: true });
     }
@@ -411,6 +514,8 @@ fn kbd_init() -> Result<Kbd, &'static str> {
         px: 0,
         py: 0,
         moved: false,
+        fingers: [Finger { tid: u32::MAX, ..Finger::default() }; MT_SLOTS],
+        slot: 0,
         active: 0,
         switch: None,
         swallow: 0,

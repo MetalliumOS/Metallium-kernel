@@ -141,6 +141,13 @@ fn client() -> ! {
                 let (n, ms) = (r[0] & 0xFF, (ticks() - t0) * 10);
                 if n > 0 {
                     println!("[wait] {n} event(s) after {ms} ms");
+                    for &w in &r[1..1 + n as usize] {
+                        if w & 0xFF == proto::input::ev::TOUCH {
+                            let code = (w >> 8) as u16;
+                            let phase = ["down", "move", "up", "cancel"][(code >> 4) as usize & 3];
+                            println!("[wait] touch {} {phase} {} {} pressure {}", code & 0xF, w >> 32 & 0xFFFF, w >> 48, code >> 8);
+                        }
+                    }
                 } else if timeouts < 2 {
                     timeouts += 1;
                     println!("[wait] nothing after {ms} ms");
