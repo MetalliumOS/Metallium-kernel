@@ -3,6 +3,7 @@
 marker file on the volume) and check, from the host, what is on the disk and what can be read back.
 Usage: volume-test.py '<qemu command line of the usual tests>'."""
 import os, re, shlex, subprocess, sys, shutil, time
+import testdisk
 
 cmd = sys.argv[1]
 DISK = "build-volume.img"
@@ -15,15 +16,11 @@ for n, s in (("1", S1), ("2", S2)):
 
 def blank_disk():
     """A copy of the disk with a blank data partition (another suite of the same `make test` may have left a volume on disk.img)."""
-    shutil.copy("disk.img", DISK)
-    size = os.path.getsize(DISK)
-    with open(DISK, "r+b") as f:
-        f.truncate(LFS_BASE)
-        f.truncate(size)
+    testdisk.blank_copy(DISK)
 
 
 def boot(secret, name):
-    c = re.sub(r"file=\S+?,format=raw", f"file={DISK},format=raw", cmd)
+    c = testdisk.on_disk(cmd, DISK)
     c = re.sub(r"-nographic", "-display none -serial stdio -monitor none", c) if "-nographic" in c else c
     c += " -fw_cfg name=opt/metallium/only,string=11"
     if secret:

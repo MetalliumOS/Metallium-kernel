@@ -2,8 +2,11 @@
 """The /data directory table (`opt/metallium/only=12`): an older-layout table is read and rewritten, hundreds of entries survive a restart, long paths work.
 Usage: table-test.py '<qemu command line of the usual tests>'."""
 import re, shlex, subprocess, sys, time
+import testdisk
 
-cmd = sys.argv[1] + " -fw_cfg name=opt/metallium/only,string=12"
+DISK = "build-table.img"  # (its own blank data partition: see tools/testdisk.py)
+testdisk.blank_copy(DISK)
+cmd = testdisk.on_disk(sys.argv[1], DISK) + " -fw_cfg name=opt/metallium/only,string=12"
 log = open("build-table.log", "w")
 p = subprocess.Popen(shlex.split(cmd), stdout=log, stderr=subprocess.STDOUT)
 end = time.time() + 300

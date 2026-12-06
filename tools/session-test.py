@@ -3,9 +3,12 @@
 Checks the conductor's lines, what each session reported about itself, and (from the host) that no passphrase is on the disk.
 Usage: session-test.py '<qemu command line of the usual tests>'."""
 import re, shlex, subprocess, sys, time
+import testdisk
 
 encrypted = len(sys.argv) > 2 and sys.argv[2] == "encrypted"  # (the machine volume is encrypted too: no marker is readable from the disk at all)
-cmd = sys.argv[1] + " -fw_cfg name=opt/metallium/only,string=13"
+DISK = "build-session.img"  # (its own blank data partition: see tools/testdisk.py)
+testdisk.blank_copy(DISK)
+cmd = testdisk.on_disk(sys.argv[1], DISK) + " -fw_cfg name=opt/metallium/only,string=13"
 log = open("build-session.log", "w")
 p = subprocess.Popen(shlex.split(cmd), stdout=log, stderr=subprocess.STDOUT)
 end = time.time() + 400
@@ -43,7 +46,7 @@ for user in ("alice", "bob"):
     check(f"{user}'s child program is confined to the same home (cannot see the account store, sees the parent's file, writes into it)",
           f"[homeprobe {user}/child] sees the account store: no" in text and f"[homeprobe {user}/child] sees the parent's note: yes" in text and f"[homeprobe {user}] child ended (yes), its file is in my home: yes" in text)
 check("the administrator is made by the first CREATE", "account admin created (uid 1, the administrator)" in text)
-disk = open("disk.img", "rb").read()
+disk = open(DISK, "rb").read()
 check("no passphrase is on the disk in the clear", all(w not in disk for w in (b"admin-passphrase-1", b"alices-passphrase", b"alices-new-passphrase", b"bobs-passphrase", b"bobs-changed-passphrase")))
 # the volume here is plain (no machine secret), so what is encrypted on this disk is encrypted by the *users' domains*: the system's marker is readable, the users' files are not
 if encrypted:
