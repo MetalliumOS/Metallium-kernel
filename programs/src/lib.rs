@@ -179,7 +179,7 @@ pub fn revoke_self(slot: u64) -> i64 {
 
 pub const SHM_CREATE: u64 = 37;
 
-/// Fresh zeroed memory (1..=4096 pages) that can be shared: the slot of a memory capability (map, write, grant), or a
+/// Fresh zeroed memory (1..=16384 pages) that can be shared: the slot of a memory capability (map, write, grant), or a
 /// negative error (`-5` bad size, `-8` over the memory limit, `-3` no free slot). It lives as long as that capability:
 /// grant it to other programs (or delegate it when starting them) to share it; `revoke_self` frees it for all of them.
 pub fn shm_create(pages: u64) -> i64 {

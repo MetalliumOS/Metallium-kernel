@@ -1360,7 +1360,7 @@ fn memctl(cur: usize, slot: u64, op: u64, a3: u64, a4: u64) -> Out {
     }
 }
 
-/// `SHM_CREATE(pages)`: fresh zeroed memory (1..=4096 pages) that can be mapped here and shared with other programs by
+/// `SHM_CREATE(pages)`: fresh zeroed memory (1..=16384 pages) that can be mapped here and shared with other programs by
 /// granting the capability. Counted against the creator program's holding limit (like `MC_ALLOC`). The memory lives as
 /// long as the returned capability: when the creator exits or revokes it (`CAP_REVOKE` flag 1), every holder's copy and
 /// mapping goes and the frames are freed. `E_NOMEM`: over the limit or out of memory; `E_FULL`: no free slot, capability

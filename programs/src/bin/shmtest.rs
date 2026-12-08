@@ -44,7 +44,7 @@ fn pattern(i: usize, k: usize) -> u8 {
 program!("shmtest", |c| {
     match c.arg {
         0 => {
-            if shm_create(0) != -5 || shm_create(4097) != -5 {
+            if shm_create(0) != -5 || shm_create(16385) != -5 {
                 return 1;
             }
             let held0 = quota().held;

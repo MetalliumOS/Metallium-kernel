@@ -263,8 +263,8 @@ pub fn kbd_present() -> bool {
 // flag 1 frees the object and unmaps it everywhere. When the creator merely exits, holders keep what they have (an
 // *orphan*, see `shm_orphan`): the memory goes when the last of them lets go.
 
-/// Most pages one shared object may have (16 MiB).
-pub const SHM_MAX_PAGES: usize = 4096;
+/// Most pages one shared object may have (64 MiB: two buffers of a 1440 x 3200 phone screen are 9000 pages; the creator's holding limit still applies).
+pub const SHM_MAX_PAGES: usize = 16384;
 const PER_LIST_PAGE: usize = mem::PAGE / 4;
 
 /// Frames for a new shared object of `pages` pages owned by `owner`, and the list that names them (its address).

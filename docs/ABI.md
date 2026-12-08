@@ -65,7 +65,7 @@ task (`CAP_GRANT`) or to a program it starts (the spawn request).
 | 36 | QUOTA | op 0: the caller's program's memory limits → limit (pages it may hold: heap + contiguous), `x1` held, `x2` budget, `x3` budget handed down so far, `x4` programs it has (zombies included). Op 1, child, heap pages (1..=4096), budget pages: change a child's limits (see Memory limits) |
 | 38 | SHM_INFO | memory capability slot (map right) → pages of the shared object it names, plus `1 << 32` if its creator has gone and `1 << 33` if the slot holds the creator's capability and no copy is held any more |
 | 39 | TASK_BASE | embryo's task id → the address its image area starts at: `0x8000_0000`, or a random page in `0x2_0000_0000..0x40_0000_0000` (about 26 bits of choice) if it was spawned with flags bit 3 (position-independent; the loader relocates the image to that base before `TASK_LOAD`) |
-| 37 | SHM_CREATE | pages (1..=4096) → slot of a new memory capability (map, write, grant) for fresh zeroed memory that can be shared with other programs (see Shared memory) |
+| 37 | SHM_CREATE | pages (1..=16384) → slot of a new memory capability (map, write, grant) for fresh zeroed memory that can be shared with other programs (see Shared memory) |
 | 27 | EP_CREATE | factory capability slot → slot of a new endpoint capability (send+receive+grant); at most 4 per program, 16 in the system |
 
 ## Programs
