@@ -22,6 +22,12 @@ come through separate board-port repositories.
 
 ## Quick start
 
+The easiest way is the top-level [Metallium](https://github.com/MetalliumOS/Metallium) repository, which has this one and the others as submodules:
+
+    git clone --recursive https://github.com/MetalliumOS/Metallium
+    cd Metallium && make run
+
+Or build from this repository alone. 
 You need `qemu-system-aarch64`, a Rust toolchain with the `aarch64-unknown-none-softfloat` target, and `aarch64-linux-gnu-objcopy`
 (more in [DEVELOPMENT.md](DEVELOPMENT.md)).
 
@@ -39,6 +45,7 @@ The kernel and its system programs are in this repository. The rest is separate,
 
 | Repository | What it is |
 |---|---|
+| [Metallium](https://github.com/MetalliumOS/Metallium) | Everything pinned together as submodules: clone this one to build the whole system |
 | **Metallium-kernel** (this one) | Kernel, drivers, storage, services, libraries, program manager, tools |
 | [Eclipse-ui](https://github.com/MetalliumOS/Eclipse-ui) | The Metro-style toolkit: protocol, client library, themes, fonts, on-screen keyboard |
 | [Eclipse-shell](https://github.com/MetalliumOS/Eclipse-shell) | The desktop: start screen, program list, action centre, and Settings, Files, Terminal and other programs |
