@@ -1,6 +1,6 @@
 # Driver and stack plan: rings, buffers, fences (plan, 2026-12-09)
 
-Status: **stage 0 (measure) and the block caches are done, stage 1 (the ring library) and stage 2 (the block driver on rings) and stage 3 (batching in the store and the VFS) are built: results below.**
+Status: **stage 0 (measure) and the block caches are done, stage 1 (the ring library) and stage 2 (the block driver on rings) stage 3 (batching in the store and the VFS) and stage 4 (a restartable block driver) are built: results below.**
 
 Background:
 - `docs/DRIVER-STACKS-STUDY.md` studies how HarmonyOS NEXT / HongMeng handles drivers.
@@ -188,6 +188,15 @@ Stage 2 showed the driver is no longer the limit once it is given more than one 
 Plain reads are **2.4 times** and encrypted reads **3.5 times** faster than at the start; the rest of a read is IPC (141 calls at about 70 us) and the cipher (about 6% of the encrypted read). The system image (compressed, 230 KiB) reads in 9.4 ms against 26.3 ms at the start. Writes were not touched (about 2.2 MiB/s; unexplained 6 times slowdown over reads, still open).
 
 **Checks:** the whole set as for stage 2, plus three new `LFS_READ` tests (a range over a block and a hole, malformed ranges, an I/O error is an error and the next read recovers). The suite's pass gate now fails on any `TEST` line that says FAIL: until now it only looked at a list of named tests, so one of my own new tests failed and the run still printed "ALL PASS".
+
+## Stage 4: a restartable block driver (2026-12-09)
+
+The rings and the data areas were already the kernel's objects, not the driver's, so they survive a crash; what was missing was telling the client quickly and redoing exactly what was lost.
+- **Who is the driver now:** the new call `BLK_ATTACH` makes the driver attach to the caller's rings if it has not and answers with its *instance*, a number that is new at every start. A client waiting for completions asks every 100 ms; if the instance changed, the driver was restarted.
+- **What is redone:** only the requests the old driver had *taken* (the submission ring's consumer index is past them) and not completed. Requests it had not yet taken are still in the ring and the new driver finds them from the published indices; completions it had already published are still in the completion ring. The data of a write is still in the client's area, which the client does not touch until the batch ends, so repeating a request is safe. **The rings are never reset**: an earlier idea (start the page over) would have let a driver and a client disagree about indices and read a zeroed entry as a completion.
+- **The storage server waits:** it sees no error. A batch lives through up to eight restarts (the kernel stops restarting a task that dies five times in a row anyway). A driver that is alive and silent is a different case: the client gives up after eight seconds, after the driver's own five-second watchdog would have restarted it.
+- **A bug chaos found in my first version:** after a restart the client sent again every request the old driver had taken and the client had not yet seen complete, without first reading the completions the old driver had already published. A request that had in fact finished was run a second time, later, into a data area the client had meanwhile used for something else: files read back as bytes that matched no version (chaos seed 4, one run in several; seeds 1 to 3 and the stage 3 code were clean). Now the completion ring is read first, and every cookie carries the number of its batch, so an answer that arrives late is never taken for one of the current batch.
+- **Tests:** `BLK_CRASH_ARM` (conductor only) makes the driver crash the moment ring requests are in flight. (1) A batch of four reads and four writes: no error, the reads are right, the disk holds the writes. (2) The store: eight blocks put, the sync (the driver dies while it writes the log) succeeds, every block reads back.
 
 ## Decisions needed (not taken)
 1. **Order.** Proposed: 0 (done) → 1 → 2 → 3, then 4, 6, 7. Stage 0 says stage 5 pays (finding 3): move it up, after 3. The block caches (finding 1) are done. Stage 7 could come earlier if the desktop matters more

@@ -382,6 +382,28 @@ fn blk_ring_tests(buf: *mut u8) {
     let (st, _) = call(3, [BLK_KICK, 0, 0]);
     println!("[client] TEST blk rings: a kick sent as a call is answered, not waited on for ever (status {st}): {}", verdict(st == 0));
 
+    // the driver crashes with a mix of reads and writes in flight: the client sees no error, and the disk has what was written (stage 4)
+    sleep(310); // (the restart budget, as below)
+    for s in 0..4usize {
+        for i in 0..512 {
+            put(0x6000 + s * 512, i, ((104 + s as u64) * 17 + i as u64) as u8);
+        }
+    }
+    let armed = call(3, [BLK_CRASH_ARM, 0, 0]).1[0];
+    let mix: [Req; 8] = core::array::from_fn(|k| if k % 2 == 0 { rd(100 + (k / 2) as u64, 0x7000 + (k as u32 / 2) * 512, 512) } else { wr(104 + (k / 2) as u64, 0x6000 + (k as u32 / 2) * 512, 512) });
+    let r = ring.run(&mix);
+    let reads_ok = (0..4).all(|s| (0..512).all(|i| at(0x7000 + s * 512, i) == ((100 + s as u64) * 31 + i as u64) as u8));
+    let (st, d) = blk_call(BLK_READ, 104, 4);
+    let wrote_ok = (0..4u64).all(|s| (0..512u64).all(|i| at(0, (s * 512 + i) as usize) == ((104 + s) * 17 + i) as u8));
+    for s in 0..8u64 {
+        for i in 0..512u64 {
+            put(0, (s * 512 + i) as usize, ((100 + s) * 31 + i) as u8);
+        }
+    }
+    let (st2, _) = blk_call(BLK_WRITE, 100, 8);
+    println!("[client] TEST blk rings: the driver crashes with four reads and four writes in flight, the client sees no error and the disk has the writes (armed {armed}, {r:?}, reads {reads_ok}, writes {wrote_ok}, {st}/{d}, {st2}): {}",
+        verdict(armed == 0 && r.is_ok() && reads_ok && wrote_ok && st == 0 && d == 0 && st2 == 0));
+
     // a request the device never answers: the driver's per-request watchdog restarts it, and the client, after waiting, starts over and is served
     // (the kernel restarts a driver five times in a row at most, a streak that ends after three quiet seconds; this test is one more restart than the suite had before)
     sleep(310);

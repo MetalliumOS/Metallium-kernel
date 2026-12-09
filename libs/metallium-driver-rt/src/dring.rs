@@ -228,6 +228,17 @@ impl Producer {
         self.r.base as usize + self.r.prod
     }
 
+    /// The index the next entry will have in the ring (what [`Consumer::consumed`] of the other side must pass for it to have been taken).
+    pub fn next_index(&self) -> u32 {
+        self.head
+    }
+
+    /// The consumer's published index: how many entries the other side says it has taken (`None`: not a number it can have).
+    pub fn consumed(&self) -> Option<u32> {
+        let c = self.r.cons().load(Ordering::Acquire);
+        (self.head.wrapping_sub(c) <= WINDOW).then_some(c)
+    }
+
     /// How many entries can be added now (`None`: the consumer's index is corrupt).
     pub fn space(&self) -> Option<usize> {
         let used = self.head.wrapping_sub(self.r.cons().load(Ordering::Acquire));

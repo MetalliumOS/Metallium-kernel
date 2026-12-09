@@ -16,6 +16,11 @@ pub mod blk {
     pub const BLK_EVIL: u64 = 23;
     /// "I put requests in my ring": a plain message (no reply), sent only when the ring said the driver was about to sleep. See `dring` and docs/DRIVER-PLAN.md.
     pub const BLK_KICK: u64 = 26;
+    /// A call: "I am a ring client; make sure you have my rings, and tell me who you are." Reply: 0, the driver's instance (a number that is new every time the driver
+    /// starts), 0. A client that sees the instance change knows the driver was restarted and that what it had taken but not completed is lost (stage 4).
+    pub const BLK_ATTACH: u64 = 27;
+    /// Test only, from the test conductor: the driver crashes as soon as it has requests from a ring in flight.
+    pub const BLK_CRASH_ARM: u64 = 28;
 
     /// The ring class of the block driver (`dring::init`'s `class`).
     pub const RING_CLASS: u16 = 1;

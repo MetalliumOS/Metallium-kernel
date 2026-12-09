@@ -42,6 +42,10 @@ struct Blk {
     slots: [Option<Slot>; SLOTS],
     /// The client to look at first next time (round robin).
     rr: usize,
+    /// A number that is new every time the driver starts: what `BLK_ATTACH` tells a client, so that it can tell a restart from a slow device.
+    instance: u64,
+    /// Test only: crash as soon as ring requests are in flight (`BLK_CRASH_ARM`).
+    crash_armed: bool,
 }
 
 impl Blk {
@@ -292,7 +296,15 @@ fn blk_init() -> Result<Blk, &'static str> {
     let q = pci.queue_sized(0, QN, va(RING_VA), ring_pa)?;
     pci.driver_ok();
     let sectors = pci.config32(0) as u64 | (pci.config32(4) as u64) << 32;
-    Ok(Blk { pci, q, buf_pa, sectors, srv: [None, None, None], slots: [const { None }; SLOTS], rr: 0 })
+    Ok(Blk { pci, q, buf_pa, sectors, srv: [None, None, None], slots: [const { None }; SLOTS], rr: 0, instance: fresh_instance(), crash_armed: false })
+}
+
+/// A number that differs between one start of the driver and the next: the tick, and the hardware counter (which ticks a million times faster).
+fn fresh_instance() -> u64 {
+    let c: u64;
+    // SAFETY: the EL0-readable virtual counter; only the output register is written.
+    unsafe { core::arch::asm!("mrs {}, cntvct_el0", out(reg) c) };
+    (ticks() << 40) ^ c ^ 1
 }
 
 fn buf_for(sender: u64) -> Option<usize> {
@@ -317,6 +329,11 @@ pub fn blk_driver() -> ! {
     loop {
         blk.reap();
         blk.feed();
+        if blk.crash_armed && blk.busy() {
+            println!("[blk] simulated fault with ring requests in flight");
+            // SAFETY: deliberate fault injection, as for `BLK_CRASH`: 0x2000 is below every mapping, so the store traps and the kernel restarts the driver.
+            unsafe { write_volatile(0x2000 as *mut u64, 0xBAD) };
+        }
         if blk.busy() {
             // the device has work: take control messages that are waiting, then sleep until it answers
             while let Some(m) = try_recv(0) {
@@ -345,6 +362,24 @@ fn handle(blk: &mut Blk, m: Msg) {
                 }
                 if m.is_call {
                     reply([0, 0, 0]); // (a kick is a plain message, but whoever sends it as a call must not be left waiting)
+                }
+            }
+            BLK_ATTACH => {
+                if let Some(buf) = buf_for(m.sender) {
+                    if blk.srv[buf].is_none() {
+                        blk.attach(buf);
+                    }
+                    reply([0, blk.instance, 0]);
+                } else {
+                    reply([1, 0, 0]);
+                }
+            }
+            BLK_CRASH_ARM => {
+                if m.sender == 0 {
+                    blk.crash_armed = true;
+                    reply([0, 0, 0]);
+                } else {
+                    reply([1, 0, 0]); // the conductor's test tool
                 }
             }
             BLK_READ | BLK_WRITE => {

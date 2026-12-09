@@ -1085,6 +1085,18 @@ pub fn storage_tests() {
     ok &= st == 0 && r[0] == 0;
     println!("[client] TEST LFS sync across a block-driver crash: {}", verdict(ok && lfs_get_ok(7) && (1..=5).all(lfs_get_ok)));
 
+    // --- the block driver crashes with the store's requests in flight: nothing is lost and nothing fails (stage 4) ---
+    sleep(310); // (the kernel restarts a driver five times in a row at most; a streak ends after three quiet seconds)
+    let armed = call(3, [BLK_CRASH_ARM, 0, 0]).1[0];
+    let mut ok = armed == 0;
+    for k in 60..68u64 {
+        ok &= lfs_put(k);
+    }
+    let (st, r) = call(7, [LFS_SYNC, 0, 0]); // (the driver dies while this writes the log)
+    ok &= st == 0 && r[0] == 0;
+    ok &= (60..68u64).all(lfs_get_ok);
+    println!("[client] TEST LFS: the block driver crashes while the store writes, the sync succeeds and every block reads back ({ok}): {}", verdict(ok));
+
     // --- LFS_READ: a byte range over two blocks in one call ---
     let (k, none) = (0x0000_0777_0000_0000u64 | 40, 0x0000_0777_0000_0000u64 | 41); // block 40 of a file is there, block 41 is a hole
     let mut ok = lfs_put(k);
