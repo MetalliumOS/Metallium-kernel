@@ -60,13 +60,6 @@ A desktop brings its programs as packages, installed by default (Eclipse-shell b
   that has it implies `permission = shell`, and the manager tells the compositor (`MGR_SET_ROLE`) once the program has started; the compositor takes requests
   for that role only from the manager.
 
-## Status
-
-The desktop that implements this contract is [Eclipse-shell](https://github.com/MetalliumOS/Eclipse-shell), a Metro-style shell (start screen,
-program list, action centre, Settings, Files, Terminal) on the [Eclipse-ui](https://github.com/MetalliumOS/Eclipse-ui) toolkit. It boots in QEMU with
-`make run-window DESKTOP=../Eclipse-shell` and its programs are installed and started by default. Its own README and `ROADMAP.md` say what is built.
-The older Windows-style desktop (compositor, taskbar, Start menu) that this document first described no longer exists.
-
 ## Touch (2026-12-06)
 
 An input driver reports a finger as `TOUCH` words (kind 6, `proto::input::ev::TOUCH`; 5 is `FRONT`; `libs/metallium-input/src/driver.rs`, `touch_word`): one word per contact that changed. `code` = contact id (bits 0..3, 1..15; 0 is the mouse) | phase << 4 (0 down, 1 move, 2 up, 3 cancel) | pressure << 8; `value` = `x | y << 16`, each 0..32767 of the device's range, as for `MOVE`. The translator keeps which contacts are down and turns the words into `Event::Pointer` with `kind = Touch`, `id` = the contact, a `Down` that holds the left button, and `Cancel` (no `Up`) when the device takes a contact back; a move or an end for a contact that never went down is dropped. Gestures (tap, long press, pan, fling, pinch of two contacts) are the desktop's, through `Recognizer`. The input driver (`user/src/kbd.rs`) produces them from a virtio multitouch device (the Linux slot protocol: `ABS_MT_SLOT`, `ABS_MT_TRACKING_ID`, `ABS_MT_POSITION_X/Y`, `ABS_MT_PRESSURE`; a device is a touch device if it has `ABS_MT_SLOT`, and then reports no pointer): up to 10 fingers, contact id = slot + 1; a down is sent at the end of the frame (so it has its position), a repeated tracking id is the same finger, and a finger's moves not yet taken are replaced by its newest. Bit 9 of `INPUT_POLL`'s first reply word says a touch device is present (bit 8: a pointer is). `make touch-test` checks it under QEMU (a `virtio-multitouch-pci` device instead of the tablet, two fingers through QMP, the events a client gets from `INPUT_WAIT`). Not done: the USB path (`xhci.rs`) reports only pointers, a tty switch does not cancel fingers that are down, and nothing has been tried on a real touch controller.
