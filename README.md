@@ -7,6 +7,16 @@ come through separate board-port repositories.
 > **Status: early.** The kernel and user space below boot and pass their tests on QEMU. The desktop, toolkit and login screen are separate
 > repositories (see [The pieces](#the-pieces)). Nothing here is audited or has run on a phone yet: see [Limits](#limits).
 
+## Screenshots
+
+Captured from QEMU `virt` at 1024×768, on the system as it boots today. The desktop and login screen are separate repositories: [eclipse-shell](https://github.com/anthonydarkoonx/eclipse-shell) and [metallium-greeter](https://github.com/anthonydarkoonx/metallium-greeter).
+
+<table>
+<tr><td align="center"><img src="docs/images/greeter-setup.png" width="300"><br><sub>First boot: make the administrator</sub></td><td align="center"><img src="docs/images/greeter-login.png" width="300"><br><sub>Log in</sub></td><td align="center"><img src="docs/images/greeter-personalised.png" width="300"><br><sub>Login screen in the last user's look (light, pink)</sub></td></tr>
+<tr><td align="center"><img src="docs/images/home.png" width="300"><br><sub>Start screen</sub></td><td align="center"><img src="docs/images/dropdown.png" width="300"><br><sub>Status bar dropdown</sub></td><td align="center"><img src="docs/images/programs.png" width="300"><br><sub>Program list</sub></td></tr>
+<tr><td align="center"><img src="docs/images/settings.png" width="300"><br><sub>Settings</sub></td><td align="center"><img src="docs/images/personalise.png" width="300"><br><sub>Personalise</sub></td><td align="center"><img src="docs/images/terminal.png" width="300"><br><sub>Terminal, running <code>fetch</code></sub></td></tr>
+</table>
+
 ## What is in it
 
 - **Microkernel:** boot, MMU, per-task page tables, SMP (up to 32 cores) with fine-grained locking, a big.LITTLE-aware scheduler with real-time
