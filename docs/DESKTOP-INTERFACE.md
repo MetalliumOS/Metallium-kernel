@@ -1,7 +1,7 @@
 # Desktop interface
 
-Metallium-OS has no desktop in its tree. A desktop environment is a separate repository that the OS image can be built with. Without
-one the screen task (role 13, `user/src/screen.rs`) is the built-in terminal console.
+Metallium-OS has no desktop in its tree. A desktop environment is a separate repository that the OS image can be built with; the one that exists
+is [Eclipse-shell](https://github.com/MetalliumOS/Eclipse-shell). Without one the screen task (role 13, `user/src/screen.rs`) is the built-in terminal console.
 
 ## Using one
 
@@ -19,10 +19,10 @@ a build without `DESKTOP` is the same as before.
 The desktop's crate `metallium-desktop-boot` exports one function:
 
 ```rust
-pub fn metallium_desktop_run(display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, manager: u32, power: u64, control: u64, sessions: u64) -> !
+pub fn metallium_desktop_run(display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, manager: u32, power: u64, control: u64, sessions: u64)
 ```
 
-The screen task calls it instead of starting the console. It normally never gets control back; a desktop that has a Log out button (eclipse-shell) returns when the user chose it, and the screen task then ends the session (`LOGOUT`) and goes back to the greeter. A desktop's Switch user button asks the input driver (`INPUT_SWITCH`) for the next tty. The arguments are plain integers, so the OS needs
+The screen task calls it instead of starting the console. It returns only when the user chose Log out (Eclipse-shell has that button); the screen task then ends the session (`LOGOUT`) and goes back to the greeter. A desktop without a Log out button may never return (declare it `-> !`). A desktop's Switch user button asks the input driver (`INPUT_SWITCH`) for the next tty. The arguments are plain integers, so the OS needs
 none of the desktop's types:
 
 | Argument | Meaning |
@@ -45,7 +45,7 @@ Notes for a desktop's author:
 
 ## The desktop's programs
 
-A desktop brings its programs as packages, installed by default:
+A desktop brings its programs as packages, installed by default (Eclipse-shell brings Settings, Files, Terminal and Welcome):
 
 - The desktop repository has an `os/` directory: a Cargo workspace of `no_std` programs (`os/src/bin/<program>.rs`, using the `metallium-programs` crate),
   `os/packages/<id>.manifest` for each package, and `os/defaults`.
@@ -54,10 +54,11 @@ A desktop brings its programs as packages, installed by default:
 - `os/defaults` becomes `/system/etc/program-defaults`: one program id a line, `id autostart` to start it too. The program manager installs each
   on first start (a note in `/data/programs`, not a copy) and starts the `autostart` ones. A default program the user uninstalls stays uninstalled
   (a `.gone` note).
-- A desktop's command-line shell (a terminal that runs programs) declares `permission = spawn` (`docs/PROGRAMS.md`, *Starting programs*). The screen task's own
+- A desktop program that starts other programs (a command-line shell, say) declares `permission = spawn` (`docs/PROGRAMS.md`, *Starting programs*). The screen task's own
   capabilities beyond the arguments above (its spawn capability, VFS session, endpoint factory) are the console's and are **not** part of this contract.
-- The manifest key `role = desktop` marks the desktop's main program (its start screen): it implies `permission = shell`, and the manager tells the compositor
-  (`MGR_SET_ROLE`) once the program has started. The compositor takes requests for that role only from the manager.
+- The manifest key `role = desktop` is optional and not used by Eclipse-shell, whose desktop runs inside the screen task rather than as a program. A package
+  that has it implies `permission = shell`, and the manager tells the compositor (`MGR_SET_ROLE`) once the program has started; the compositor takes requests
+  for that role only from the manager.
 
 ## Status
 
