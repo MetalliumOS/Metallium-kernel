@@ -1,4 +1,4 @@
-# Metallium-OS
+# MetalliumOS
 
 [![CI](https://github.com/MetalliumOS/Metallium-kernel/actions/workflows/ci.yml/badge.svg)](https://github.com/MetalliumOS/Metallium-kernel/actions/workflows/ci.yml)
 
