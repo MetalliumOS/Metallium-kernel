@@ -5,9 +5,11 @@ use metallium_driver_rt::*;
 
 const MMIO_VA: usize = 0x8020_0000; // the device's register BAR
 const RING_VA: usize = 0x8021_0000;
-const BUF_VA: usize = 0x8022_0000; // 3 consecutive pages: rofs, lfs, client
-const CFG_VA: usize = 0x8024_0000; // read-only copy of the device's PCI config space
+const BUF_VA: usize = 0x8022_0000; // rofs, lfs, client: `BUF_STRIDE` apart
+const CFG_VA: usize = 0x8026_0000; // read-only copy of the device's PCI config space
 const QN: u16 = 8;
+/// Pages between one client's buffer and the next: 16 of data and the rings' page (`kernel/src/obj.rs`, `BLK_BUF_PAGES`).
+const BUF_STRIDE: usize = 17 * 0x1000;
 
 // request header + status byte live in the queue page, after the rings
 const OFF_HDR: usize = 0x400;
@@ -23,7 +25,7 @@ struct Blk {
 impl Blk {
     /// One synchronous request through one of the client data buffers. Returns the device status byte.
     fn io(&mut self, write: bool, buf: usize, sector: u64, nsec: u64) -> u8 {
-        self.io_at(write, self.buf_pa[buf], va(BUF_VA + buf * 0x1000), sector, nsec)
+        self.io_at(write, self.buf_pa[buf], va(BUF_VA + buf * BUF_STRIDE), sector, nsec)
     }
 
     /// Like `io`, with the data buffer at an arbitrary physical address (`data_va` = where this task maps it, 0 if it
@@ -72,7 +74,7 @@ impl Blk {
         let ring_pa = self.q.pa();
         self.q.submit_quiet(&[
             virtio::Buf { pa: ring_pa + OFF_HDR as u64, va: va(RING_VA) + OFF_HDR, len: 16, dev_writes: false },
-            virtio::Buf { pa: self.buf_pa[2], va: va(BUF_VA + 2 * 0x1000), len: 512, dev_writes: true },
+            virtio::Buf { pa: self.buf_pa[2], va: va(BUF_VA + 2 * BUF_STRIDE), len: 512, dev_writes: true },
             virtio::Buf { pa: ring_pa + OFF_STATUS as u64, va: va(RING_VA) + OFF_STATUS, len: 1, dev_writes: true },
         ]);
         self.wait_done(100);
@@ -94,7 +96,7 @@ fn blk_init() -> Result<Blk, &'static str> {
     let mut buf_pa = [0u64; 3];
     for i in 0..3 {
         // slots 3..5: buffers for rofs, lfs and the test client
-        if mem_map(3 + i as u64, BUF_VA + i * 0x1000, true) != 0 {
+        if mem_map(3 + i as u64, BUF_VA + i * BUF_STRIDE, true) != 0 {
             return Err("buffer mapping failed");
         }
         let (s, pa, _, _) = cap_info(3 + i as u64);
@@ -161,7 +163,7 @@ pub fn blk_driver() -> ! {
                 // and the kernel restarts us, so this never replies.
                 // The target is the page just past our last buffer: not ours, and (given how the
                 // kernel allocates) the shared page the test conductor filled with a marker.
-                let target = blk.buf_pa[2] + 0x1000;
+                let target = blk.buf_pa[2] + BUF_STRIDE as u64;
                 println!("[blk] misbehaving: pointing the device at memory outside my grant ({target:#x})");
                 let st = blk.io_at(true, target, 0, m.w[1], 1);
                 reply([st as u64, 0, 0]); // only reached if the DMA was NOT blocked

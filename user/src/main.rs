@@ -270,7 +270,7 @@ fn client() -> ! {
 }
 
 const BLK_BUF_VA: usize = 0x8030_0000;
-const BLK_SECRET_VA: usize = 0x8031_0000;
+const BLK_SECRET_VA: usize = 0x8031_8000; // (the client buffer is 17 pages from 0x8030_0000)
 
 fn blk_call(op: u64, sector: u64, nsec: u64) -> (i64, u64) {
     let (st, r) = call(3, [op, sector, nsec]);

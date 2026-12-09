@@ -33,6 +33,8 @@ pub const OBJ_SHARED: u16 = 0;
 pub const OBJ_BLK_MMIO: u16 = 1;
 pub const OBJ_BLK_RING: u16 = 2;
 /// One DMA buffer per block-driver client; the driver picks by kernel-provided sender id.
+/// Each is `BLK_BUF_PAGES` pages of data and then one page for the rings.
+pub const BLK_BUF_PAGES: usize = 16;
 pub const OBJ_BLK_BUF_ROFS: u16 = 3;
 pub const OBJ_BLK_BUF_LFS: u16 = 4;
 pub const OBJ_BLK_BUF_CLIENT: u16 = 5;

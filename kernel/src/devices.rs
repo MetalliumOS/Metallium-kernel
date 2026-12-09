@@ -403,8 +403,10 @@ fn setup_blk(_f: &pci::Func, d: &Exposed) {
     set(OBJ_BLK_MMIO, ObjKind::Mmio, d.bar_pa, d.bar_pages, 0);
     set(OBJ_BLK_PCICFG, ObjKind::Ram, d.cfg_pa, 1, 0);
     set(OBJ_BLK_RING, ObjKind::Dma, mem::alloc(mem::OWNER_KERNEL).expect("dma ring"), 1, 0);
+    // one object per client: `BLK_BUF_PAGES` pages of data, then the page of the client's request rings (docs/DRIVER-PLAN.md, stage 2); the first page is
+    // what the one-request-at-a-time calls have always used
     for o in [OBJ_BLK_BUF_ROFS, OBJ_BLK_BUF_LFS, OBJ_BLK_BUF_CLIENT] {
-        set(o, ObjKind::Dma, mem::alloc(mem::OWNER_KERNEL).expect("dma buf"), 1, 0);
+        set(o, ObjKind::Dma, mem::alloc_contig(BLK_BUF_PAGES + 1, mem::OWNER_KERNEL).expect("dma buf"), BLK_BUF_PAGES + 1, 0);
     }
     for o in [OBJ_SHM_ROFS, OBJ_SHM_LFS, OBJ_SHM_ROFS_VFS, OBJ_SHM_LFS_VFS, OBJ_SHM_VFS_CLIENT, OBJ_SHM_VFS_PROGRAM, OBJ_SHM_BENCH, OBJ_SHM_VFS_SHELL, OBJ_SHM_SPIN]{
         set(o, ObjKind::Ram, mem::alloc(mem::OWNER_KERNEL).expect("shm page"), 1, 0);

@@ -38,7 +38,7 @@ use metallium_driver_rt::proto::volume::{state, LFS_DOMAIN_CREATE, LFS_DOMAIN_LO
 const DATA_OFF: usize = 256;
 
 const SERVER_BUF_VA: usize = 0x8022_0000;
-const SERVER_SHM_VA: usize = 0x8023_0000;
+const SERVER_SHM_VA: usize = 0x8024_0000; // (the driver buffer before it is 17 pages)
 
 // ---------------------------------------------------------------------------
 // block device access over IPC
