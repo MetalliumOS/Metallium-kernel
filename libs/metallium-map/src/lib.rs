@@ -26,7 +26,7 @@
 //! threads    = 0                  # extra threads, 0..=8
 //! quota      = 12                 # files and directories the program may have in its own directory, 1..=1024 (default 12)
 //! class      = interactive        # interactive | background | heavy
-//! role = desktop                  # the desktop (taskbar, Start menu): the manager gives the compositor its role; implies shell
+//! role = desktop                  # the desktop's main program: the manager gives the compositor its role; implies shell
 //! permission = files              # files | network | display | shell | allfiles | admin | spawn (repeatable)
 //! spawn_pages = 4096               # with `spawn`: pages the program may hand down to the programs it starts (default 4096, max 16384)
 //! ability    = main ui bin/counter.pie     # name, kind (ui | service), entry file in the package
@@ -153,7 +153,7 @@ pub struct Manifest {
     pub spawn: bool,
     /// With `spawn`: the pages it may hand down to the programs it starts (0 without `spawn`).
     pub spawn_pages: u32,
-    /// `role = desktop`: the program is the desktop (taskbar, Start menu); the manager tells the compositor so after it starts it.
+    /// `role = desktop`: the program is the desktop's main program; the manager tells the compositor so after it starts it.
     pub desktop: bool,
     pub abilities: Vec<Ability>,
 }

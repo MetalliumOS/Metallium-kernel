@@ -86,7 +86,7 @@ Each step boots, passes the existing QEMU checks, and gets a line in `docs/BOARD
 | **3b-ii** | The kernel starts each driver from its own embedded image (a table entry names the image) instead of from the shared `USER_IMG` with a role number. | Same behaviour; removes the single-image assumption. |
 | **3b-iii-a** | `R_DRVSPAWN`, `DRV_SPAWN`, `DRV_STOP`, registry state "package vs embedded", IOMMU attach at spawn. `drvmgr` with signature check, driver-keys, version floor, supervision and fallback. | New tests: tampered package refused; package signed with a program key refused; version below the floor refused; a swapped display driver while the desktop runs; fallback after repeated crashes; a driver that tries DMA outside its objects is condemned; driver-role run of `make fuzz`. |
 | **3b-iii-b** | Packaging tool (`tools/mkmap.py` driver kind), the driver manifest keys, `docs/ABI.md` per-class slot contracts. | |
-| **3b-iv** | Board: build its drivers as packages from `rock 3c test/`. | Board work; the board has no IOMMU, see decision 2. |
+| **3b-iv** | Board: build its drivers as packages from the board repository (Metallium-os-rock3c). | Board work; the board has no IOMMU, see decision 2. |
 
 ## Decisions (made 2026-11-16, by the user, all four as recommended)
 1. **Level 1 only** (a new driver for a device type the kernel already knows). The manifest reserves room for Level 2.

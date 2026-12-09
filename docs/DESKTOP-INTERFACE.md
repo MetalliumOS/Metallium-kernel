@@ -6,7 +6,7 @@ one the screen task (role 13, `user/src/screen.rs`) is the built-in terminal con
 ## Using one
 
 ```sh
-make run-window DESKTOP=../metallium-os-desktop
+make run-window DESKTOP=../Eclipse-shell
 ```
 
 `DESKTOP` is the path of a repository that contains a crate `metallium-desktop-boot` (below). The Makefile builds that crate for
@@ -56,15 +56,15 @@ A desktop brings its programs as packages, installed by default:
   (a `.gone` note).
 - A desktop's command-line shell (a terminal that runs programs) declares `permission = spawn` (`docs/PROGRAMS.md`, *Starting programs*). The screen task's own
   capabilities beyond the arguments above (its spawn capability, VFS session, endpoint factory) are the console's and are **not** part of this contract.
-- The manifest key `role = desktop` marks the taskbar program: it implies `permission = shell`, and the manager tells the compositor
+- The manifest key `role = desktop` marks the desktop's main program (its start screen): it implies `permission = shell`, and the manager tells the compositor
   (`MGR_SET_ROLE`) once the program has started. The compositor takes requests for that role only from the manager.
 
-## Status (2026-11-17)
+## Status
 
-Boots in QEMU (`make run-window DESKTOP=../metallium-os-desktop`): the compositor and the `desktop` program (taskbar, Start menu, clock, installed-programs list)
-run on the real system calls, installed and started by default. Not done: the desktop's other programs (terminal, files, settings, task manager,
-capabilities manager: each needs a program and an OS-side `Env`), and the OS-side features the desktop's design lists (`docs/DESKTOP.md` in the desktop
-repository, §14: `KILL_OF`, start with an argument, `opens`). The test suites were not run with a desktop linked in.
+The desktop that implements this contract is [Eclipse-shell](https://github.com/MetalliumOS/Eclipse-shell), a Metro-style shell (start screen,
+program list, action centre, Settings, Files, Terminal) on the [Eclipse-ui](https://github.com/MetalliumOS/Eclipse-ui) toolkit. It boots in QEMU with
+`make run-window DESKTOP=../Eclipse-shell` and its programs are installed and started by default. Its own README and `ROADMAP.md` say what is built.
+The older Windows-style desktop (compositor, taskbar, Start menu) that this document first described no longer exists.
 
 ## Touch (2026-12-06)
 

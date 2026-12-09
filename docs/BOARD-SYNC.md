@@ -1,21 +1,21 @@
 # The ROCK 3C board and the general tree
 > The board folder is now its own repository, https://github.com/MetalliumOS/Metallium-os-rock3c (GPL-2.0-only). Its scripts
-> find this tree through `METALLIUM_OS`; the rules below still hold. Paths `rock 3c test/...` below mean that repository.
+> find this tree through `METALLIUM_OS`; the rules below still hold. Paths `rock 3c test/...` in the log below are the old name of that repository's root; the old `metal/` folder is now `metallium/`.
 
 
-**Rule (user, 2026-11-15):** `rock 3c test/` holds ONLY the board's drivers and platform code. Every OS-level change (kernel, programs, UI, memory policy, tests, libs)
-is made in the general tree and nowhere else. Nothing is copied back out of `rock 3c test/` (it is the GPL-2.0 exception, one-way flow: see its EXCEPTION.md).
+**Rule (user, 2026-11-15):** the board repository holds ONLY the board's drivers and platform code. Every OS-level change (kernel, programs, UI, memory policy, tests, libs)
+is made in the general tree and nowhere else. Nothing is copied back out of the board repository (it is the GPL-2.0 exception, one-way flow: see its README).
 
 ## How the board is built
 
-`rock 3c test/scripts/build-metal.sh` copies the general `kernel/src` and `user/src` into `rock 3c test/metal/stage/`, then lays `rock 3c test/metal/overlay/`
-over them: **a file in the overlay replaces the general file of the same name**; files only in the overlay are the board's own. `metal/stage` is generated (never edit it).
+`scripts/build-metallium.sh` of the board repository copies the general `kernel/src` and `user/src` into `metallium/stage/`, then lays `metallium/overlay/`
+over them: **a file in the overlay replaces the general file of the same name**; files only in the overlay are the board's own. `metallium/stage` is generated (never edit it).
 The libs come straight from `../libs` (the board no longer has copies).
 
 Platform differences go through hooks (a function in `platform.rs`, which each platform supplies), never through a edited copy of a shared file. The board's drivers are
 modules of its `platform.rs` (`kernel/src/platform/*.rs`), so general code never names them.
 
-## What the board folder holds now (`rock 3c test/metal/overlay/`)
+## What the board repository holds now (`metallium/overlay/`)
 
 Kernel (`overlay/kernel`): `linker.ld` (the board's link address), `src/boot.S` (with the arm64 Image header U-Boot wants), `src/gic.rs` (GICv3), `src/uart.rs`
 (the DesignWare UART), `src/platform.rs` (the board's parameters and hooks, its kernel object numbers and `boot_caps`) and `src/platform/*.rs` (display/HDMI,
