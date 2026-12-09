@@ -1,6 +1,6 @@
 # Driver and stack plan: rings, buffers, fences (plan, 2026-12-09)
 
-Status: **stage 0 (measure) is done: results below. Nothing else is built.**
+Status: **stage 0 (measure) and the block caches are done, and stage 1 (the ring library) is built: results below. No driver uses the rings yet (that is stage 2).**
 
 Background:
 - `docs/DRIVER-STACKS-STUDY.md` studies how HarmonyOS NEXT / HongMeng handles drivers.
@@ -127,6 +127,16 @@ The cold line is the honest one for the system image (the repeated read is warm 
 **Checks:** `make qemu-test` (268, ALL PASS), `session-test`, `session-test-encrypted`, `volume-test`, `table-test` and `qemu-test-encrypted`: all pass.
 
 **What is left of finding 1:** a `/data` read still makes 2 lfs calls and 72 vfs calls for 64 blocks (the 3,840-byte chunk: the boundary block is asked of the store twice, now answered from its cache). A transfer unit that is a whole number of blocks removes them. That is stage 3 (multi-block requests from the VFS down), and it is now the largest single item: 200 of the 328 IPC calls.
+
+## Stage 1: the ring library (2026-12-09)
+
+`metallium-driver-rt::dring` (`libs/metallium-driver-rt/src/dring.rs`), no system calls inside it. One 4 KiB page per client and driver holds two rings of 32 entries (submission, completion) of 32-byte entries (`cookie`, `arg`, `offset`, `len`, `op`, `flags`, `buf`, `status`), each index in its own cache line.
+- **Trust model:** each side keeps its own index privately and only publishes it; it reads only the peer's index, and only if the number in flight is at most 32 (else `Corrupt`, nothing read, the driver drops that client). Entries are copied out once, field by field. `Entry::span(buf_len)` is the single buffer range check (overflow-safe); the client id of a request is stamped by `Server::take` from the ring it came from, never read from the page.
+- **Wake-ups, without losing one:** `Consumer::prepare_wait` marks "about to sleep" and looks again; `Producer::push` reports `wake: true` once if the mark was set. The caller rings the doorbell (`IRQ_RAISE` for a driver, `WAIT_WORD`/`WAKE_WORD` or a message for a client). Batches use `push_quiet` + `kick`.
+- **Restart:** `Client::open` / `Server::open` resume from the published indices, so a restarted driver sees the requests it had not taken, and the client can tell by cookie what was taken but not completed.
+- **Not yet:** buffer registration (the `buf` handle table) and the doorbell wiring are stage 2; `netring` is unchanged.
+
+**Tests (all pass):** 14 for `dring` among 18 in the crate: order across tens of thousands of wrap-arounds, full/empty, a hostile producer index (five claims) and consumer index, overwriting one's own published index changes nothing, 200,000 random entries never give a range outside the buffer, garbage entries, header checks, driver restart, the wake handshake, and two two-thread stress tests (300,000 requests through the doorbell handshake never sleep through a push; full duplex with 32 outstanding). **Miri:** the 14 pass with no undefined behaviour (it caught a pointer-provenance mistake in my test helpers, not in the library).
 
 ## Decisions needed (not taken)
 1. **Order.** Proposed: 0 (done) → 1 → 2 → 3, then 4, 6, 7. Stage 0 says stage 5 pays (finding 3): move it up, after 3. The block caches (finding 1) are done. Stage 7 could come earlier if the desktop matters more

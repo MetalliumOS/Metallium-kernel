@@ -8,6 +8,7 @@
 extern crate alloc;
 
 pub mod dma;
+pub mod dring;
 pub mod proto;
 pub mod virtio;
 
