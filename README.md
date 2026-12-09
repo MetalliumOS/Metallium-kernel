@@ -5,17 +5,7 @@ It targets phones and tablets (touch first, small screens, programs that must no
 come through separate board-port repositories.
 
 > **Status: early.** The kernel and user space below boot and pass their tests on QEMU. The desktop, toolkit and login screen are separate
-> repositories (see [The pieces](#the-pieces)). Nothing here is audited or has run on a phone yet: see [Limits](#limits).
-
-## Screenshots
-
-Captured from QEMU `virt` at 1024×768, on the system as it boots today. The desktop and login screen are separate repositories: [eclipse-shell](https://github.com/MetalliumOS/eclipse-shell) and [metallium-greeter](https://github.com/MetalliumOS/metallium-greeter).
-
-<table>
-<tr><td align="center"><img src="docs/images/greeter-setup.png" width="300"><br><sub>First boot: make the administrator</sub></td><td align="center"><img src="docs/images/greeter-login.png" width="300"><br><sub>Log in</sub></td><td align="center"><img src="docs/images/greeter-personalised.png" width="300"><br><sub>Login screen in the last user's look (here: light theme)</sub></td></tr>
-<tr><td align="center"><img src="docs/images/home.png" width="300"><br><sub>Start screen</sub></td><td align="center"><img src="docs/images/dropdown.png" width="300"><br><sub>Status bar dropdown</sub></td><td align="center"><img src="docs/images/programs.png" width="300"><br><sub>Program list</sub></td></tr>
-<tr><td align="center"><img src="docs/images/settings.png" width="300"><br><sub>Settings</sub></td><td align="center"><img src="docs/images/personalise.png" width="300"><br><sub>Personalise</sub></td><td align="center"><img src="docs/images/terminal.png" width="300"><br><sub>Terminal, running <code>fetch</code></sub></td></tr>
-</table>
+> repositories (see [The pieces](#the-pieces), and the [organization page](https://github.com/MetalliumOS) for screenshots). Nothing here is audited or has run on a phone yet: see [Limits](#limits).
 
 ## What is in it
 
@@ -56,7 +46,7 @@ The kernel and its system programs are in this repository. The rest is separate,
 | [metallium-networking-userspace](https://github.com/MetalliumOS/metallium-networking-userspace) | The IP stack, network service, virtio-net driver, HTTP client and tests |
 | [metallium-entropy-userspace](https://github.com/MetalliumOS/metallium-entropy-userspace) | The virtio-rng driver that feeds the kernel's random generator |
 
-The ROCK 3C board port is a separate GPL-2.0-only repository, because its drivers are ported from Linux and U-Boot.
+The board ports ([metallium-os-rock3c](https://github.com/MetalliumOS/metallium-os-rock3c) for the Radxa ROCK 3C, [metallium-fajita](https://github.com/MetalliumOS/metallium-fajita) for the OnePlus 6T) are separate GPL-2.0-only repositories, because their drivers are ported from Linux and U-Boot.
 
 A desktop plugs in through a small contract ([docs/DESKTOP-INTERFACE.md](docs/DESKTOP-INTERFACE.md)) and so does a login screen
 ([docs/GREETER-INTERFACE.md](docs/GREETER-INTERFACE.md)). Without either, the image boots to a built-in terminal and a text prompt.
