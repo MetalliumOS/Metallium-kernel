@@ -343,6 +343,9 @@ fn handle(blk: &mut Blk, m: Msg) {
                         blk.attach(buf);
                     }
                 }
+                if m.is_call {
+                    reply([0, 0, 0]); // (a kick is a plain message, but whoever sends it as a call must not be left waiting)
+                }
             }
             BLK_READ | BLK_WRITE => {
                 let (sector, nsec) = (m.w[1], m.w[2]);

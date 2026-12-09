@@ -378,6 +378,10 @@ fn blk_ring_tests(buf: *mut u8) {
     let r = ring.run(&[rd(100, 0x2000, 4096)]);
     println!("[client] TEST blk rings: a garbage index in the client's own ring does not hurt the driver, and the ring works again once it is sane ({alive} {r:?}): {}", verdict(alive && r.is_ok()));
 
+    // a doorbell sent as a call (the syscall fuzzer found that this once left the caller waiting for ever)
+    let (st, _) = call(3, [BLK_KICK, 0, 0]);
+    println!("[client] TEST blk rings: a kick sent as a call is answered, not waited on for ever (status {st}): {}", verdict(st == 0));
+
     // a request the device never answers: the driver's per-request watchdog restarts it, and the client, after waiting, starts over and is served
     // (the kernel restarts a driver five times in a row at most, a streak that ends after three quiet seconds; this test is one more restart than the suite had before)
     sleep(310);

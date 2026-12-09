@@ -83,6 +83,38 @@ fn block(freq: u64) {
         let rate = if nsec > 0 { alloc::format!(", {} KiB/s", kib_s(n * nsec * 512, dt, freq)) } else { alloc::string::String::new() };
         println!("[client] BENCH block {what}: {n} requests, {} ns each{rate}, {errors} errors | {}", dt * 1_000_000_000 / freq.max(1) / n, calls(before, traffic(), n));
     }
+    ring_block(freq);
+}
+
+/// The same reads through the driver's rings (stage 2): one request at a time, then batches, then one big request.
+fn ring_block(freq: u64) {
+    use metallium_driver_rt::blkring::{BlkRing, Req};
+    // SAFETY: slot 4's 17-page buffer is mapped at BLK_BUF_VA (`block`); nothing else of this task uses its last page.
+    let mut ring = unsafe { BlkRing::new(va(BLK_BUF_VA) as *mut u8, 3) };
+    // (what, requests per batch, sectors per request, batches)
+    let runs: [(&str, usize, u32, u64); 5] = [
+        ("ring: read 4 KiB, one request, wait, repeat", 1, 8, 2000),
+        ("ring: read 4 KiB x 16 in one batch", 16, 8, 200),
+        ("ring: read 32 KiB x 2 in one batch", 2, 64, 200),
+        ("ring: read 64 KiB, one request", 1, 128, 200),
+        ("ring: read 512 B x 32 in one batch", 32, 1, 100),
+    ];
+    for (what, per, nsec, batches) in runs {
+        let (t0, mut errors) = (counter(), 0u64);
+        let mut reqs = alloc::vec::Vec::new();
+        for b in 0..batches {
+            reqs.clear();
+            for k in 0..per as u64 {
+                reqs.push(Req { write: false, sector: 1024 + (b * per as u64 + k) * nsec as u64 % 4096, offset: (k as u32 * nsec * 512) % 65536, len: nsec * 512, flags: 0 });
+            }
+            if ring.run(&reqs).is_err() {
+                errors += 1;
+            }
+        }
+        let dt = counter() - t0;
+        let bytes = batches * per as u64 * nsec as u64 * 512;
+        println!("[client] BENCH block {what}: {batches} batches, {} ns per request, {} KiB/s, {errors} errors", dt * 1_000_000_000 / freq.max(1) / (batches * per as u64), kib_s(bytes, dt, freq));
+    }
 }
 
 /// Read `path` `n` times through the VFS and report per read.

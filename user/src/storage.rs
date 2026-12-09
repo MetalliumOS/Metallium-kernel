@@ -11,6 +11,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use metallium_driver_rt::blkring::{BlkRing, Req};
 
 // disk layout (must match tools/mkdisk.py)
 const ROFS_BASE: u64 = 1024;
@@ -45,10 +46,11 @@ const SERVER_SHM_VA: usize = 0x8024_0000; // (the driver buffer before it is 17 
 // ---------------------------------------------------------------------------
 #[derive(Clone, Copy)]
 struct BlkDev {
-    ep: u64,
     buf: usize,
     base: u64,
     blocks: u64,
+    /// The rings to the block driver (docs/DRIVER-PLAN.md, stage 2): shared by every copy of this device in the server, which runs one request at a time.
+    ring: &'static RefCell<BlkRing>,
 }
 
 impl BlkDev {
@@ -62,18 +64,29 @@ impl BlkDev {
     }
     /// `count` sectors from sector `sector` of this partition, through the driver's buffer (at its start).
     fn xfer_at(&self, op: u64, sector: u64, count: u64) -> Result<(), ()> {
-        if sector + count > self.blocks * 8 {
+        if count == 0 || count > 128 || sector + count > self.blocks * 8 {
             return Err(());
         }
-        for _ in 0..8 {
-            let (st, r) = call(self.ep, [op, self.base + sector, count]);
-            if st == E_DEAD {
-                sleep(2);
-                continue;
+        let req = Req { write: op == BLK_WRITE, sector: self.base + sector, offset: 0, len: count as u32 * 512, flags: 0 };
+        // (the ring client already asks again once after the driver was restarted; a request can be repeated, so a second try is safe)
+        for _ in 0..2 {
+            match self.ring.borrow_mut().run(&[req]) {
+                Ok(()) => return Ok(()),
+                Err(metallium_driver_rt::blkring::Error::Status(_)) => return Err(()),
+                Err(metallium_driver_rt::blkring::Error::NoAnswer) => sleep(2),
             }
-            return if st == 0 && r[0] == 0 { Ok(()) } else { Err(()) };
         }
         Err(())
+    }
+    /// `nblk` whole blocks from block `blk` of this partition, in one request (at most 16: the driver's data area is 64 KiB).
+    fn read_run(&self, blk: u64, nblk: u64, out: &mut [[u8; 4096]]) -> Result<(), ()> {
+        if nblk == 0 || nblk > 16 || out.len() < nblk as usize || blk + nblk > self.blocks {
+            return Err(());
+        }
+        self.xfer_at(BLK_READ, blk * 8, nblk * 8)?;
+        // SAFETY: `self.buf` is this server's mapped data area of 64 KiB and the transfer, which wrote `nblk * 4096` bytes of it, has finished; `out` holds at least `nblk` blocks.
+        unsafe { core::ptr::copy_nonoverlapping(self.buf as *const u8, out.as_mut_ptr() as *mut u8, nblk as usize * 4096) };
+        Ok(())
     }
     /// 4096 bytes at sector `sector` (not a multiple of 8: the encrypted volume's blocks are 9 sectors apart).
     fn read_block_at(&self, sector: u64, out: &mut [u8; 4096]) -> Result<(), ()> {
@@ -176,10 +189,13 @@ impl metallium_lfs::BlockDev for EncDev {
         }
         let at = self.first(blk);
         let mut meta = [0u8; metallium_crypt::META_LEN];
-        self.raw.xfer_at(BLK_READ, at + 8, 1).map_err(|_| Error::Io)?;
-        // SAFETY: `raw.buf` is this server's mapped 4096-byte driver buffer; the one-sector transfer has finished and wrote the first 512 bytes.
-        unsafe { core::ptr::copy_nonoverlapping(self.raw.buf as *const u8, meta.as_mut_ptr(), meta.len()) };
-        self.raw.read_block_at(at, out).map_err(|_| Error::Io)?;
+        // the block and its metadata sector lie one after the other: one request of nine sectors
+        self.raw.xfer_at(BLK_READ, at, 9).map_err(|_| Error::Io)?;
+        // SAFETY: `raw.buf` is this server's mapped 64 KiB driver data area; the nine-sector transfer has finished and wrote the first 4608 bytes.
+        unsafe {
+            core::ptr::copy_nonoverlapping(self.raw.buf as *const u8, out.as_mut_ptr(), 4096);
+            core::ptr::copy_nonoverlapping((self.raw.buf + 4096) as *const u8, meta.as_mut_ptr(), meta.len());
+        }
         // (a block that was never written, or was torn, or was changed, does not open: the store above treats that as a block that is not valid)
         if metallium_crypt::open_block(&self.key, &self.id, blk, &meta, out) {
             Ok(())
@@ -200,13 +216,13 @@ impl metallium_lfs::BlockDev for EncDev {
         let mut data = *buf;
         let meta = metallium_crypt::seal_block(&self.key, &self.id, blk, nonce, &mut data);
         let at = self.first(blk);
-        self.raw.write_block_at(at, &data).map_err(|_| Error::Io)?;
-        // SAFETY: as above: the driver's buffer; the sector is written with the metadata first and zeros after it.
+        // SAFETY: as above: the driver's data area; the block, then the sector of metadata (the metadata first and zeros after it), go out as one request.
         unsafe {
-            core::ptr::write_bytes(self.raw.buf as *mut u8, 0, 512);
-            core::ptr::copy_nonoverlapping(meta.as_ptr(), self.raw.buf as *mut u8, meta.len());
+            core::ptr::copy_nonoverlapping(data.as_ptr(), self.raw.buf as *mut u8, 4096);
+            core::ptr::write_bytes((self.raw.buf + 4096) as *mut u8, 0, 512);
+            core::ptr::copy_nonoverlapping(meta.as_ptr(), (self.raw.buf + 4096) as *mut u8, meta.len());
         }
-        self.raw.xfer_at(BLK_WRITE, at + 8, 1).map_err(|_| Error::Io)
+        self.raw.xfer_at(BLK_WRITE, at, 9).map_err(|_| Error::Io)
     }
 }
 
@@ -297,20 +313,22 @@ fn flags_of(header: &[u8; metallium_crypt::HEADER_LEN]) -> u64 {
     f
 }
 
-/// How many blocks of the system image the reader keeps. Reading a compressed file touches an index block and a data block alternately, and with room
-/// for one block each fetch threw the other away: two driver calls for every chunk (docs/DRIVER-PLAN.md, stage 0). The image never changes, so
-/// there is nothing to invalidate; eight blocks is 32 KiB.
-const ROFS_CACHE_BLOCKS: usize = 8;
+/// The system image is read in windows of eight blocks (32 KiB, aligned), one driver request each, and the reader keeps four windows. Reading a compressed
+/// file touches an index block and a data block alternately; with room for one block each fetch threw the other away (docs/DRIVER-PLAN.md, stage 0), and
+/// reading a window for one block costs little more than reading the block (one request, the transfer is a few microseconds). The image never changes,
+/// so there is nothing to invalidate.
+const ROFS_WINDOW_BLOCKS: u64 = 8;
+const ROFS_WINDOWS: usize = 4;
 
 struct BlkCache {
-    /// The image block each slot holds (`u64::MAX`: none).
-    idx: [u64; ROFS_CACHE_BLOCKS],
+    /// The window each slot holds (`u64::MAX`: none).
+    win: [u64; ROFS_WINDOWS],
     data: Vec<[u8; 4096]>,
     /// The slot to replace next (round robin).
     next: usize,
 }
 
-/// EROFS byte source with a small cache of whole blocks.
+/// EROFS byte source with a small cache of windows of blocks.
 struct BlkSource {
     dev: BlkDev,
     cache: RefCell<BlkCache>,
@@ -318,7 +336,10 @@ struct BlkSource {
 
 impl BlkSource {
     fn new(dev: BlkDev) -> BlkSource {
-        BlkSource { dev, cache: RefCell::new(BlkCache { idx: [u64::MAX; ROFS_CACHE_BLOCKS], data: alloc::vec![[0u8; 4096]; ROFS_CACHE_BLOCKS], next: 0 }) }
+        BlkSource {
+            dev,
+            cache: RefCell::new(BlkCache { win: [u64::MAX; ROFS_WINDOWS], data: alloc::vec![[0u8; 4096]; ROFS_WINDOWS * ROFS_WINDOW_BLOCKS as usize], next: 0 }),
+        }
     }
 }
 
@@ -329,18 +350,26 @@ impl metallium_erofs::Source for BlkSource {
             let pos = off + done as u64;
             let (idx, inb) = (pos / 4096, (pos % 4096) as usize);
             let mut c = self.cache.borrow_mut();
-            let slot = match c.idx.iter().position(|&i| i == idx) {
+            let w = idx / ROFS_WINDOW_BLOCKS;
+            let slot = match c.win.iter().position(|&i| i == w) {
                 Some(s) => s,
                 None => {
+                    if idx >= self.dev.blocks {
+                        return Err(metallium_erofs::Error::Io);
+                    }
                     let s = c.next;
-                    self.dev.read_block(idx, &mut c.data[s]).map_err(|_| metallium_erofs::Error::Io)?;
-                    c.idx[s] = idx;
-                    c.next = (s + 1) % ROFS_CACHE_BLOCKS;
+                    let (first, n) = (w * ROFS_WINDOW_BLOCKS, ROFS_WINDOW_BLOCKS.min(self.dev.blocks - w * ROFS_WINDOW_BLOCKS));
+                    let at = s * ROFS_WINDOW_BLOCKS as usize;
+                    c.win[s] = u64::MAX; // (not valid until the read has finished)
+                    self.dev.read_run(first, n, &mut c.data[at..at + n as usize]).map_err(|_| metallium_erofs::Error::Io)?;
+                    c.win[s] = w;
+                    c.next = (s + 1) % ROFS_WINDOWS;
                     s
                 }
             };
             let n = (buf.len() - done).min(4096 - inb);
-            buf[done..done + n].copy_from_slice(&c.data[slot][inb..inb + n]);
+            let blk_in_win = (idx % ROFS_WINDOW_BLOCKS) as usize;
+            buf[done..done + n].copy_from_slice(&c.data[slot * ROFS_WINDOW_BLOCKS as usize + blk_in_win][inb..inb + n]);
             done += n;
         }
         Ok(())
@@ -359,6 +388,12 @@ fn shm_for(sender: u64) -> Option<&'static mut [u8; 4096]> {
     Some(unsafe { &mut *((va(SERVER_SHM_VA + i * 0x1000)) as *mut [u8; 4096]) })
 }
 
+/// The rings to the block driver (endpoint slot 1), in the 17-page buffer `map_server_memory` mapped: made once per server, for the life of the task.
+fn blk_ring() -> &'static RefCell<BlkRing> {
+    // SAFETY: SERVER_BUF_VA is the server's 17-page driver buffer (`map_server_memory`), used for nothing but the driver's data area and this ring.
+    Box::leak(Box::new(RefCell::new(unsafe { BlkRing::new(va(SERVER_BUF_VA) as *mut u8, 1) })))
+}
+
 fn map_server_memory(buf_slot: u64) {
     if mem_map(buf_slot, SERVER_BUF_VA, true) != 0
         || mem_map(3, SERVER_SHM_VA, true) != 0
@@ -374,7 +409,7 @@ fn map_server_memory(buf_slot: u64) {
 // ---------------------------------------------------------------------------
 pub fn rofs_server() -> ! {
     map_server_memory(2);
-    let dev = BlkDev { ep: 1, buf: va(SERVER_BUF_VA), base: ROFS_BASE, blocks: ROFS_SECTORS / 8 };
+    let dev = BlkDev { buf: va(SERVER_BUF_VA), base: ROFS_BASE, blocks: ROFS_SECTORS / 8, ring: blk_ring() };
     let src = BlkSource::new(dev);
     let fs = match metallium_erofs::Erofs::new(src) {
         Ok(fs) => fs,
@@ -444,7 +479,7 @@ pub fn lfs_server() -> ! {
         (0, r) if r[0] >= LFS_BASE + 4096 => r[0] - LFS_BASE,
         _ => LFS_SECTORS,
     };
-    let raw = BlkDev { ep: 1, buf: va(SERVER_BUF_VA), base: LFS_BASE, blocks: sectors / 8 };
+    let raw = BlkDev { buf: va(SERVER_BUF_VA), base: LFS_BASE, blocks: sectors / 8, ring: blk_ring() };
     println!("[lfs] data partition: {} KiB", sectors / 2);
     let secret = device_secret();
     let mut header0 = Box::new([0u8; metallium_crypt::HEADER_LEN]);

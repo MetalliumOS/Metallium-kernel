@@ -1,6 +1,6 @@
 # Driver and stack plan: rings, buffers, fences (plan, 2026-12-09)
 
-Status: **stage 0 (measure) and the block caches are done, and stage 1 (the ring library) is built: results below. No driver uses the rings yet (that is stage 2).**
+Status: **stage 0 (measure) and the block caches are done, stage 1 (the ring library) and stage 2 (the block driver on rings) are built: results below.**
 
 Background:
 - `docs/DRIVER-STACKS-STUDY.md` studies how HarmonyOS NEXT / HongMeng handles drivers.
@@ -137,6 +137,40 @@ The cold line is the honest one for the system image (the repeated read is warm 
 - **Not yet:** buffer registration (the `buf` handle table) and the doorbell wiring are stage 2; `netring` is unchanged.
 
 **Tests (all pass):** 14 for `dring` among 18 in the crate: order across tens of thousands of wrap-arounds, full/empty, a hostile producer index (five claims) and consumer index, overwriting one's own published index changes nothing, 200,000 random entries never give a range outside the buffer, garbage entries, header checks, driver restart, the wake handshake, and two two-thread stress tests (300,000 requests through the doorbell handshake never sleep through a push; full duplex with 32 outstanding). **Miri:** the 14 pass with no undefined behaviour (it caught a pointer-provenance mistake in my test helpers, not in the library).
+
+## Stage 2: the block driver on rings (2026-12-09)
+
+**What is built**
+- Each client's driver buffer is one object of 17 pages: 16 of data (64 KiB) and the page of its rings. (The old one-request calls still use the first page of it.)
+- `user/src/blk.rs`: the queue has 32 descriptors; nine requests run at once on the device; clients' rings are served round robin; every entry is validated (op, buffer handle, range in the data area, range on the disk) before it goes near the device; every request has its own deadline (the driver restarts, as before, if the device is silent past it); completions go back in batches and the client is woken with one `WAKE_WORD` if it sleeps. The one-request calls (`BLK_READ`/`BLK_WRITE`, and the test tools) first wait for the rings to drain.
+- `metallium_driver_rt::blkring`: the client side. `run(&[Req])` puts a batch in the ring, sends one plain `BLK_KICK` message, and sleeps in `WAIT_WORD` until everything is done. If the driver is silent for eight seconds it starts the rings over and asks again once.
+- The storage servers use it. `rofs` reads the image in 32 KiB windows (one request each) and keeps four. The encrypted volume reads and writes a block and its metadata sector as one nine-sector request instead of two.
+
+**Measured** (QEMU TCG, one run each; the device is the host's page cache, so these show the software path, not a disk)
+
+| Raw block reads | Per request | Throughput |
+|---|---|---|
+| 4 KiB, one call at a time (old) | 132 us | 30 MiB/s |
+| 4 KiB through a ring, one at a time | 151 us | 26 MiB/s |
+| 4 KiB x 16 in one batch | 28 us | 137 MiB/s |
+| 32 KiB x 2 in one batch | 95 us | 331 MiB/s |
+| 64 KiB, one request | 197 us | 317 MiB/s |
+
+| Files through the VFS | Stage 0 | After caches | After rings |
+|---|---|---|---|
+| System image, 40 files cold, per file | 10.5 ms | 5.8 ms | 5.35 ms |
+| `/data` 256 KiB read, plain | 29.7 ms | 22.6 ms | 23.1 ms |
+| `/data` 256 KiB read, encrypted | 58.8 ms | 34.6 ms | 28.2 ms |
+| Program start (hello, 77 KiB through the VFS) | 11 ms read, 0.8 ms start | | 5.9 ms read, 0.75 ms start |
+
+**What this says**
+- The driver itself is now fast once it is given work in batches: **10 times** the old throughput for large and batched reads.
+- **A single request waited on is not faster; it is 15% slower** (kick message, sleep, wake instead of one call). The rings pay off only for callers that have more than one request to give. That is why the file numbers barely moved: the store reads one 4 KiB block per request, each waiting on the one before, and the VFS asks the store for 3,840 bytes at a time. Only the encrypted volume gained clearly (one request instead of two per block: -19%), and the system image a little (windows).
+- So the gain the rings make possible is real, but it is collected by **stage 3** (multi-block requests from the VFS down: the store would read a whole file's run of blocks in one request) and by readahead in the store. That is now the next stage, with the numbers above as its baseline: the block driver is no longer the limit.
+
+**Checks:** `make qemu-test` 278 PASS (nine rings tests: batches; a write on a ring read back with the plain call; 64 KiB in one request; 80 requests through a 32-entry ring; six kinds of malformed request; a garbage index in the client's own ring; a request the device never answers, caught by the per-request watchdog; a kick sent as a call), `session-test` (plain and encrypted), `volume-test`, `table-test`, `qemu-test-encrypted`, `chaos` (seeds 1-3, the monkey kills the block driver among others) and `fuzz` (seeds 1-4). The fuzzer found one bug of mine: a `BLK_KICK` sent as a call was never answered, so the caller waited for ever; it is answered now and has a test.
+
+**Not done from the stage 2 row:** the old `BLK_READ`/`BLK_WRITE` calls stay (the test conductor and `make disk-bench` still use them, and they are what the board overlays implement); round-robin fairness has no test of its own; completions are woken one slot at a time, not once per batch of completions.
 
 ## Decisions needed (not taken)
 1. **Order.** Proposed: 0 (done) → 1 → 2 → 3, then 4, 6, 7. Stage 0 says stage 5 pays (finding 3): move it up, after 3. The block caches (finding 1) are done. Stage 7 could come earlier if the desktop matters more
