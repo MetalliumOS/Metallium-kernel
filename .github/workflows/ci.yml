@@ -5,12 +5,22 @@ on:
     branches: [main]
   pull_request:
 
+# The manifests reach into Metallium-networking by relative path, so it is checked out next to this repository.
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: Metallium-kernel
+      - uses: actions/checkout@v4
+        with:
+          repository: MetalliumOS/Metallium-networking
+          path: Metallium-networking
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Metallium-kernel
       - name: Host tests
+        working-directory: Metallium-kernel
         run: cargo test --workspace --locked
