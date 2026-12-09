@@ -79,7 +79,7 @@ pub const REVOKE_OF: u64 = 40;
 /// slot it had, as a new child of the node it hung under. Needs the same `Admin` capability with `R_REVOKE`. Only what the log holds can come
 /// back; a mapping that the revoke removed is not remapped, and copies that were derived from it are gone for good.
 pub const RESTORE_OF: u64 = 41;
-/// POWER(admin, op): 0 switches the machine off, 1 restarts it. Needs an `Admin` capability with `R_POWER`; does not return when it works.
+/// POWER(admin, op): 0 switches the machine off, 1 restarts it, 2 restarts it into the boot loader (a plain restart where there is none). Needs an `Admin` capability with `R_POWER`; does not return when it works.
 pub const POWER: u64 = 42;
 /// GETRANDOM() -> 0 and 40 random bytes in x1..x5 (little endian), drawn from the kernel's generator, for cryptography. `E_NOSYS` when that generator has no
 /// real entropy behind it: no RNDR (FEAT_RNG), no full `opt/metallium/seed`, no virtio-rng device, or one of the layout debugging modes. A caller must treat that
@@ -342,10 +342,14 @@ fn power(cur: usize, slot: u64, op: u64) -> Out {
     if let Err(e) = lookup(cur, slot, Kind::Admin, R_POWER) {
         return Out::Ret(e);
     }
-    if op > 1 {
+    if op > 2 {
         return Out::Ret(E_INVAL);
     }
-    crate::kprintln!("[kernel] {} requested by task {cur}", if op == 1 { "restart" } else { "power off" });
+    crate::kprintln!("[kernel] {} requested by task {cur}", match op { 0 => "power off", 1 => "restart", _ => "restart into the boot loader" });
+    if op == 2 {
+        crate::frame::cpu::reboot_bootloader();
+        return Out::Ret(E_NOSYS);
+    }
     crate::frame::cpu::psci_power(op == 1);
     // the firmware did not do it: a switch-off can still end the emulator
     if op == 0 {

@@ -492,6 +492,11 @@ pub fn psci_power(reset: bool) {
     Power::power(reset)
 }
 
+/// Restart into the boot loader's own menu (fastboot). QEMU has no boot loader: this is a plain restart.
+pub fn reboot_bootloader() {
+    psci_power(true);
+}
+
 /// PSCI CPU_ON for `core`: it starts at `entry` with `context` as its context id. Returns the PSCI status.
 ///
 /// # Safety

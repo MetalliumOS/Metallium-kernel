@@ -347,6 +347,11 @@ pub mod cpu {
         crate::platform::psci_power(reset);
     }
 
+    /// Restart into the boot loader (fastboot) where the machine has one, else a plain restart. Returns only if that failed.
+    pub fn reboot_bootloader() {
+        crate::platform::reboot_bootloader();
+    }
+
     /// Sleep until an event or interrupt.
     pub fn wait_for_event() {
         // SAFETY: WFE only pauses the core until an event or interrupt; it changes no state the compiler tracks.
