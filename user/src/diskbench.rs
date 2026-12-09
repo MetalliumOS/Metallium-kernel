@@ -106,6 +106,24 @@ fn read_loop(v: &Vfs, what: &str, path: &str, n: u64, freq: u64) {
     println!("[client] BENCH file {what}: {} KiB read {n} times, {} us each, {} KiB/s, {bad} bad | {}", size / 1024, us(dt, freq) / n, kib_s(size * n, dt, freq), calls(before, traffic(), n));
 }
 
+/// Every file of `/system/bin` read once, one after the other: files the cache has not seen, so every block they need comes from the driver. (The repeated
+/// reads above are warm for a cache that holds a whole small file.)
+fn cold_reads(v: &Vfs, freq: u64) {
+    let list = v.list("/system/bin").unwrap_or_default();
+    let names: Vec<&str> = list.lines().filter(|n| !n.is_empty() && !n.ends_with('/')).collect();
+    let before = traffic();
+    let (t0, mut bytes, mut files) = (counter(), 0u64, 0u64);
+    for n in &names {
+        if let Ok(b) = v.read_file(&alloc::format!("/system/bin/{n}")) {
+            bytes += b.len() as u64;
+            files += 1;
+        }
+    }
+    let dt = counter() - t0;
+    println!("[client] BENCH file system image, cold: {files} different files, {} KiB in all, read once each: {} us each, {} KiB/s | {}",
+        bytes / 1024, us(dt, freq) / files.max(1), kib_s(bytes, dt, freq), calls(before, traffic(), files.max(1)));
+}
+
 fn files(freq: u64) {
     let m = mem_map(10, VFS_SHM, true);
     if m != 0 && m != E_INVAL {
@@ -115,6 +133,7 @@ fn files(freq: u64) {
     let v = Vfs::new(9, VFS_SHM);
     read_loop(&v, "system image, LZ4-compressed (/system/usr/share/lorem.txt)", "/system/usr/share/lorem.txt", 20, freq);
     read_loop(&v, "system image, program (/system/bin/hello)", "/system/bin/hello", 40, freq);
+    cold_reads(&v, freq);
     // a file on /data, written once and read back
     let data: Vec<u8> = (0..256 * 1024usize).map(|i| (i * 7 % 251) as u8).collect();
     let before = traffic();

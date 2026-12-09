@@ -297,10 +297,29 @@ fn flags_of(header: &[u8; metallium_crypt::HEADER_LEN]) -> u64 {
     f
 }
 
-/// EROFS byte source with a one-block cache.
+/// How many blocks of the system image the reader keeps. Reading a compressed file touches an index block and a data block alternately, and with room
+/// for one block each fetch threw the other away: two driver calls for every chunk (docs/DRIVER-PLAN.md, stage 0). The image never changes, so
+/// there is nothing to invalidate; eight blocks is 32 KiB.
+const ROFS_CACHE_BLOCKS: usize = 8;
+
+struct BlkCache {
+    /// The image block each slot holds (`u64::MAX`: none).
+    idx: [u64; ROFS_CACHE_BLOCKS],
+    data: Vec<[u8; 4096]>,
+    /// The slot to replace next (round robin).
+    next: usize,
+}
+
+/// EROFS byte source with a small cache of whole blocks.
 struct BlkSource {
     dev: BlkDev,
-    cache: RefCell<(u64, Box<[u8; 4096]>)>,
+    cache: RefCell<BlkCache>,
+}
+
+impl BlkSource {
+    fn new(dev: BlkDev) -> BlkSource {
+        BlkSource { dev, cache: RefCell::new(BlkCache { idx: [u64::MAX; ROFS_CACHE_BLOCKS], data: alloc::vec![[0u8; 4096]; ROFS_CACHE_BLOCKS], next: 0 }) }
+    }
 }
 
 impl metallium_erofs::Source for BlkSource {
@@ -310,12 +329,18 @@ impl metallium_erofs::Source for BlkSource {
             let pos = off + done as u64;
             let (idx, inb) = (pos / 4096, (pos % 4096) as usize);
             let mut c = self.cache.borrow_mut();
-            if c.0 != idx {
-                self.dev.read_block(idx, &mut c.1).map_err(|_| metallium_erofs::Error::Io)?;
-                c.0 = idx;
-            }
+            let slot = match c.idx.iter().position(|&i| i == idx) {
+                Some(s) => s,
+                None => {
+                    let s = c.next;
+                    self.dev.read_block(idx, &mut c.data[s]).map_err(|_| metallium_erofs::Error::Io)?;
+                    c.idx[s] = idx;
+                    c.next = (s + 1) % ROFS_CACHE_BLOCKS;
+                    s
+                }
+            };
             let n = (buf.len() - done).min(4096 - inb);
-            buf[done..done + n].copy_from_slice(&c.1[inb..inb + n]);
+            buf[done..done + n].copy_from_slice(&c.data[slot][inb..inb + n]);
             done += n;
         }
         Ok(())
@@ -350,7 +375,7 @@ fn map_server_memory(buf_slot: u64) {
 pub fn rofs_server() -> ! {
     map_server_memory(2);
     let dev = BlkDev { ep: 1, buf: va(SERVER_BUF_VA), base: ROFS_BASE, blocks: ROFS_SECTORS / 8 };
-    let src = BlkSource { dev, cache: RefCell::new((u64::MAX, Box::new([0; 4096]))) };
+    let src = BlkSource::new(dev);
     let fs = match metallium_erofs::Erofs::new(src) {
         Ok(fs) => fs,
         Err(e) => {
@@ -472,8 +497,18 @@ pub fn lfs_server() -> ! {
     let mut tmp = Box::new([0u8; 4096]);
     let mut fail_get = false;
     let epoch = ticks() + 1;
+    // The block the last `LFS_GET` answered, as the client got it (after the domain's own seal was opened). The VFS reads a file in chunks of 3,840 bytes
+    // (a page less its header) and the store's blocks are 4,096, so nearly every chunk starts in the block the one before it ended in, and that block was
+    // fetched twice (docs/DRIVER-PLAN.md, stage 0). It is dropped by *every* request that is not a plain read: a write, a delete, a lock or unlock of the
+    // volume or of a user's domain, a passphrase change. The sessions service locks domains by calling this server directly, not through the VFS, which is
+    // why the cache lives here, where all of that is seen, and not in the VFS. A restarted store starts without one.
+    let mut last = Box::new([0u8; 4096]);
+    let mut last_key: Option<u64> = None;
     loop {
         let m = recv(0);
+        if m.w[0] != LFS_GET {
+            last_key = None;
+        }
         // the lock's own calls (any holder of the endpoint; nothing here touches the files)
         let op = m.w[0] & 0xFF;
         if matches!(op, LFS_STATUS | LFS_UNLOCK | LFS_SET_PASSPHRASE) {
@@ -512,6 +547,10 @@ pub fn lfs_server() -> ! {
             }
             // status 0 = found, 1 = there is no such block (a hole), 2 = the store could not tell (I/O error):
             // a client must never take an error for a hole, or a failed read turns into zeros
+            LFS_GET if !fail_get && last_key == Some(key) => {
+                sh.copy_from_slice(&last[..]);
+                reply([0, epoch, 0]);
+            }
             LFS_GET => match if core::mem::take(&mut fail_get) { Err(metallium_lfs::Error::Io) } else { fs.read_block(key, &mut tmp) } {
                 Ok(()) => {
                     let d = domain_of(key);
@@ -530,6 +569,8 @@ pub fn lfs_server() -> ! {
                         }
                     }
                     sh.copy_from_slice(&tmp[..]);
+                    last.copy_from_slice(&tmp[..]);
+                    last_key = Some(key);
                     reply([0, epoch, 0]);
                 }
                 Err(metallium_lfs::Error::NotFound) => {

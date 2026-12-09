@@ -99,7 +99,7 @@ fuzzer), and gets a line in `docs/BOARD-SYNC.md`. Host tests for every new libra
 So decompression is under 5% and the cipher about 6%: **the CPU-bound parts the plan worried about are not the problem, and stages 2 to 3 keep their priority.** The cost is the *number* of IPC calls: about 5 per 4 KiB block read from `/data` (1 vfs, 2 lfs, 2 blk).
 
 **Findings that change the plan:**
-1. **Two block-driver calls per 4 KiB, even for a plain file.** The system-image reader has a one-block cache, and a compressed file needs an index block and a data block alternately, so they evict each other (my reading of 128 calls for 64 reads; not yet confirmed in the code). `/data` shows the same 2:1. A cache of a few blocks in `rofs` and `lfs` would halve the block calls and the time they cost (about 8 ms of 26 ms for the compressed file). It is cheap: put it at the start of stage 3, or do it before.
+1. **Two block-driver calls per 4 KiB, even for a plain file.** *Confirmed, and fixed (see "Block caches" below).* There were two causes. The system-image reader had a one-block cache and a compressed file needs an index block and a data block alternately, so each fetch evicted the other. For `/data`, the VFS hands a client 3,840 bytes per call (a page less its 256-byte header) while the store's blocks are 4,096, so nearly every chunk starts in the block the previous one ended in, and that block was fetched twice.
 2. **Encryption costs a second driver call per block**, the metadata sector. In the encrypted read that is 128 extra calls, 16.5 ms of the 58.8 ms. Stage 2's single request (data and metadata in one) would recover most of it.
 3. **The VFS and the stores are chatty with each other.** 200 of the 328 IPC calls in a plain `/data` read are vfs to lfs, not driver traffic. That makes stage 5 (running coupled services in one task) look worth doing, not just conceivable: it would remove those hops without touching the drivers.
 4. **Starting a program is 0.8 ms; reading its image is 11 ms.** The image read (about 24 calls per 77 KiB) is what a program start spends its time on, so stages 2 and 3 help program start more than anything in the loader.
@@ -108,8 +108,28 @@ So decompression is under 5% and the cipher about 6%: **the CPU-bound parts the 
 
 **What `disk-bench` cannot measure yet:** a raw 64 KiB block read (the driver takes at most 8 sectors and has one 4 KiB buffer per client), zstd decoding on its own (no encoder in the image to make a sample; the LZ4 file stands in), and time to the login screen (the log has no timestamps; boot until the conductor runs is the proxy). Stage 2 makes the first one possible.
 
+## Block caches (2026-12-09)
+
+The cheap win from finding 1, before any ring work.
+- **System image (`rofs`):** the reader's one-block cache became eight blocks (32 KiB), round robin. The image never changes, so there is nothing to invalidate.
+- **Data store (`lfs`):** the store server keeps the last block it answered and serves a repeat read of it without going to the driver. It drops it on *every* request that is not a plain read: a write, a delete, a lock or unlock of the volume or of a user's domain, a passphrase change; a restarted store starts without one; the "fail the next read" test hook bypasses it. **Why it lives in the store and not in the VFS:** the session service locks users' encryption domains by calling the store directly, so a block cached in the VFS could stay readable after its domain was locked. In the store, every such call passes by and clears it.
+- **Guard:** the existing session test (`make session-test`) reads a user's file, logs the user out (locking the domain) and expects the next read to fail. I removed the invalidation on purpose and it went red ("after her logout her files cannot be read by anyone": FAIL), then green again with the code restored.
+
+| Same benchmark, QEMU TCG, one run each | Before | After |
+|---|---|---|
+| System image, 40 different files read once (cold), per file | 10.5 ms, 39.75 block calls | 5.8 ms, 3.75 block calls |
+| System image, one compressed 230 KiB file read repeatedly (warm: it now fits in the cache) | 26.9 ms, 128 block calls | 9.8 ms, 0 |
+| `/data` 256 KiB read, plain | 30.5 ms, 128 block calls | 22.6 ms, 64 |
+| `/data` 256 KiB read, encrypted | 55.5 ms, 256 block calls | 34.6 ms, 128 |
+
+The cold line is the honest one for the system image (the repeated read is warm for a cache that holds a whole small file). `/data` has no warm effect: it keeps one block, and a block is read once per pass. The `/data` saving matches the model: 64 fewer block calls at 129 us is 8.3 ms; measured 7.9 ms (plain) and 20.9 ms for 128 fewer (encrypted).
+
+**Checks:** `make qemu-test` (268, ALL PASS), `session-test`, `session-test-encrypted`, `volume-test`, `table-test` and `qemu-test-encrypted`: all pass.
+
+**What is left of finding 1:** a `/data` read still makes 2 lfs calls and 72 vfs calls for 64 blocks (the 3,840-byte chunk: the boundary block is asked of the store twice, now answered from its cache). A transfer unit that is a whole number of blocks removes them. That is stage 3 (multi-block requests from the VFS down), and it is now the largest single item: 200 of the 328 IPC calls.
+
 ## Decisions needed (not taken)
-1. **Order.** Proposed: 0 (done) → 1 → 2 → 3, then 4, 6, 7. Stage 0 says stage 5 pays (finding 3): move it up, after 3. A block cache in `rofs` and `lfs` (finding 1) is a cheap first step before stage 1 if you want a gain early. Stage 7 could come earlier if the desktop matters more
+1. **Order.** Proposed: 0 (done) → 1 → 2 → 3, then 4, 6, 7. Stage 0 says stage 5 pays (finding 3): move it up, after 3. The block caches (finding 1) are done. Stage 7 could come earlier if the desktop matters more
    than the disk.
 2. **Request size and queue depth limits** for block (proposed: 64 KiB and the device's queue size). Bigger means more memory pinned per client.
 3. **Accelerated graphics** (virtio-gpu 3D with a port of Mesa's MIT-licensed drivers, or a software Vulkan) is many weeks. Does it become a stage
