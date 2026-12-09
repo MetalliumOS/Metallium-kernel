@@ -25,6 +25,9 @@ const ROFS_STAT: u64 = 32; // -> reply [0, size, kind(1 file / 2 dir)]
 const ROFS_LIST: u64 = 31; // path in shm[0..256) -> '\n'-separated names in shm[256..)
 const LFS_PUT: u64 = 40; // w1 = key, 4 KiB block in shm
 const LFS_GET: u64 = 41;
+/// Read a byte range of a file's blocks in one call: `w1` = the key of the first block, `w2` = the offset in it (bits 0..15) and the length (bits 16..31, at most 4096; the range
+/// may run into the next block). The bytes are at the start of the shared page; a hole reads as zeros. Reply: status as for `LFS_GET` (0 for the whole range), epoch, bytes.
+const LFS_READ: u64 = 50;
 const LFS_SYNC: u64 = 42; // reply: device_writes, logical_writes
 const LFS_CRASH: u64 = 43;
 const LFS_DEL: u64 = 44;
@@ -51,6 +54,25 @@ struct BlkDev {
     blocks: u64,
     /// The rings to the block driver (docs/DRIVER-PLAN.md, stage 2): shared by every copy of this device in the server, which runs one request at a time.
     ring: &'static RefCell<BlkRing>,
+    /// Read-ahead: the sectors after the last one read (see `Window`). Shared by every copy of the device, like the ring.
+    win: &'static RefCell<Window>,
+}
+
+/// What the store reads from the partition is mostly one block after the other (a file written in one go lies in the log in order), and a request for
+/// 32 KiB costs little more than one for 4 KiB, so a read that is not in the window fetches the next 32 KiB from where it starts. The window holds the
+/// disk's bytes as they are (the ciphertext of an encrypted volume, not a user's files), is dropped by every write, and a restarted server starts without
+/// one, so it can never show anything the disk does not have.
+struct Window {
+    first: u64,
+    /// Sectors held (0: nothing).
+    n: u64,
+    data: Vec<u8>,
+}
+
+const WINDOW_SECTORS: u64 = 64;
+
+fn blk_window() -> &'static RefCell<Window> {
+    Box::leak(Box::new(RefCell::new(Window { first: 0, n: 0, data: alloc::vec![0u8; WINDOW_SECTORS as usize * 512] })))
 }
 
 impl BlkDev {
@@ -66,6 +88,9 @@ impl BlkDev {
     fn xfer_at(&self, op: u64, sector: u64, count: u64) -> Result<(), ()> {
         if count == 0 || count > 128 || sector + count > self.blocks * 8 {
             return Err(());
+        }
+        if op == BLK_WRITE {
+            self.win.borrow_mut().n = 0; // (before the write, so that a failed one cannot leave an old window behind)
         }
         let req = Req { write: op == BLK_WRITE, sector: self.base + sector, offset: 0, len: count as u32 * 512, flags: 0 };
         // (the ring client already asks again once after the driver was restarted; a request can be repeated, so a second try is safe)
@@ -100,11 +125,32 @@ impl BlkDev {
         unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.buf as *mut u8, 4096) };
         self.xfer_at(BLK_WRITE, sector, 8)
     }
-    fn read_block(&self, blk: u64, out: &mut [u8; 4096]) -> Result<(), ()> {
-        self.xfer(BLK_READ, blk)?;
-        // SAFETY: `self.buf` is this server's 4096-byte block-driver buffer (SERVER_BUF_VA, mapped by `map_server_memory` before any `BlkDev` exists); `out` is a separate 4096-byte array; the transfer finished in `xfer`.
-        unsafe { core::ptr::copy_nonoverlapping(self.buf as *const u8, out.as_mut_ptr(), 4096) };
+    /// `dst.len() / 512` sectors from `sector`, from the window if they are in it, else after fetching the window from `sector` on.
+    fn read_cached(&self, sector: u64, dst: &mut [u8]) -> Result<(), ()> {
+        let count = (dst.len() / 512) as u64;
+        let mut w = self.win.borrow_mut();
+        if !(w.n > 0 && sector >= w.first && sector + count <= w.first + w.n) {
+            let end = self.blocks * 8;
+            if count == 0 || sector + count > end {
+                return Err(());
+            }
+            let n = WINDOW_SECTORS.min(end - sector).max(count);
+            w.n = 0;
+            self.xfer_at(BLK_READ, sector, n)?;
+            // SAFETY: `self.buf` is this server's mapped 64 KiB data area; the transfer wrote its first `n * 512` bytes (`n` at most 64 sectors, the window's size).
+            unsafe { core::ptr::copy_nonoverlapping(self.buf as *const u8, w.data.as_mut_ptr(), n as usize * 512) };
+            w.first = sector;
+            w.n = n;
+        }
+        let at = ((sector - w.first) * 512) as usize;
+        dst.copy_from_slice(&w.data[at..at + dst.len()]);
         Ok(())
+    }
+    fn read_block(&self, blk: u64, out: &mut [u8; 4096]) -> Result<(), ()> {
+        if blk >= self.blocks {
+            return Err(());
+        }
+        self.read_cached(blk * 8, out)
     }
     fn write_block(&self, blk: u64, data: &[u8; 4096]) -> Result<(), ()> {
         // SAFETY: as in `read_block`: `self.buf` is the mapped 4096-byte driver buffer and `data` a separate array; the driver reads it only after `xfer`.
@@ -189,13 +235,12 @@ impl metallium_lfs::BlockDev for EncDev {
         }
         let at = self.first(blk);
         let mut meta = [0u8; metallium_crypt::META_LEN];
-        // the block and its metadata sector lie one after the other: one request of nine sectors
-        self.raw.xfer_at(BLK_READ, at, 9).map_err(|_| Error::Io)?;
-        // SAFETY: `raw.buf` is this server's mapped 64 KiB driver data area; the nine-sector transfer has finished and wrote the first 4608 bytes.
-        unsafe {
-            core::ptr::copy_nonoverlapping(self.raw.buf as *const u8, out.as_mut_ptr(), 4096);
-            core::ptr::copy_nonoverlapping((self.raw.buf + 4096) as *const u8, meta.as_mut_ptr(), meta.len());
-        }
+        // the block and its metadata sector lie one after the other (and the next blocks after them: the window holds those)
+        let mut raw = [0u8; 4608];
+        self.raw.read_cached(at, &mut raw).map_err(|_| Error::Io)?;
+        out.copy_from_slice(&raw[..4096]);
+        let n = meta.len();
+        meta.copy_from_slice(&raw[4096..4096 + n]);
         // (a block that was never written, or was torn, or was changed, does not open: the store above treats that as a block that is not valid)
         if metallium_crypt::open_block(&self.key, &self.id, blk, &meta, out) {
             Ok(())
@@ -255,6 +300,36 @@ impl metallium_lfs::BlockDev for VolDev {
 }
 
 type Store = metallium_lfs::Lfs<VolDev>;
+
+/// One block of the store as a reader may have it, into `tmp`: 0 found, 1 there is no such block (a hole), 2 the store could not tell (an I/O error, or a block that
+/// does not open: never a hole), `LOCKED` the block's domain is locked. `last` is the block the previous read answered (see `lfs_server`).
+fn fetch_block(fs: &Store, domains: &Domains, key: u64, fail: bool, tmp: &mut [u8; 4096], last: &mut [u8; 4096], last_key: &mut Option<u64>) -> u64 {
+    if !fail && *last_key == Some(key) {
+        tmp.copy_from_slice(&last[..]);
+        return 0;
+    }
+    *last_key = None;
+    match if fail { Err(metallium_lfs::Error::Io) } else { fs.read_block(key, tmp) } {
+        Ok(()) => {
+            let d = domain_of(key);
+            if d != 0 {
+                match domains.keys[d] {
+                    None => return LOCKED,
+                    Some(dk) => {
+                        if !open_sealed(fs, &dk, d, key, tmp) {
+                            return 2;
+                        }
+                    }
+                }
+            }
+            last.copy_from_slice(&tmp[..]);
+            *last_key = Some(key);
+            0
+        }
+        Err(metallium_lfs::Error::NotFound) => 1,
+        Err(_) => 2,
+    }
+}
 
 /// What the data volume is right now.
 enum Vol {
@@ -409,7 +484,7 @@ fn map_server_memory(buf_slot: u64) {
 // ---------------------------------------------------------------------------
 pub fn rofs_server() -> ! {
     map_server_memory(2);
-    let dev = BlkDev { buf: va(SERVER_BUF_VA), base: ROFS_BASE, blocks: ROFS_SECTORS / 8, ring: blk_ring() };
+    let dev = BlkDev { buf: va(SERVER_BUF_VA), base: ROFS_BASE, blocks: ROFS_SECTORS / 8, ring: blk_ring(), win: blk_window() };
     let src = BlkSource::new(dev);
     let fs = match metallium_erofs::Erofs::new(src) {
         Ok(fs) => fs,
@@ -479,7 +554,7 @@ pub fn lfs_server() -> ! {
         (0, r) if r[0] >= LFS_BASE + 4096 => r[0] - LFS_BASE,
         _ => LFS_SECTORS,
     };
-    let raw = BlkDev { buf: va(SERVER_BUF_VA), base: LFS_BASE, blocks: sectors / 8, ring: blk_ring() };
+    let raw = BlkDev { buf: va(SERVER_BUF_VA), base: LFS_BASE, blocks: sectors / 8, ring: blk_ring(), win: blk_window() };
     println!("[lfs] data partition: {} KiB", sectors / 2);
     let secret = device_secret();
     let mut header0 = Box::new([0u8; metallium_crypt::HEADER_LEN]);
@@ -541,7 +616,7 @@ pub fn lfs_server() -> ! {
     let mut last_key: Option<u64> = None;
     loop {
         let m = recv(0);
-        if m.w[0] != LFS_GET {
+        if m.w[0] != LFS_GET && m.w[0] != LFS_READ {
             last_key = None;
         }
         // the lock's own calls (any holder of the endpoint; nothing here touches the files)
@@ -564,7 +639,7 @@ pub fn lfs_server() -> ! {
             continue;
         };
         match m.w[0] {
-            LFS_PUT | LFS_GET | LFS_DEL if reserved_key(key) => {
+            LFS_PUT | LFS_GET | LFS_READ | LFS_DEL if reserved_key(key) => {
                 reply([9, 0, 0]); // (twins and domain headers are the store's own)
             }
             LFS_PUT => {
@@ -582,39 +657,39 @@ pub fn lfs_server() -> ! {
             }
             // status 0 = found, 1 = there is no such block (a hole), 2 = the store could not tell (I/O error):
             // a client must never take an error for a hole, or a failed read turns into zeros
-            LFS_GET if !fail_get && last_key == Some(key) => {
-                sh.copy_from_slice(&last[..]);
-                reply([0, epoch, 0]);
+            LFS_GET => {
+                let st = fetch_block(fs, &domains, key, core::mem::take(&mut fail_get), &mut tmp, &mut last, &mut last_key);
+                if st == 0 {
+                    sh.copy_from_slice(&tmp[..]);
+                }
+                reply([st, epoch, 0]);
             }
-            LFS_GET => match if core::mem::take(&mut fail_get) { Err(metallium_lfs::Error::Io) } else { fs.read_block(key, &mut tmp) } {
-                Ok(()) => {
-                    let d = domain_of(key);
-                    if d != 0 {
-                        match domains.keys[d] {
-                            None => {
-                                reply([LOCKED, epoch, 0]);
-                                continue;
-                            }
-                            Some(dk) => {
-                                if !open_sealed(fs, &dk, d, key, &mut tmp) {
-                                    reply([2, epoch, 0]); // (changed on the disk, or not this block: an error, never a hole)
-                                    continue;
-                                }
-                            }
+            LFS_READ => {
+                let (inb, len) = ((m.w[2] & 0xFFFF) as usize, ((m.w[2] >> 16) & 0xFFFF) as usize);
+                // (at most two blocks; the second must not run past the file's inode number into another file's keys)
+                if inb >= 4096 || len == 0 || len > 4096 || (key as u32).checked_add(((inb + len + 4095) / 4096) as u32 - 1).is_none()
+                    || reserved_key(key + ((inb + len + 4095) / 4096) as u64 - 1) {
+                    reply([9, 0, 0]);
+                    continue;
+                }
+                let (mut done, mut st) = (0usize, 0u64);
+                let mut fail = core::mem::take(&mut fail_get);
+                while done < len {
+                    let pos = inb + done;
+                    let (b, o) = (pos / 4096, pos % 4096);
+                    let n = (len - done).min(4096 - o);
+                    match fetch_block(fs, &domains, key + b as u64, core::mem::take(&mut fail), &mut tmp, &mut last, &mut last_key) {
+                        0 => sh[done..done + n].copy_from_slice(&tmp[o..o + n]),
+                        1 => sh[done..done + n].fill(0), // a hole
+                        other => {
+                            st = other;
+                            break;
                         }
                     }
-                    sh.copy_from_slice(&tmp[..]);
-                    last.copy_from_slice(&tmp[..]);
-                    last_key = Some(key);
-                    reply([0, epoch, 0]);
+                    done += n;
                 }
-                Err(metallium_lfs::Error::NotFound) => {
-                    reply([1, epoch, 0]);
-                }
-                Err(_) => {
-                    reply([2, epoch, 0]);
-                }
-            },
+                reply([st, epoch, if st == 0 { len as u64 } else { 0 }]);
+            }
             LFS_EPOCH => {
                 reply([0, epoch, 0]);
             }
@@ -1009,4 +1084,28 @@ pub fn storage_tests() {
     let (st, r) = call(7, [LFS_SYNC, 0, 0]);
     ok &= st == 0 && r[0] == 0;
     println!("[client] TEST LFS sync across a block-driver crash: {}", verdict(ok && lfs_get_ok(7) && (1..=5).all(lfs_get_ok)));
+
+    // --- LFS_READ: a byte range over two blocks in one call ---
+    let (k, none) = (0x0000_0777_0000_0000u64 | 40, 0x0000_0777_0000_0000u64 | 41); // block 40 of a file is there, block 41 is a hole
+    let mut ok = lfs_put(k);
+    let read = |key: u64, inb: u64, len: u64| {
+        cshm(C_LFS_SHM).fill(0xEE);
+        let (st, r) = call(7, [LFS_READ, key, inb | len << 16]);
+        (if st != 0 { st } else { r[0] as i64 }, r[2])
+    };
+    let mut want = [0u8; 4096];
+    block_pattern(k, &mut want);
+    let (st, n) = read(k, 4000, 300); // 96 bytes of block 40, then 204 of the hole
+    ok &= st == 0 && n == 300 && cshm(C_LFS_SHM)[..96] == want[4000..] && cshm(C_LFS_SHM)[96..300].iter().all(|&b| b == 0) && cshm(C_LFS_SHM)[300] == 0xEE;
+    let (st, n) = read(k, 100, 4096); // all of the rest of block 40 and 100 bytes of the hole
+    ok &= st == 0 && n == 4096 && cshm(C_LFS_SHM)[..3996] == want[100..] && cshm(C_LFS_SHM)[3996..4096].iter().all(|&b| b == 0);
+    let (st, _) = read(none, 0, 512); // a hole alone
+    ok &= st == 0 && cshm(C_LFS_SHM)[..512].iter().all(|&b| b == 0);
+    println!("[client] TEST LFS_READ gives a range over two blocks in one call, a hole as zeros: {}", verdict(ok));
+    let bad = [read(k, 4096, 10).0, read(k, 0, 0).0, read(k, 0, 4097).0, read(k | 0xFFFF_FFFF, 100, 4096).0, read(1u64 << 62, 0, 16).0];
+    println!("[client] TEST LFS_READ refuses a range that is empty, too long, starts outside the block, runs off the file's keys, or names the store's own keys ({bad:?}): {}", verdict(bad.iter().all(|&s| s == 9)));
+    call(7, [LFS_FAIL_GET, 0, 0]);
+    let (st, _) = read(k, 0, 100);
+    let (st2, _) = read(k, 0, 100);
+    println!("[client] TEST LFS_READ reports an I/O error as an error, not as a hole, and recovers ({st} {st2}): {}", verdict(st == 2 && st2 == 0 && cshm(C_LFS_SHM)[..100] == want[..100]));
 }

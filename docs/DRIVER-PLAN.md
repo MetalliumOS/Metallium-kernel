@@ -1,6 +1,6 @@
 # Driver and stack plan: rings, buffers, fences (plan, 2026-12-09)
 
-Status: **stage 0 (measure) and the block caches are done, stage 1 (the ring library) and stage 2 (the block driver on rings) are built: results below.**
+Status: **stage 0 (measure) and the block caches are done, stage 1 (the ring library) and stage 2 (the block driver on rings) and stage 3 (batching in the store and the VFS) are built: results below.**
 
 Background:
 - `docs/DRIVER-STACKS-STUDY.md` studies how HarmonyOS NEXT / HongMeng handles drivers.
@@ -171,6 +171,23 @@ The cold line is the honest one for the system image (the repeated read is warm 
 **Checks:** `make qemu-test` 278 PASS (nine rings tests: batches; a write on a ring read back with the plain call; 64 KiB in one request; 80 requests through a 32-entry ring; six kinds of malformed request; a garbage index in the client's own ring; a request the device never answers, caught by the per-request watchdog; a kick sent as a call), `session-test` (plain and encrypted), `volume-test`, `table-test`, `qemu-test-encrypted`, `chaos` (seeds 1-3, the monkey kills the block driver among others) and `fuzz` (seeds 1-4). The fuzzer found one bug of mine: a `BLK_KICK` sent as a call was never answered, so the caller waited for ever; it is answered now and has a test.
 
 **Not done from the stage 2 row:** the old `BLK_READ`/`BLK_WRITE` calls stay (the test conductor and `make disk-bench` still use them, and they are what the board overlays implement); round-robin fairness has no test of its own; completions are woken one slot at a time, not once per batch of completions.
+
+## Stage 3: batching in the store and the VFS (2026-12-09)
+
+Stage 2 showed the driver is no longer the limit once it is given more than one request; this stage gives it more.
+- **`LFS_READ` (new store operation):** a byte range of a file's blocks in one call (`key` of the first block, offset and length of at most 4096 bytes, running into the next block if need be; holes read as zeros). The VFS uses it for every read, so a 3,840-byte chunk is one call to the store instead of one or two. The store does the same per-block work as for `LFS_GET` (same function, `fetch_block`: domain lock check, unsealing, the last-block cache, the "fail the next read" hook), so a locked domain still answers "locked" and an I/O error is never taken for a hole. The range may not run into reserved keys or past the file's own keys.
+- **Read-ahead in the store's device:** a read that is not in the window fetches the next 32 KiB from where it starts, in one request (a 4 KiB block, or in an encrypted volume a 4608-byte block with its metadata). It holds the bytes as the disk has them (ciphertext for an encrypted volume, never a user's files), every write drops it, a restarted store starts without one.
+- **Not done:** a larger transfer between a client and the VFS (the 3,840-byte chunk is the page less its header, and the pages are single, per session); the system image already reads whole windows and one call per chunk.
+
+| Files through the VFS, 256 KiB read | Stage 0 | After rings | Now |
+|---|---|---|---|
+| `/data` plain | 29.7 ms | 23.1 ms | 12.5 ms |
+| `/data` encrypted | 58.8 ms | 28.2 ms | 17.0 ms |
+| IPC calls per read (lfs / vfs) | 128 / 72 | 128 / 72 | 69 / 72 |
+
+Plain reads are **2.4 times** and encrypted reads **3.5 times** faster than at the start; the rest of a read is IPC (141 calls at about 70 us) and the cipher (about 6% of the encrypted read). The system image (compressed, 230 KiB) reads in 9.4 ms against 26.3 ms at the start. Writes were not touched (about 2.2 MiB/s; unexplained 6 times slowdown over reads, still open).
+
+**Checks:** the whole set as for stage 2, plus three new `LFS_READ` tests (a range over a block and a hole, malformed ranges, an I/O error is an error and the next read recovers). The suite's pass gate now fails on any `TEST` line that says FAIL: until now it only looked at a list of named tests, so one of my own new tests failed and the run still printed "ALL PASS".
 
 ## Decisions needed (not taken)
 1. **Order.** Proposed: 0 (done) → 1 → 2 → 3, then 4, 6, 7. Stage 0 says stage 5 pays (finding 3): move it up, after 3. The block caches (finding 1) are done. Stage 7 could come earlier if the desktop matters more

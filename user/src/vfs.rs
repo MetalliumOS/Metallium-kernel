@@ -78,6 +78,7 @@ const ROFS_LIST: u64 = 31;
 const ROFS_STAT: u64 = 32;
 const LFS_PUT: u64 = 40;
 const LFS_GET: u64 = 41;
+const LFS_READ: u64 = 50; // (see storage.rs)
 const LFS_SYNC: u64 = 42;
 const LFS_DEL: u64 = 44;
 const LFS_EPOCH: u64 = 47;
@@ -342,6 +343,13 @@ fn lfs_get(key: u64) -> Result<bool, u64> {
     match note_epoch(backend(SL_LFS_EP, [LFS_GET, key, 0]).ok_or(EIO)?)[0] {
         0 => Ok(true),
         1 => Ok(false),
+        _ => Err(EIO),
+    }
+}
+/// `len` (at most 4096) bytes from `inb` in the block `key`, running into the next block if need be, at the start of the page; holes read as zeros.
+fn lfs_read(key: u64, inb: usize, len: usize) -> Result<(), u64> {
+    match note_epoch(backend(SL_LFS_EP, [LFS_READ, key, inb as u64 | (len as u64) << 16]).ok_or(EIO)?)[0] {
+        0 => Ok(()),
         _ => Err(EIO),
     }
 }
@@ -821,12 +829,10 @@ impl Datafs {
         while done < total {
             let pos = off + done as u64;
             let (blk, inb) = (pos / BS as u64, (pos % BS as u64) as usize);
-            let n = (total - done).min(BS - inb);
-            if lfs_get(key(ino, blk))? {
-                page(va(VA_LFS)).get(inb, &mut out[done..done + n]);
-            } else {
-                out[done..done + n].fill(0); // hole
-            }
+            // one call for as much as the page holds, which may run into the next block (the store answers holes with zeros)
+            let n = (total - done).min(BS);
+            lfs_read(key(ino, blk), inb, n)?;
+            page(va(VA_LFS)).get(0, &mut out[done..done + n]);
             done += n;
         }
         Ok(total)

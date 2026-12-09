@@ -410,6 +410,7 @@ qemu-test: kernel disk
 	 grep -q "TEST nothing is left behind by the shared-memory tests.*PASS" build.log && \
 	 grep -q "TEST shared memory needs no contiguous run.*PASS" build.log && \
 	 ! grep -aq "TEST.*program.*FAIL" build.log && \
+	 ! grep -aE "^\[[a-z]+\] TEST .*: FAIL" build.log | grep -aq . && \
 	 python3 tools/checkdisk.py $(DISK) && \
 	 grep -q "zram\] lz4: .*swap-in verified: PASS" build.log && \
 	 grep -q "zram\] zstd: .*swap-in verified: PASS" build.log && \
