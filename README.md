@@ -53,7 +53,6 @@ The kernel and its system programs are in this repository. The rest is separate,
 | [eclipse-ui](https://github.com/anthonydarkoonx/eclipse-ui) | The Metro-style toolkit: protocol, client library, themes, fonts, on-screen keyboard |
 | [eclipse-shell](https://github.com/anthonydarkoonx/eclipse-shell) | The desktop: start screen, program list, action centre, and Settings, Files, Terminal and other programs |
 | [metallium-greeter](https://github.com/anthonydarkoonx/metallium-greeter) | The login screen: unlock the data volume, first-boot setup, log in, recovery key |
-| [GlieseWM](https://github.com/anthonydarkoonx/GlieseWM) | A tiling window manager for the same desktop contract |
 | [metallium-networking-userspace](https://github.com/anthonydarkoonx/metallium-networking-userspace) | The IP stack, network service, virtio-net driver, HTTP client and tests |
 | [metallium-entropy-userspace](https://github.com/anthonydarkoonx/metallium-entropy-userspace) | The virtio-rng driver that feeds the kernel's random generator |
 
