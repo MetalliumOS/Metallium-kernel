@@ -1,6 +1,6 @@
 # Programs: the `.map` package, the program manager and the ability model (phases 1 and 2)
 
-An *program* is a Metal Program Package (`.map`): one file with a manifest and the programs it runs. The *program manager*
+A *program* is a Metallium Program Package (`.map`): one file with a manifest and the programs it runs. The *program manager*
 (`progmgr`, `programs/src/bin/progmgr.rs`) installs packages, starts their *abilities* with exactly the rights the manifest
 asks for, tells them when they move between foreground and background, and restarts one that crashes. Nothing here is in
 the kernel: `progmgr` is an ordinary program that holds the spawn capability, and a program is an ordinary PIE ELF program

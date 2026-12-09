@@ -70,7 +70,7 @@ chaos: kernel disk
 
 all: kernel
 
-# A desktop environment can take over the screen task: `make run-window DESKTOP=../metallium-os-desktop` builds that repository's
+# A desktop environment can take over the screen task: `make run-window DESKTOP=../Eclipse-shell` builds that repository's
 # `metallium-desktop-boot` crate (the contract is docs/DESKTOP-INTERFACE.md) and links it into the user image. Without DESKTOP
 # the image has the built-in terminal console and nothing of any desktop.
 DESKTOP ?=

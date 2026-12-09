@@ -81,5 +81,5 @@ Library tests also run under Miri. The long ones run reduced there (`cfg!(miri)`
   `touch user/link.ld programs/link.ld programs/link-pie.ld kernel/linker.ld` and build again.
 - **QEMU's devices are cache-coherent.** DMA cache maintenance can be run under QEMU but not proven; see "DMA cache maintenance" in
   [docs/KERNEL.md](docs/KERNEL.md).
-- **The crates are still named `metal-*`** and the `opt/metallium/...` fw_cfg names are unchanged: the project was renamed from Metal OS to
-  Metallium-OS in November 2026, and those names were kept on purpose.
+- **Some old names were kept on purpose.** The project was renamed from Metal OS to Metallium-OS in November 2026, and the crates are now `metallium-*`.
+  Only names that would invalidate existing data stayed: the disk marker `METAL-OS-DISK v1` and the signed-package magic `METALMAP`.
