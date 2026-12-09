@@ -40,7 +40,7 @@ start serving until the volume is open, so a greeter has no `/data` (or `/system
 A greeter's "switch user" button can ask the input driver for the next tty (`INPUT_SWITCH`, `proto.rs`); only a task of the tty in front may.
 
 ## A greeter that exists
-[`metallium-greeter`](https://github.com/anthonydarkoonx/metallium-greeter) implements this contract: unlock, first-boot setup (the administrator and a recovery key shown once), login, recovery
+[`metallium-greeter`](https://github.com/MetalliumOS/metallium-greeter) implements this contract: unlock, first-boot setup (the administrator and a recovery key shown once), login, recovery
 with the key. `make run-window GREETER=../metallium-greeter` links it in; `make greeter-test GREETER=../metallium-greeter` builds it with its `log-key` feature (the test reads the key from the
 console to type it back; never in a real image) and drives the screens through QEMU (`tools/greeter-test.py`: first boot, wrong and right passphrase, a second boot with the recovery).
 The screen task runs the greeter when the volume is locked or a session service answers. The interactive boot starts `sessiond` (`task::sessions_in_boot`); other runs do not, except test modes 13 and 14, because the conductor's and screen task's capability tables have no slot to spare there.

@@ -9,7 +9,7 @@ come through separate board-port repositories.
 
 ## Screenshots
 
-Captured from QEMU `virt` at 1024×768, on the system as it boots today. The desktop and login screen are separate repositories: [eclipse-shell](https://github.com/anthonydarkoonx/eclipse-shell) and [metallium-greeter](https://github.com/anthonydarkoonx/metallium-greeter).
+Captured from QEMU `virt` at 1024×768, on the system as it boots today. The desktop and login screen are separate repositories: [eclipse-shell](https://github.com/MetalliumOS/eclipse-shell) and [metallium-greeter](https://github.com/MetalliumOS/metallium-greeter).
 
 <table>
 <tr><td align="center"><img src="docs/images/greeter-setup.png" width="300"><br><sub>First boot: make the administrator</sub></td><td align="center"><img src="docs/images/greeter-login.png" width="300"><br><sub>Log in</sub></td><td align="center"><img src="docs/images/greeter-personalised.png" width="300"><br><sub>Login screen in the last user's look (here: light theme)</sub></td></tr>
@@ -50,11 +50,11 @@ The kernel and its system programs are in this repository. The rest is separate,
 | Repository | What it is |
 |---|---|
 | **metallium-os** (this one) | Kernel, drivers, storage, services, libraries, program manager, tools |
-| [eclipse-ui](https://github.com/anthonydarkoonx/eclipse-ui) | The Metro-style toolkit: protocol, client library, themes, fonts, on-screen keyboard |
-| [eclipse-shell](https://github.com/anthonydarkoonx/eclipse-shell) | The desktop: start screen, program list, action centre, and Settings, Files, Terminal and other programs |
-| [metallium-greeter](https://github.com/anthonydarkoonx/metallium-greeter) | The login screen: unlock the data volume, first-boot setup, log in, recovery key |
-| [metallium-networking-userspace](https://github.com/anthonydarkoonx/metallium-networking-userspace) | The IP stack, network service, virtio-net driver, HTTP client and tests |
-| [metallium-entropy-userspace](https://github.com/anthonydarkoonx/metallium-entropy-userspace) | The virtio-rng driver that feeds the kernel's random generator |
+| [eclipse-ui](https://github.com/MetalliumOS/eclipse-ui) | The Metro-style toolkit: protocol, client library, themes, fonts, on-screen keyboard |
+| [eclipse-shell](https://github.com/MetalliumOS/eclipse-shell) | The desktop: start screen, program list, action centre, and Settings, Files, Terminal and other programs |
+| [metallium-greeter](https://github.com/MetalliumOS/metallium-greeter) | The login screen: unlock the data volume, first-boot setup, log in, recovery key |
+| [metallium-networking-userspace](https://github.com/MetalliumOS/metallium-networking-userspace) | The IP stack, network service, virtio-net driver, HTTP client and tests |
+| [metallium-entropy-userspace](https://github.com/MetalliumOS/metallium-entropy-userspace) | The virtio-rng driver that feeds the kernel's random generator |
 
 The ROCK 3C board port is a separate GPL-2.0-only repository, because its drivers are ported from Linux and U-Boot.
 

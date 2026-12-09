@@ -77,7 +77,7 @@ DESKTOP ?=
 ifneq ($(DESKTOP),)
 DESKTOP_DIR := $(abspath $(DESKTOP))
 DESKTOP_OUT := $(DESKTOP_DIR)/target-metallium-os/$(TARGET)/release
-DESKTOP_REPO := "https://github.com/anthonydarkoonx/metallium-os"
+DESKTOP_REPO := "https://github.com/MetalliumOS/metallium-os"
 # (the desktop's dependencies sit in `deps/` or, with newer cargo, in `build/<crate>/<hash>/out/`: every such directory is searched)
 DESKTOP_FLAGS := --cfg desktop --extern metallium_desktop_boot=$(DESKTOP_OUT)/libmetallium_desktop_boot.rlib $$(for d in $(DESKTOP_OUT)/deps $(DESKTOP_OUT)/build/*/*/out; do test -d $$d && printf -- '-L dependency=%s ' $$d; done)
 # The desktop's programs: its `os/` workspace builds them as position-independent programs; they are signed and put in the system image by
@@ -120,7 +120,7 @@ GREETER_FEATURES ?=
 ifneq ($(GREETER),)
 GREETER_DIR := $(abspath $(GREETER))
 GREETER_OUT := $(GREETER_DIR)/target-metallium-os/$(TARGET)/release
-GREETER_REPO := "https://github.com/anthonydarkoonx/metallium-os"
+GREETER_REPO := "https://github.com/MetalliumOS/metallium-os"
 GREETER_FLAGS := --cfg greeter --extern metallium_greeter_boot=$(GREETER_OUT)/libmetallium_greeter_boot.rlib $$(for d in $(GREETER_OUT)/deps $(GREETER_OUT)/build/*/*/out; do test -d $$d && printf -- '-L dependency=%s ' $$d; done)
 greeter-lib:
 	cp -f $(GREETER_DIR)/Cargo.lock $(GREETER_DIR)/Cargo.lock.metallium-os-bak 2>/dev/null || true

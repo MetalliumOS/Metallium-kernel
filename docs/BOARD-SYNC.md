@@ -1,5 +1,5 @@
 # The ROCK 3C board and the general tree
-> The board folder is now its own repository, https://github.com/anthonydarkoonx/metallium-os-rock3c (GPL-2.0-only). Its scripts
+> The board folder is now its own repository, https://github.com/MetalliumOS/metallium-os-rock3c (GPL-2.0-only). Its scripts
 > find this tree through `METALLIUM_OS`; the rules below still hold. Paths `rock 3c test/...` below mean that repository.
 
 

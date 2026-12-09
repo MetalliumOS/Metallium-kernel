@@ -1,9 +1,9 @@
 # Roadmap (early plan)
 
 This is the plan the project started from, kept as it was written (2026-11). Parts of it have since been built, and they live in separate
-repositories: the Metro shell, its settings and the toolkit are [eclipse-shell](https://github.com/anthonydarkoonx/eclipse-shell) and
-[eclipse-ui](https://github.com/anthonydarkoonx/eclipse-ui), and the lock/login screen is
-[metallium-greeter](https://github.com/anthonydarkoonx/metallium-greeter). The rest is still a plan.
+repositories: the Metro shell, its settings and the toolkit are [eclipse-shell](https://github.com/MetalliumOS/eclipse-shell) and
+[eclipse-ui](https://github.com/MetalliumOS/eclipse-ui), and the lock/login screen is
+[metallium-greeter](https://github.com/MetalliumOS/metallium-greeter). The rest is still a plan.
 
 ## Where this is going
 
