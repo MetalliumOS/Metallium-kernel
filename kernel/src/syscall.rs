@@ -592,11 +592,11 @@ fn obj_name(o: u16) -> &'static str {
     }
 }
 
-/// Pages 10, 11, 13 and 14 show what other tasks hold and what was taken from them (slots, object numbers, rights, node numbers,
+/// Pages 10, 11, 13, 14 and 21 show what other tasks hold and what was taken from them (slots, object numbers, rights, node numbers,
 /// the log of revoked capabilities). That is the task manager's business, so they need an `Admin` capability; without one a
 /// program could read, among other things, which slots of another program are free (SECURITY.md, L1).
 fn sysinfo_needs_admin(cur: usize, page: u64) -> bool {
-    matches!(page, 10 | 11 | 13 | 14) && !task::lock(cur).caps.iter().any(|c| c.kind == Kind::Admin && c.alive())
+    matches!(page, 10 | 11 | 13 | 14 | 21) && !task::lock(cur).caps.iter().any(|c| c.kind == Kind::Admin && c.alive())
 }
 
 fn sysinfo(cur: usize, page: u64, arg: u64) -> Out {
@@ -735,6 +735,17 @@ fn sysinfo(cur: usize, page: u64, arg: u64) -> Out {
                 w[i / 8] |= (b as u64) << (8 * (i % 8));
             }
             f.x[1..5].copy_from_slice(&w);
+            Out::Ret(0)
+        }
+        21 => {
+            // traffic through endpoint `arg` since boot: synchronous calls (x1), all messages (x2), sends refused because the queue was full (x3); the number of endpoints (x4).
+            // Admin only, like the pages that show what other tasks do: who talks to whom is the task manager's business (docs/DRIVER-PLAN.md stage 0 reads it).
+            let e = arg as usize;
+            if e >= crate::ipc::nep() {
+                return Out::Ret(E_INVAL);
+            }
+            let s = crate::ipc::stats(e as u16);
+            (f.x[1], f.x[2], f.x[3], f.x[4]) = (s.calls, s.msgs, s.full, crate::ipc::nep() as u64);
             Out::Ret(0)
         }
         15 => {

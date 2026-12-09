@@ -52,6 +52,7 @@ To build just the pieces: `make desktop-programs DESKTOP=...`, `make desktop-lib
 | `make chaos` | A monkey kills services at random while a workload runs (`CHAOS_SEED=n`); not part of `make test` |
 | `make session-test`, `greeter-test`, `tty-test`, `touch-test`, `volume-test`, `usb-test` | Accounts and login, the greeter, the virtual terminals, touch input, the encrypted volume, USB |
 | `make quick-bench`, `quick-net`, `quick-sched`, `quick-programs` | Boot, run one group of the conductor's tests, and stop |
+| `make disk-bench` | Disk and file-read timings (block driver, VFS reads, cipher, LZ4, program start; plain and encrypted `/data`) on its own scratch disk `build-bench.img`: `disk.img` is never touched. Results: `docs/DRIVER-PLAN.md` |
 | `make provenance-check` | Verifies the Zstandard tables against RFC 8878 (needs the network once) |
 
 Library tests also run under Miri. The long ones run reduced there (`cfg!(miri)`).

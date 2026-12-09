@@ -66,7 +66,7 @@ chaos: kernel disk
 	 echo "== CHAOS (seed $(CHAOS_SEED)): ALL PASS ==" || { echo "== CHAOS (seed $(CHAOS_SEED)): FAILED (qemu rc=$$rc), see build-chaos.log =="; exit 1; }
 
 
-.PHONY: greeter-test-tty tty-test bigram-test greeter-test greeter-test-manager session-test-encrypted session-test table-test greeter-lib qemu-test-encrypted volume-test elf-boot-test usb-test usb-test-many usb-test-hub usb-test-noncoherent scale scale-run desktop-programs desktop-lib clippy stack-guard aslr-replay print-qemu quick-programs programs fuzz quick-bench quick-sched qemu-test-noncoherent chaos all user kernel disk erofs-check map-check qemu-test-up inherit-ab provenance-check run run-window test host-test qemu-test clean
+.PHONY: greeter-test-tty tty-test bigram-test greeter-test greeter-test-manager session-test-encrypted session-test table-test greeter-lib qemu-test-encrypted volume-test elf-boot-test usb-test usb-test-many usb-test-hub usb-test-noncoherent scale scale-run desktop-programs desktop-lib clippy stack-guard aslr-replay print-qemu quick-programs programs fuzz quick-bench disk-bench disk-bench-run quick-sched qemu-test-noncoherent chaos all user kernel disk erofs-check map-check qemu-test-up inherit-ab provenance-check run run-window test host-test qemu-test clean
 
 all: kernel
 
@@ -417,6 +417,21 @@ qemu-test: kernel disk
 	 echo "== QEMU INTEGRATION: ALL PASS ==" || { echo "== QEMU INTEGRATION: FAILED (qemu rc=$$rc) =="; exit 1; }
 
 # Development shortcuts: boot, run one group of the conductor's tests and stop (see platform.rs `only`).
+# Disk and file-read timings (docs/DRIVER-PLAN.md, stage 0; conductor mode `only=17`, user/src/diskbench.rs). Measurement only. It runs on its own scratch disk
+# ($(BENCH_DISK), made fresh for each boot), so it never touches disk.img. Two boots: a plain /data, then an encrypted one (a machine secret).
+BENCH_DISK := build-bench.img
+BENCH_GREP := "BENCH|PANIC|panic|\\[lfs\\] (data partition|encrypted|no valid|made an encrypted)"
+disk-bench:
+	@$(MAKE) --no-print-directory disk-bench-run DISK=$(BENCH_DISK)
+
+disk-bench-run: kernel disk
+	@echo "=== plain /data"
+	@timeout 150 $(QEMU) -fw_cfg name=opt/metallium/only,string=17 2>&1 | grep -aE $(BENCH_GREP)
+	@python3 tools/mkdisk.py $(DISK) > /dev/null
+	@head -c 32 /dev/urandom > build-device-secret.bin
+	@echo "=== encrypted /data (a machine secret)"
+	@timeout 150 $(QEMU) -fw_cfg name=opt/metallium/only,string=17 -fw_cfg name=opt/metallium/device-secret,file=build-device-secret.bin 2>&1 | grep -aE $(BENCH_GREP)
+
 quick-bench: kernel disk
 	@timeout 60 $(QEMU) -fw_cfg name=opt/metallium/only,string=1 2>&1 | grep -E "BENCH|PANIC|panic|^\[sched\] [0-9]"
 

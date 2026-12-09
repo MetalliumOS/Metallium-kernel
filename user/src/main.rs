@@ -45,6 +45,7 @@ mod logo;
 mod shell;
 mod termedit;
 mod compaction;
+mod diskbench;
 pub use metallium_driver_rt::{dma, proto, virtio};
 // the network service, its driver and the HTTP client live in the networking repository (see its README.md)
 pub use metallium_net_services::{httpc, netd, netdrv, netring};
@@ -105,6 +106,10 @@ fn client() -> ! {
         }
         9 => {
             programs::scale_tests(); // make scale: every slot of a table of 1024 tasks
+            exit(0)
+        }
+        17 => {
+            diskbench::run(); // make disk-bench: where a file read spends its time (docs/DRIVER-PLAN.md, stage 0)
             exit(0)
         }
         15 => {

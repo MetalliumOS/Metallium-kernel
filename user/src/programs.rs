@@ -611,6 +611,36 @@ fn start_tty_greeters(second_user: bool) -> alloc::vec::Vec<u64> {
     consoles
 }
 
+/// `make disk-bench`: what it costs to start a program. The image of `/system/bin/hello` is read through the VFS once (that read is timed too), then
+/// started and collected `n` times: the loader's part (`SPAWN` with the image) and the program's own run until `WAIT` returns its exit code.
+pub fn start_bench(freq: u64) {
+    let _ = mem_map(10, 0x8034_0000, true);
+    let v = Vfs::new(9, 0x8034_0000);
+    let t0 = counter();
+    let img = v.read_file("/system/bin/hello").unwrap_or_default();
+    let read = counter() - t0;
+    if img.len() < 32 || img[..4] != [0x7F, b'E', b'L', b'F'] {
+        println!("[client] BENCH program start: /system/bin/hello is not in the image");
+        return;
+    }
+    let n = 40u64;
+    let (mut spawn, mut run, mut ok) = (0u64, 0u64, 0u64);
+    for _ in 0..n {
+        let a = counter();
+        let t = Req::new().arg(0).go(&img);
+        let b = counter();
+        if t > 0 {
+            let _ = wait(t, false);
+            ok += 1;
+        }
+        spawn += b - a;
+        run += counter() - b;
+    }
+    let us = |t: u64| t * 1_000_000 / freq.max(1);
+    println!("[client] BENCH program start: hello is {} KiB, read through the VFS in {} us; {ok}/{n} started: SPAWN {} us, run and exit until WAIT returns {} us, total {} us each",
+        img.len() / 1024, us(read), us(spawn) / n, us(run) / n, us(spawn + run) / n);
+}
+
 pub fn tests() {
     let _ = mem_map(10, 0x8034_0000, true); // (already mapped when the VFS tests ran first)
     let v = Vfs::new(9, 0x8034_0000);

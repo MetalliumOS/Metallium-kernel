@@ -107,6 +107,7 @@ dependencies = [
  "metallium-input",
  "metallium-lfs",
  "metallium-loader",
+ "metallium-lz4",
  "metallium-net-services",
  "metallium-usb",
 ]

@@ -7,6 +7,7 @@ target-noinherit/
 build-rfc8878.txt
 __pycache__/
 build-seed.bin
+build-device-secret.bin
 run[0-9]*.img
 ui-*.img
 *.log

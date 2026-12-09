@@ -1,6 +1,6 @@
 # Driver and stack plan: rings, buffers, fences (plan, 2026-12-09)
 
-Status: **plan only**. Nothing here is built.
+Status: **stage 0 (measure) is done: results below. Nothing else is built.**
 
 Background:
 - `docs/DRIVER-STACKS-STUDY.md` studies how HarmonyOS NEXT / HongMeng handles drivers.
@@ -31,7 +31,7 @@ Not goals:
 **Display** (`user/src/gpu.rs`): virtio-gpu 2D, one scanout. Clients draw into a shared framebuffer and ask for rectangles to be presented
 (`GPU_FLUSH2`). No fences and no vsync.
 
-**Measuring:** `quick-bench` measures IPC lock scaling only. Nothing measures disk throughput, boot time or program start.
+**Measuring:** `make quick-bench` measures IPC lock scaling. Since stage 0, `make disk-bench` measures the disk path and the kernel counts IPC per endpoint (below).
 
 ## Design: one shape for every driver
 
@@ -66,8 +66,50 @@ fuzzer), and gets a line in `docs/BOARD-SYNC.md`. Host tests for every new libra
 | **6. Network onto the ring library; typed protocols** | `netdrv`/`netd` use `dring` (no speed goal: one ring implementation instead of two). Protocol crates with versions for `blk` and `net`, then `gpu` and `input`. | Network tests (`make quick-net`) pass; a client built against a different protocol version is refused at connect with a clear error. |
 | **7. Fences, and buffers for the display** | A fence: a small kernel object one task signals and others wait on or poll (one `IRQ_WAIT`-like call). Eclipse's window buffers get a "finished" fence and a queue of two or three; the display driver presents on a tick (vsync-like) and signals a "shown" fence. | Programs draw without tearing; Eclipse never waits on a program that has not finished a frame. Same frame rate or better. This is the base a GPU path would need. |
 
+## Stage 0 results (2026-12-09)
+
+**What was built** (measurement only; no behaviour changed):
+- **Per-endpoint counters.** Each kernel endpoint counts synchronous calls, all messages and sends refused because its queue was full (`ipc::Stats`, kept inside the endpoint under its own lock, so counting is a plain increment). `SYSINFO` page 21 reads them (`arg` = endpoint; Admin capability needed, like the other pages that show what tasks do). Documented in `docs/ABI.md`.
+- **`make disk-bench`** (conductor mode `only=17`, `user/src/diskbench.rs`). Two boots on its own scratch disk `build-bench.img`, never `disk.img`: a plain `/data`, then an encrypted one. It measures the block driver on its own, whole-file reads through the VFS, the cipher and LZ4 on their own, and starting a program, and prints the IPC calls per operation next to each time.
+
+**Checks:** `make qemu-test` passes (268 checks, ALL PASS); an A/B of `make quick-bench` with and without the counters is within its usual noise (one pair 24.5k against 25.9k round trips/s, two pairs 48k against 49k, four pairs 66k against 63k).
+
+**Caveat first: every number is QEMU in software emulation (TCG), one run of each, on a busy desktop.** An IPC round trip costs about 71 us here; on real hardware it is a few us. Device time under QEMU is the host's file cache, not flash. So read the *proportions between CPU costs* and the *call counts* as solid, and the absolute times and the device share as QEMU's. Everything must be measured again on the ROCK 3C before decisions that depend on the device.
+
+| Measured | Plain `/data` | Encrypted `/data` |
+|---|---|---|
+| Block driver, empty request (IPC only, no device) | 71 us | 74 us |
+| Block read, 512 B / 4 KiB | 126 / 129 us | 131 / 145 us |
+| Block write, 4 KiB | 822 us | 794 us |
+| File read, `/data`, 256 KiB (calls per read: vfs / lfs / blk) | 29.7 ms (8.6 MB/s); 72 / 128 / 128 | 58.8 ms (4.4 MB/s); 72 / 128 / 256 |
+| File write, `/data`, 256 KiB | 107 ms (2.4 MB/s) | 173 ms (1.5 MB/s) |
+| File read, system image, LZ4 text, 230 KiB (vfs / rofs / blk) | 26.3 ms (8.8 MB/s); 65 / 64 / 128 | 28.1 ms; same counts |
+| File read, system image, program, 77 KiB | 9.3 ms; 24 / 23 / 46 | 9.8 ms |
+| Cipher, one 4 KiB block: seal / open | 72 / 67 us | 80 / 59 us |
+| LZ4 decode, 16 KiB of text | 133 us (120 MB/s) | 133 us |
+| Starting a program (`hello`): SPAWN / run to exit | 299 / 528 us | 312 / 474 us |
+| Reading that program's 77 KiB image through the VFS | 10.9 ms | 13.3 ms |
+| Boot until the conductor runs | 103 ms | 102 ms |
+
+**Where does a file read spend its time?** In IPC round trips and the device waits behind them. A simple model reproduces the measurements: a call to the block driver costs 129 us (71 of IPC plus about 58 for the device), any other service call 71 us.
+- **`/data` read, plain:** 72 x 71 + 128 x 71 + 128 x 129 = 30.7 ms; measured 29.7 ms.
+- **System-image read:** 65 x 71 + 64 x 71 + 128 x 129 = 25.6 ms; measured 26.3 ms. The rest, about 0.7 ms (3%), is LZ4 and copying.
+- **`/data` read, encrypted:** 47.2 ms from the same model, against 58.8 ms measured. The extra 11.6 ms is the cipher (64 blocks at about 60 us = 3.8 ms, 6%) and about 8 ms I cannot attribute yet.
+
+So decompression is under 5% and the cipher about 6%: **the CPU-bound parts the plan worried about are not the problem, and stages 2 to 3 keep their priority.** The cost is the *number* of IPC calls: about 5 per 4 KiB block read from `/data` (1 vfs, 2 lfs, 2 blk).
+
+**Findings that change the plan:**
+1. **Two block-driver calls per 4 KiB, even for a plain file.** The system-image reader has a one-block cache, and a compressed file needs an index block and a data block alternately, so they evict each other (my reading of 128 calls for 64 reads; not yet confirmed in the code). `/data` shows the same 2:1. A cache of a few blocks in `rofs` and `lfs` would halve the block calls and the time they cost (about 8 ms of 26 ms for the compressed file). It is cheap: put it at the start of stage 3, or do it before.
+2. **Encryption costs a second driver call per block**, the metadata sector. In the encrypted read that is 128 extra calls, 16.5 ms of the 58.8 ms. Stage 2's single request (data and metadata in one) would recover most of it.
+3. **The VFS and the stores are chatty with each other.** 200 of the 328 IPC calls in a plain `/data` read are vfs to lfs, not driver traffic. That makes stage 5 (running coupled services in one task) look worth doing, not just conceivable: it would remove those hops without touching the drivers.
+4. **Starting a program is 0.8 ms; reading its image is 11 ms.** The image read (about 24 calls per 77 KiB) is what a program start spends its time on, so stages 2 and 3 help program start more than anything in the loader.
+5. **Writes are about six times slower than reads** per 4 KiB (about 800 us against 129 us). Not explained: it may be QEMU's own write path. Check on the board before building anything around it.
+6. **A block read costs the same at 512 B and 4 KiB** (126 and 129 us). The request count matters, not the bytes, which is the argument for bigger requests in stage 2.
+
+**What `disk-bench` cannot measure yet:** a raw 64 KiB block read (the driver takes at most 8 sectors and has one 4 KiB buffer per client), zstd decoding on its own (no encoder in the image to make a sample; the LZ4 file stands in), and time to the login screen (the log has no timestamps; boot until the conductor runs is the proxy). Stage 2 makes the first one possible.
+
 ## Decisions needed (not taken)
-1. **Order.** Proposed: 0 → 1 → 2 → 3, then 4, 6, 7. Stage 5 only if stage 0 shows it pays. Stage 7 could come earlier if the desktop matters more
+1. **Order.** Proposed: 0 (done) → 1 → 2 → 3, then 4, 6, 7. Stage 0 says stage 5 pays (finding 3): move it up, after 3. A block cache in `rofs` and `lfs` (finding 1) is a cheap first step before stage 1 if you want a gain early. Stage 7 could come earlier if the desktop matters more
    than the disk.
 2. **Request size and queue depth limits** for block (proposed: 64 KiB and the device's queue size). Bigger means more memory pinned per client.
 3. **Accelerated graphics** (virtio-gpu 3D with a port of Mesa's MIT-licensed drivers, or a software Vulkan) is many weeks. Does it become a stage

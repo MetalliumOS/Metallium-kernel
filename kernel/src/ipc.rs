@@ -38,7 +38,7 @@ pub fn init_tables(n: usize) {
     NEP.store(n, Ordering::Relaxed);
     EP_NODE.init(n, |_| AtomicU16::new(NO_OWNER_NODE));
     EP_TASK.init(n, |_| AtomicU16::new(NO_OWNER));
-    EPS.init(n, |_| SpinLock::new(Endpoint { q: [NO_MSG; QLEN], head: 0, len: 0, waiter: None }));
+    EPS.init(n, |_| SpinLock::new(Endpoint { q: [NO_MSG; QLEN], head: 0, len: 0, waiter: None, stats: Stats { calls: 0, msgs: 0, full: 0 } }));
     BEST.init(n, |_| AtomicU8::new(NO_PRIO));
     QUEUED.init(n, |_| AtomicU8::new(0));
     BEST_DEADLINE.init(n, |_| AtomicU64::new(u64::MAX));
@@ -90,6 +90,17 @@ pub struct Endpoint {
     len: usize,
     /// Receiver sleeping on this endpoint.
     pub waiter: Option<u16>,
+    /// Traffic since boot, for measuring where time goes (`SYSINFO` page 21, docs/DRIVER-PLAN.md stage 0). Kept here, under the endpoint's own lock, so
+    /// counting is a plain increment on a cache line this endpoint owns: a shared table of atomics would make independent endpoints contend.
+    pub stats: Stats,
+}
+
+/// What has gone through one endpoint: synchronous calls, all messages (calls included) and sends refused because the queue was full.
+#[derive(Clone, Copy, Default)]
+pub struct Stats {
+    pub calls: u64,
+    pub msgs: u64,
+    pub full: u64,
 }
 
 impl Endpoint {
@@ -222,6 +233,11 @@ pub fn lock_ep(e: u16) -> Guard<'static, Endpoint> {
     EPS[e as usize].lock(R_EP + e)
 }
 
+/// The traffic counters of endpoint `e` (see [`Stats`]).
+pub fn stats(e: u16) -> Stats {
+    lock_ep(e).stats
+}
+
 pub fn best_queued(e: u16) -> u8 {
     BEST[e as usize].load(Ordering::Relaxed)
 }
@@ -294,6 +310,8 @@ pub fn send(cur: usize, e: u16, m: Msg) -> Result<(), SendErr> {
     let mut ep = lock_ep(e);
     let sync_call = m.call && m.tag == 0;
     if let Some(r) = ep.waiter.take() {
+        ep.stats.msgs += 1;
+        ep.stats.calls += sync_call as u64;
         let r = r as usize;
         deliver_regs(r, &m);
         if m.call {
@@ -304,13 +322,17 @@ pub fn send(cur: usize, e: u16, m: Msg) -> Result<(), SendErr> {
         return Ok(());
     }
     if ep.len == QLEN {
+        ep.stats.full += 1;
         return Err(SendErr::Full);
     }
     // (one program, with all its threads, may not fill a shared server's queue: it gets half)
     let prog = task::aspace(cur);
     if crate::spawn::is_program(prog) && (0..ep.len).filter(|&k| task::aspace(ep.q[(ep.head + k) % QLEN].sender as usize) == prog).count() >= QLEN / 2 {
+        ep.stats.full += 1;
         return Err(SendErr::Full);
     }
+    ep.stats.msgs += 1;
+    ep.stats.calls += sync_call as u64;
     let at = (ep.head + ep.len) % QLEN;
     ep.q[at] = m;
     ep.len += 1;
