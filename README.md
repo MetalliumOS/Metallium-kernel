@@ -623,3 +623,7 @@ finding that could be confirmed by reading the code was fixed, and the ones reac
 regression tests, each checked to fail when its bug is put back. The kernel is still unaudited. The log-structured store
 reformats a data partition that has no valid checkpoint, without asking; an IO error in the middle of a
 commit leaves its in-memory accounting stale until remount.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
