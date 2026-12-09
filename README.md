@@ -1,5 +1,7 @@
 # Metallium-OS
 
+[![CI](https://github.com/MetalliumOS/Metallium-kernel/actions/workflows/ci.yml/badge.svg)](https://github.com/MetalliumOS/Metallium-kernel/actions/workflows/ci.yml)
+
 A mobile operating system written in Rust: a capability microkernel for AArch64 with its drivers, storage, networking and sessions in user space.
 It targets phones and tablets (touch first, small screens, programs that must not trust each other). It boots today on QEMU `virt`; real boards
 come through separate board-port repositories.
