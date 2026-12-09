@@ -28,3 +28,6 @@ rock 3c test/**/target-*/
 # private signing keys (tools/mkmap.py makes them on first use) and the board port (its own repository: metallium-os-rock3c)
 *.seed
 rock 3c test/
+
+# Private working notes (kept locally, not published)
+HANDOFF.md
