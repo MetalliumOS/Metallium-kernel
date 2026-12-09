@@ -108,6 +108,28 @@ So decompression is under 5% and the cipher about 6%: **the CPU-bound parts the 
 
 **What `disk-bench` cannot measure yet:** a raw 64 KiB block read (the driver takes at most 8 sectors and has one 4 KiB buffer per client), zstd decoding on its own (no encoder in the image to make a sample; the LZ4 file stands in), and time to the login screen (the log has no timestamps; boot until the conductor runs is the proxy). Stage 2 makes the first one possible.
 
+## Stage 5 evaluation: composition (2026-12-10)
+
+Stage 5 says to build it only if the numbers show it pays. I measured instead of building (`make disk-bench`, QEMU TCG, one run each, after stages 1 to 4).
+
+| Read | Time | VFS to store calls | Time they cost at 73 us each | Share |
+|---|---|---|---|---|
+| `/data` 256 KiB, plain | 10.8 ms | 69 (lfs) | 5.0 ms | about 45% |
+| `/data` 256 KiB, encrypted | 15.8 ms | 69 (lfs) | 5.0 ms | about 32% |
+| system image, cold file | 5.4 ms | 25 (rofs) | 1.8 ms | about 34% |
+| write 256 KiB to `/data` | 122 ms | 196 (lfs) | 14 ms | about 12% (the device and the sync dominate) |
+
+**What composition would save:** under QEMU, a third to a half of a read. That is real, but it is the QEMU IPC cost (73 us a call; a few us on the board). On the ROCK 3C the same 69 calls cost a few hundred us of a read that is dominated by flash, so the gain there is small and unmeasured.
+
+**What it would cost:**
+- Fault isolation between the VFS and the store. The store restarts on its own today, and the VFS notices through the epoch (`LFS_EPOCH`) and refuses a sync across a restart. In one task a store fault takes the VFS and every open file with it.
+- Two servers in one task need two endpoints waited on at once. The store also has other clients (the sessions service locks domains by calling it, compaction), so it would still need its own endpoint. The VFS to store hop is then a function call only for the VFS, and the store's state has two entry points.
+- Every restart test (`BLK_CRASH`, the store-crash tests, chaos) would need a second build to be meaningful.
+
+**Decision: composition is not built.** Rule from the plan: the gain must show in the counter and the timings, and here it shows only under QEMU, for a price paid in isolation.
+
+**What does the same job and keeps isolation:** a bigger transfer unit between the VFS and the stores. Both ends use one 4 KiB page, so a 256 KiB read is 69 calls. A 16 KiB shared buffer for the VFS to store link (as stage 2 did for the block driver) would make it about 18, saving about 3.7 ms of the 10.8 under QEMU, and it also helps on the board whatever the IPC cost. The client to VFS link has the same limit (3,840 bytes a call) and would need the same. Proposed as stage 5b, below the network stage in priority unless desktop startup times say otherwise.
+
 ## Block caches (2026-12-09)
 
 The cheap win from finding 1, before any ring work.
