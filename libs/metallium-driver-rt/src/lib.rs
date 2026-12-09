@@ -7,6 +7,7 @@
 
 extern crate alloc;
 
+pub mod blkring;
 pub mod dma;
 pub mod dring;
 pub mod proto;
@@ -37,6 +38,8 @@ pub const IRQ_WAIT: u64 = 13;
 pub const CAP_INFO: u64 = 14;
 pub const HEAP_GROW: u64 = 15;
 pub const SYSINFO: u64 = 21;
+pub const WAIT_WORD: u64 = 32;
+pub const WAKE_WORD: u64 = 33;
 pub const CLOCK: u64 = 34;
 pub const GETRANDOM: u64 = 43;
 /// The machine's own secret (only the data store server may ask): 32 bytes in x1..x4.
@@ -181,6 +184,14 @@ pub fn cap_grant(slot: u64, target: u64, rights: u64) -> i64 {
 }
 pub fn cap_revoke(slot: u64) -> i64 {
     svc(CAP_REVOKE, slot, 0, 0, 0, 0)[0] as i64
+}
+/// Sleep while the 32-bit word at `addr` equals `expected` (at most `timeout` ticks, 0 = no limit): 0 woken, `-10` it differed, `-9` timed out.
+pub fn wait_word(addr: usize, expected: u32, timeout: u64) -> i64 {
+    svc(WAIT_WORD, addr as u64, expected as u64, timeout, 0, 0)[0] as i64
+}
+/// Wake up to `count` sleepers on the word at `addr`.
+pub fn wake_word(addr: usize, count: u64) -> i64 {
+    svc(WAKE_WORD, addr as u64, count, 0, 0, 0)[0] as i64
 }
 pub fn send(slot: u64, w: [u64; 3]) -> i64 {
     svc(IPC_SEND, slot, w[0], w[1], w[2], 0)[0] as i64

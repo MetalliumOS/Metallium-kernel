@@ -1,5 +1,6 @@
 //! The block device driver of QEMU's virtio-blk (role 4): the device window, its queue and three buffers (the file servers' and the client's) in shared memory,
 //! requests answered one at a time. A machine with a different disk supplies its own `blk.rs`.
+use metallium_driver_rt::dring::{self, status, Next, Push, Server};
 use metallium_driver_rt::virtio::*;
 use metallium_driver_rt::*;
 
@@ -7,7 +8,11 @@ const MMIO_VA: usize = 0x8020_0000; // the device's register BAR
 const RING_VA: usize = 0x8021_0000;
 const BUF_VA: usize = 0x8022_0000; // rofs, lfs, client: `BUF_STRIDE` apart
 const CFG_VA: usize = 0x8026_0000; // read-only copy of the device's PCI config space
-const QN: u16 = 8;
+/// Descriptors in the queue: the first three are for the one-request calls (`io_at`), the rest in runs of three for the ring requests (`SLOTS` of them).
+const QN: u16 = 32;
+const SLOTS: usize = 9;
+/// Where a ring request's header and status byte live in the queue page: 32 bytes each, after the one-request call's at `OFF_HDR`.
+const OFF_SLOT_HDR: usize = 0x440;
 /// Pages between one client's buffer and the next: 16 of data and the rings' page (`kernel/src/obj.rs`, `BLK_BUF_PAGES`).
 const BUF_STRIDE: usize = 17 * 0x1000;
 
@@ -15,11 +20,28 @@ const BUF_STRIDE: usize = 17 * 0x1000;
 const OFF_HDR: usize = 0x400;
 const OFF_STATUS: usize = 0x410;
 
+/// A ring request the device has (or has finished and the completion is waiting for room in the client's ring).
+struct Slot {
+    client: usize,
+    e: dring::Entry,
+    /// Where the data is in this task, for the cache maintenance after a read.
+    va: usize,
+    write: bool,
+    deadline: u64,
+    /// `Some` once finished: (status, bytes).
+    finished: Option<(u16, u32)>,
+}
+
 struct Blk {
     pci: virtio::Pci,
     q: virtio::Queue,
     buf_pa: [u64; 3],
     sectors: u64,
+    /// The rings of each client, once the client has sent its first `BLK_KICK` (or after the driver restarted).
+    srv: [Option<Server>; 3],
+    slots: [Option<Slot>; SLOTS],
+    /// The client to look at first next time (round robin).
+    rr: usize,
 }
 
 impl Blk {
@@ -31,6 +53,7 @@ impl Blk {
     /// Like `io`, with the data buffer at an arbitrary physical address (`data_va` = where this task maps it, 0 if it
     /// does not: the cache maintenance is then skipped, which only the deliberately misbehaving test does).
     fn io_at(&mut self, write: bool, data_pa: u64, data_va: usize, sector: u64, nsec: u64) -> u8 {
+        self.drain(); // (ring requests share the queue's used ring with this call)
         // SAFETY: the request header and status live at OFF_HDR/OFF_STATUS inside the queue page at RING_VA (mapped read-write in blk_init), above the rings (avail 0x100, used 0x200) so they overlap nothing; the device reads/writes them only after `submit`.
         unsafe {
             let hdr = (va(RING_VA) + OFF_HDR) as *mut u8;
@@ -65,6 +88,160 @@ impl Blk {
             self.pci.ack_isr();
             if self.q.done() {
                 return;
+            }
+        }
+    }
+
+    fn ring_page(buf: usize) -> *mut u8 {
+        (va(BUF_VA + buf * BUF_STRIDE) + 16 * 0x1000) as *mut u8 // (an offset into a handle only translates within its first 64 KiB)
+    }
+
+    /// Attach to a client's rings (or again: after the client started over, the indices are read afresh).
+    fn attach(&mut self, buf: usize) {
+        // SAFETY: the ring page is the last page of the client's buffer object, which `blk_init` mapped read-write (17 pages from `BUF_VA + buf * BUF_STRIDE`).
+        self.srv[buf] = unsafe { Server::open(Self::ring_page(buf), proto::blk::RING_CLASS, buf as u16) }.ok();
+    }
+
+    fn busy(&self) -> bool {
+        self.slots.iter().any(Option::is_some)
+    }
+
+    /// The device's answers to ring requests, and the completions waiting to go to their clients.
+    fn reap(&mut self) {
+        self.pci.ack_isr();
+        while let Some((head, _)) = self.q.next_used() {
+            let s = (head as usize).wrapping_sub(3) / 3;
+            let Some(Some(slot)) = self.slots.get_mut(s) else { continue }; // (a head we never gave: the device is confused; the watchdog will see it)
+            // SAFETY: the status byte of slot `s` is inside the queue page; the device wrote it (flushed first so the cache does not hide that).
+            let st = unsafe {
+                let a = va(RING_VA) + OFF_SLOT_HDR + 32 * s + 16;
+                dma::flush(a, 1);
+                read_volatile(a as *const u8)
+            };
+            if !slot.write {
+                dma::flush(slot.va, slot.e.len as usize);
+            }
+            slot.finished = Some(if st == 0 { (status::OK, slot.e.len) } else { (status::IO, 0) });
+        }
+        for s in 0..SLOTS {
+            let Some(slot) = &self.slots[s] else { continue };
+            let Some((st, len)) = slot.finished else { continue };
+            let Some(srv) = self.srv[slot.client].as_mut() else {
+                self.slots[s] = None; // (the client is gone: nobody to tell)
+                continue;
+            };
+            match srv.cq.push(&slot.e.done(st, len)) {
+                Push::Done { wake } => {
+                    if wake {
+                        wake_word(srv.cq.index_addr(), 1);
+                    }
+                    self.slots[s] = None;
+                }
+                Push::Full => {} // (its client is not taking completions: try again next time)
+                Push::Corrupt => {
+                    self.srv[slot.client] = None;
+                    self.slots[s] = None;
+                }
+            }
+        }
+    }
+
+    /// Take requests from the clients' rings, one client after the other, and give them to the device.
+    fn feed(&mut self) {
+        loop {
+            let Some(s) = self.slots.iter().position(Option::is_none) else { return };
+            let mut got = false;
+            for k in 0..3 {
+                let c = (self.rr + k) % 3;
+                let Some(srv) = self.srv[c].as_mut() else { continue };
+                match srv.take() {
+                    Next::Empty => {}
+                    Next::Corrupt => {
+                        println!("[blk] client {c}'s ring is corrupt: reading it again from what it published");
+                        self.attach(c);
+                    }
+                    Next::Request(t) => {
+                        self.rr = (c + 1) % 3;
+                        self.start(s, c, t.entry);
+                        got = true;
+                        break;
+                    }
+                }
+            }
+            if !got {
+                return;
+            }
+        }
+    }
+
+    /// Check one request (it came from a page the client can write) and start it in slot `s`.
+    fn start(&mut self, s: usize, client: usize, e: dring::Entry) {
+        let write = e.op == proto::blk::OP_WRITE;
+        let bad = if e.op != proto::blk::OP_READ && !write {
+            Some(status::BAD_OP)
+        } else if e.buf != 0 {
+            Some(status::BAD_BUF)
+        } else if e.len == 0 || e.len % 512 != 0 || e.span(proto::blk::DATA_BYTES).is_none() || e.arg.saturating_add(e.len as u64 / 512) > self.sectors {
+            Some(status::BAD_RANGE)
+        } else {
+            None
+        };
+        let dva = va(BUF_VA + client * BUF_STRIDE) + e.offset as usize;
+        // (the test conductor can ask for a request the device is never told about, with a short deadline: the watchdog's own test)
+        let stall = e.flags == proto::blk::FLAG_TEST_STALL && client == 2;
+        let mut slot = Slot { client, e, va: dva, write, deadline: ticks() + if stall { 100 } else { BLK_WATCHDOG_TICKS }, finished: None };
+        if let Some(st) = bad {
+            slot.finished = Some((st, 0));
+            self.slots[s] = Some(slot);
+            return;
+        }
+        let hdr = va(RING_VA) + OFF_SLOT_HDR + 32 * s;
+        // SAFETY: slot `s < SLOTS`, so the 32 bytes at `OFF_SLOT_HDR + 32 * s` are inside the queue page (0x440 + 9 * 32 < 0x1000), above the rings and the one-request header.
+        unsafe {
+            write_volatile(hdr as *mut u32, write as u32);
+            write_volatile((hdr + 4) as *mut u32, 0);
+            write_volatile((hdr + 8) as *mut u64, e.arg);
+            write_volatile((hdr + 16) as *mut u8, 0xFF);
+        }
+        let ring_pa = self.q.pa();
+        let (hpa, spa) = (ring_pa + (OFF_SLOT_HDR + 32 * s) as u64, ring_pa + (OFF_SLOT_HDR + 32 * s + 16) as u64);
+        self.slots[s] = Some(slot);
+        self.q.submit_at(
+            3 + 3 * s as u16,
+            &[
+                virtio::Buf { pa: hpa, va: hdr, len: 16, dev_writes: false },
+                virtio::Buf { pa: self.buf_pa[client] + e.offset as u64, va: dva, len: e.len, dev_writes: !write },
+                virtio::Buf { pa: spa, va: hdr + 16, len: 1, dev_writes: true },
+            ],
+            !stall,
+        );
+    }
+
+    /// Before sleeping in `recv`: tell every client's ring so, and look once more. `false`: a request arrived, do not sleep.
+    fn arm_sleep(&mut self) -> bool {
+        let mut ok = true;
+        for srv in self.srv.iter_mut().flatten() {
+            ok &= srv.sq.prepare_wait();
+        }
+        ok
+    }
+
+    /// Wait until the device has answered everything it has: the one-request calls use the queue's first descriptors and must not share it with ring requests.
+    fn drain(&mut self) {
+        while self.busy() {
+            self.wait_irq();
+            self.reap();
+        }
+    }
+
+    /// Sleep until the device interrupts or the oldest request's deadline: past it, the device is treated as dead (the driver exits and is restarted).
+    fn wait_irq(&mut self) {
+        let Some(deadline) = self.slots.iter().flatten().filter(|s| s.finished.is_none()).map(|s| s.deadline).min() else { return };
+        let left = deadline.saturating_sub(ticks());
+        if left == 0 || irq_wait_timeout(6, left) == E_TIMEDOUT {
+            if ticks() >= deadline {
+                println!("[blk] watchdog: the device did not answer a ring request in time; restarting the driver");
+                exit(1);
             }
         }
     }
@@ -112,10 +289,10 @@ fn blk_init() -> Result<Blk, &'static str> {
     // device cannot replay the previous instance's requests.
     // SAFETY: RING_VA is the 4096-byte queue page mapped read-write just above; nothing (device included) uses it yet because `pci.queue` has not run.
     unsafe { core::ptr::write_bytes(va(RING_VA) as *mut u8, 0, 4096) };
-    let q = pci.queue(0, QN, va(RING_VA), ring_pa)?;
+    let q = pci.queue_sized(0, QN, va(RING_VA), ring_pa)?;
     pci.driver_ok();
     let sectors = pci.config32(0) as u64 | (pci.config32(4) as u64) << 32;
-    Ok(Blk { pci, q, buf_pa, sectors })
+    Ok(Blk { pci, q, buf_pa, sectors, srv: [None, None, None], slots: [const { None }; SLOTS], rr: 0 })
 }
 
 fn buf_for(sender: u64) -> Option<usize> {
@@ -138,18 +315,45 @@ pub fn blk_driver() -> ! {
     };
     println!("[blk] virtio-blk ready: {} sectors", blk.sectors);
     loop {
+        blk.reap();
+        blk.feed();
+        if blk.busy() {
+            // the device has work: take control messages that are waiting, then sleep until it answers
+            while let Some(m) = try_recv(0) {
+                handle(&mut blk, m);
+            }
+            blk.wait_irq();
+            continue;
+        }
+        if !blk.arm_sleep() {
+            continue; // a request came in while the rings were being armed
+        }
         let m = recv(0);
+        handle(&mut blk, m);
+    }
+}
+
+fn handle(blk: &mut Blk, m: Msg) {
+    {
         match m.w[0] {
+            BLK_KICK => {
+                // a plain message: the sender's ring has requests, or is new (attached now, read by the loop)
+                if let Some(buf) = buf_for(m.sender) {
+                    if blk.srv[buf].is_none() {
+                        blk.attach(buf);
+                    }
+                }
+            }
             BLK_READ | BLK_WRITE => {
                 let (sector, nsec) = (m.w[1], m.w[2]);
                 if nsec == 0 || nsec > 8 || sector.saturating_add(nsec) > blk.sectors {
                     reply([1, 0, 0]);
-                    continue;
+                    return;
                 }
                 // Each client may only use its own DMA buffer; the sender id is set by the kernel.
                 let Some(buf) = buf_for(m.sender) else {
                     reply([1, 0, 0]);
-                    continue;
+                    return;
                 };
                 let st = blk.io(m.w[0] == BLK_WRITE, buf, sector, nsec);
                 reply([st as u64, nsec * 512, 0]);
@@ -174,7 +378,7 @@ pub fn blk_driver() -> ! {
             BLK_STALL => {
                 if m.sender != 0 {
                     reply([1, 0, 0]); // the conductor's test tool
-                    continue;
+                    return;
                 }
                 println!("[blk] test: submitting a request without telling the device");
                 blk.stall(); // exits through the watchdog; never replies

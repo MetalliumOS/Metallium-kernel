@@ -14,6 +14,20 @@ pub mod blk {
     pub const BLK_WATCHDOG_TICKS: u64 = 500;
     /// Test only: a driver that points its device's DMA at memory it was never granted.
     pub const BLK_EVIL: u64 = 23;
+    /// "I put requests in my ring": a plain message (no reply), sent only when the ring said the driver was about to sleep. See `dring` and docs/DRIVER-PLAN.md.
+    pub const BLK_KICK: u64 = 26;
+
+    /// The ring class of the block driver (`dring::init`'s `class`).
+    pub const RING_CLASS: u16 = 1;
+    /// Ring operations (`Entry::op`): `arg` = the first sector (absolute), `offset` and `len` = where in the client's 64 KiB data area (handle 0) and how many bytes,
+    /// a multiple of 512. A read fills the area, a write sends it.
+    /// `Entry::flags` of a request from the test conductor only: the driver hides it from the device, which then never answers (the ring twin of `BLK_STALL`).
+    pub const FLAG_TEST_STALL: u16 = 0x7E57;
+    pub const OP_READ: u16 = 1;
+    pub const OP_WRITE: u16 = 2;
+    /// The client's data area: 16 pages, then the ring's page.
+    pub const DATA_BYTES: u32 = 16 * 4096;
+
 }
 
 /// The display driver (role 12).

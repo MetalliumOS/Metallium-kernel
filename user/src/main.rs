@@ -290,6 +290,103 @@ fn pattern_ok(buf: *const u8, first_sector: u64, nsec: u64) -> bool {
     true
 }
 
+/// The block driver's rings (docs/DRIVER-PLAN.md, stage 2): the same disk through batches of requests in the client's 64 KiB data area.
+fn blk_ring_tests(buf: *mut u8) {
+    use metallium_driver_rt::blkring::{BlkRing, Error, Req};
+    use metallium_driver_rt::dring::status;
+    // SAFETY: `buf` is the client's 17-page block-driver buffer mapped read-write at BLK_BUF_VA (`blk_tests`); nothing else of this task uses its last page.
+    let mut ring = unsafe { BlkRing::new(buf, 3) };
+    let rd = |sector, offset, len| Req { write: false, sector, offset, len, flags: 0 };
+    let wr = |sector, offset, len| Req { write: true, sector, offset, len, flags: 0 };
+    let at = |off: usize, i: usize| {
+        // SAFETY: tests only read inside the 64 KiB data area (offsets below 65536).
+        unsafe { read_volatile(buf.add(off + i)) }
+    };
+    let put = |off: usize, i: usize, v: u8| {
+        // SAFETY: as `at`, writing.
+        unsafe { write_volatile(buf.add(off + i), v) }
+    };
+
+    // eight one-sector reads, each to its own place, answered in whatever order
+    let reqs: [Req; 8] = core::array::from_fn(|s| rd(100 + s as u64, 0x4000 + s as u32 * 512, 512));
+    let r = ring.run(&reqs);
+    let ok = (0..8).all(|s| (0..512).all(|i| at(0x4000 + s * 512, i) == ((100 + s as u64) * 31 + i as u64) as u8));
+    println!("[client] TEST blk rings: eight one-sector reads in one batch come back right ({r:?}): {}", verdict(r.is_ok() && ok));
+
+    // write through the ring, read with the plain call
+    for s in 0..8usize {
+        for i in 0..512 {
+            put(0x8000 + s * 512, i, ((100 + s as u64) * 17 + i as u64) as u8);
+        }
+    }
+    let r = ring.run(&[wr(100, 0x8000, 4096)]);
+    let (st, d) = blk_call(BLK_READ, 100, 8);
+    let ok = (0..8u64).all(|s| (0..512u64).all(|i| at(0, (s * 512 + i) as usize) == ((100 + s) * 17 + i) as u8));
+    println!("[client] TEST blk rings: a write through the ring is on the disk for the one-request call ({r:?} {st}/{d}): {}", verdict(r.is_ok() && st == 0 && d == 0 && ok));
+    // (put the usual pattern back for the tests that follow)
+    for s in 0..8u64 {
+        for i in 0..512u64 {
+            put(0, (s * 512 + i) as usize, ((100 + s) * 31 + i) as u8);
+        }
+    }
+    let (st, _) = blk_call(BLK_WRITE, 100, 8);
+    println!("[client] TEST blk rings: the scratch sectors are back to their pattern ({st}): {}", verdict(st == 0));
+
+    // one request of 64 KiB, and more requests in a batch than the ring holds
+    let t0 = bench::counter();
+    let r = ring.run(&[rd(0, 0, 65536)]);
+    let dt = bench::counter() - t0;
+    let magic = b"METAL-OS-DISK v1";
+    println!("[client] TEST blk rings: one request reads 64 KiB ({r:?}, {} us): {}", dt * 1_000_000 / bench::frequency().max(1), verdict(r.is_ok() && (0..magic.len()).all(|i| at(0, i) == magic[i])));
+    let many: [Req; 80] = core::array::from_fn(|k| rd(100 + (k % 8) as u64, (k % 16) as u32 * 4096 + (k % 8) as u32 * 512, 512));
+    let r = ring.run(&many);
+    let ok = (0..80).all(|k| (0..512).all(|i| at((k % 16) * 4096 + (k % 8) * 512, i) == ((100 + (k % 8) as u64) * 31 + i as u64) as u8));
+    println!("[client] TEST blk rings: 80 requests in one batch, more than the ring holds ({r:?}): {}", verdict(r.is_ok() && ok));
+
+    // requests a client must not be able to make: each is refused, none touches anything, and the ring still works afterwards
+    let sectors = call(3, [BLK_INFO, 0, 0]).1[0];
+    let bad: [(&str, Req, u16); 6] = [
+        ("length not a whole sector", rd(100, 0, 513), status::BAD_RANGE),
+        ("no length", rd(100, 0, 0), status::BAD_RANGE),
+        ("starts outside the data area", rd(100, 65536, 512), status::BAD_RANGE),
+        ("ends outside the data area", rd(100, 65024, 1024), status::BAD_RANGE),
+        ("offset and length overflow", rd(100, u32::MAX - 100, 4096), status::BAD_RANGE),
+        ("past the end of the disk", rd(sectors - 1, 0, 1024), status::BAD_RANGE),
+    ];
+    let mut all = true;
+    for (what, req, want) in bad {
+        let r = ring.run(&[req]);
+        let good = r == Err(Error::Status(want));
+        if !good {
+            println!("[client]   {what}: got {r:?}");
+        }
+        all &= good;
+    }
+    let r = ring.run(&[rd(u64::MAX - 2, 0, 1024)]);
+    all &= r == Err(Error::Status(status::BAD_RANGE));
+    let r = ring.run(&[rd(100, 0, 4096)]);
+    println!("[client] TEST blk rings: malformed requests are refused one by one and the ring keeps working ({r:?}): {}", verdict(all && r.is_ok()));
+
+    // a client that scribbles on its own ring page: the driver notices, does not follow it anywhere, and serves the client again once the page is sane
+    // SAFETY: the ring page is the last page of the mapped 17-page buffer; offset 0x40 is the submission ring's producer index (dring's layout), a 4-aligned word.
+    unsafe { write_volatile(buf.add(65536 + 0x40) as *mut u32, u32::MAX) };
+    send(3, [BLK_KICK, 0, 0]);
+    let (st, d) = blk_call(BLK_READ, 100, 8); // (this call is answered after the driver has looked at the ring)
+    let alive = st == 0 && d == 0 && pattern_ok(buf, 100, 8);
+    // SAFETY: as above.
+    unsafe { write_volatile(buf.add(65536 + 0x40) as *mut u32, 0) };
+    let r = ring.run(&[rd(100, 0x2000, 4096)]);
+    println!("[client] TEST blk rings: a garbage index in the client's own ring does not hurt the driver, and the ring works again once it is sane ({alive} {r:?}): {}", verdict(alive && r.is_ok()));
+
+    // a request the device never answers: the driver's per-request watchdog restarts it, and the client, after waiting, starts over and is served
+    // (the kernel restarts a driver five times in a row at most, a streak that ends after three quiet seconds; this test is one more restart than the suite had before)
+    sleep(310);
+    ring.set_patience(150);
+    let r = ring.run(&[Req { flags: metallium_driver_rt::proto::blk::FLAG_TEST_STALL, ..rd(100, 0, 4096) }]);
+    let r2 = ring.run(&[rd(100, 0x3000, 4096)]);
+    println!("[client] TEST blk rings: a request the device never answers is caught by the per-request watchdog and the ring works after the restart ({r:?} {r2:?}): {}", verdict(r.is_ok() && r2.is_ok()));
+}
+
 fn blk_tests() {
     let m = mem_map(4, BLK_BUF_VA, true);
     if m != 0 {
@@ -332,6 +429,8 @@ fn blk_tests() {
     let (st, d) = blk_call(BLK_READ, 100, 8);
     let ok = pattern_ok(buf, 100, 8);
     println!("[client] TEST data survives blk driver restart (status={st}/{d}): {}", verdict(st == 0 && d == 0 && ok));
+
+    blk_ring_tests(buf);
 
     // a device that never answers: the driver's watchdog notices, the driver is restarted
     let (st, _) = blk_call(BLK_STALL, 0, 0);

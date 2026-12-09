@@ -385,6 +385,49 @@ impl Queue {
         dma::clean(self.va + self.off_avail, 4 + 2 * self.size as usize);
     }
 
+    /// Queue a chain whose descriptors start at `head` (several chains can be in flight, each in its own run of descriptors: the caller keeps the runs apart) and
+    /// notify the device (`notify`: false only for the test that models a device that never answers). The cache maintenance before the transfer is done here; **after** it, the caller invalidates what the device wrote
+    /// (`dma::flush`), because it knows which request finished (`next_used` returns the head).
+    pub fn submit_at(&mut self, head: u16, chain: &[Buf], notify: bool) {
+        const NEXT: u16 = 1;
+        const WRITE: u16 = 2;
+        assert!(!chain.is_empty() && head as usize + chain.len() <= self.size as usize, "descriptor chain outside the queue");
+        for b in chain {
+            if b.dev_writes {
+                dma::flush(b.va, b.len as usize);
+            } else {
+                dma::clean(b.va, b.len as usize);
+            }
+        }
+        for (i, b) in chain.iter().enumerate() {
+            let last = i + 1 == chain.len();
+            let at = head as usize + i;
+            let d = (self.va + OFF_DESC + 16 * at) as *mut u8;
+            // SAFETY: `head + chain.len() <= size` is asserted above, so descriptor `at` is inside the descriptor table in the queue page.
+            unsafe {
+                write_volatile(d as *mut u64, b.pa);
+                write_volatile(d.add(8) as *mut u32, b.len);
+                write_volatile(d.add(12) as *mut u16, if last { 0 } else { NEXT } | if b.dev_writes { WRITE } else { 0 });
+                write_volatile(d.add(14) as *mut u16, if last { 0 } else { at as u16 + 1 });
+            }
+        }
+        dma::clean(self.va + OFF_DESC + 16 * head as usize, 16 * chain.len());
+        // SAFETY: the available ring is inside the queue page (see `submit_quiet`); the slot is reduced modulo `size`; the device only reads this ring.
+        unsafe {
+            let avail = (self.va + self.off_avail) as *mut u16;
+            write_volatile(avail.add(2 + (self.avail_idx % self.size) as usize), head);
+            fence();
+            self.avail_idx = self.avail_idx.wrapping_add(1);
+            write_volatile(avail.add(1), self.avail_idx);
+        }
+        dma::clean(self.va + self.off_avail, 4 + 2 * self.size as usize);
+        fence();
+        if notify {
+            // SAFETY: as `submit`.
+            unsafe { wr16(self.notify, self.index) };
+        }
+    }
+
     /// Has the device finished the chain submitted last? (Call after an interrupt.)
     pub fn done(&mut self) -> bool {
         fence();

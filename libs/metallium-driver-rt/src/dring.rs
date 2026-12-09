@@ -222,6 +222,12 @@ pub struct Producer {
 }
 
 impl Producer {
+    /// The address of the producer's index word in this task: what a `WAKE_WORD` after a push that said `wake` names (the consumer waits on the same word with
+    /// `WAIT_WORD`, expecting the value it has seen).
+    pub fn index_addr(&self) -> usize {
+        self.r.base as usize + self.r.prod
+    }
+
     /// How many entries can be added now (`None`: the consumer's index is corrupt).
     pub fn space(&self) -> Option<usize> {
         let used = self.head.wrapping_sub(self.r.cons().load(Ordering::Acquire));
@@ -264,6 +270,12 @@ pub struct Consumer {
 }
 
 impl Consumer {
+    /// The address of the producer's index word in this task, and the value it holds while the ring is empty: `WAIT_WORD(addr, value, timeout)` after
+    /// [`Consumer::prepare_wait`] said to sleep. (The producer changes the word with its next push.)
+    pub fn wait_on(&self) -> (usize, u32) {
+        (self.r.base as usize + self.r.prod, self.tail)
+    }
+
     /// How many entries are waiting (`None`: the producer's index is corrupt).
     pub fn pending(&self) -> Option<usize> {
         let n = self.r.prod().load(Ordering::Acquire).wrapping_sub(self.tail);
