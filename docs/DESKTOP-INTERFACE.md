@@ -19,7 +19,7 @@ a build without `DESKTOP` is the same as before.
 The desktop's crate `metallium-desktop-boot` exports one function:
 
 ```rust
-pub fn metallium_desktop_run(display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, manager: u32, power: u64, control: u64) -> !
+pub fn metallium_desktop_run(display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, manager: u32, power: u64, control: u64, sessions: u64) -> !
 ```
 
 The screen task calls it instead of starting the console. It normally never gets control back; a desktop that has a Log out button (eclipse-shell) returns when the user chose it, and the screen task then ends the session (`LOGOUT`) and goes back to the greeter. A desktop's Switch user button asks the input driver (`INPUT_SWITCH`) for the next tty. The arguments are plain integers, so the OS needs
@@ -34,6 +34,7 @@ none of the desktop's types:
 | `manager` | the program manager's task id, 0 if there is none |
 | `power` | slot of the power right (`R_POWER`), 0 if there is none |
 | `control` | slot of a send capability to the program manager's control endpoint (`docs/PROGRAMS.md`: `INSTALL`, `START`, `STATE`, ...), 0 if there is none: how a desktop starts programs |
+| `sessions` | slot of the session service's endpoint (`programs/src/bin/sessiond.rs`), 0 if there is none. A desktop may send it `LOOK` (the user's accent, theme, text size and high contrast in one word, eclipse-proto `setting::pack_look`) when they change, so the login screen can be drawn the way the last user had it; nothing else is expected of it. Added 2026-12-09: a desktop built for the older contract must add the argument (it may ignore it) |
 
 If there is no display endpoint (no program manager) the console runs instead.
 

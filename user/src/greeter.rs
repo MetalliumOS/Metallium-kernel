@@ -100,12 +100,22 @@ fn present() {
     let _ = call(SL_GPU, [GPU_FLUSH2, (W as u64) << 32 | (H as u64) << 48, 0]);
 }
 
+/// The session service's slot, or 0 where none runs. (A session service is started in the interactive boot and in the test mode `only=14`: a call on an endpoint
+/// nobody receives on would wait for ever, so the slot is passed on only there.)
+pub fn sessions_slot() -> u64 {
+    if sysinfo(2)[3] == 14 || (sysinfo(2)[1] != 0 && matches!(sysinfo(2)[3], 0 | 16)) {
+        SL_SESSIONS
+    } else {
+        0
+    }
+}
+
 /// Runs the greeter if there is something to ask: the volume is locked (until it opens), or a session service is running (accounts: setup, login). With no greeter linked in, the
 /// built-in prompt only unlocks a locked volume. `fb` is the W x H scanout buffer.
 pub fn unlock_screen(fb: *mut u32) {
     let locked = volume_status().map_or(false, |(s, _)| s == state::LOCKED);
     // (a session service is started in the interactive boot and in the test mode `only=14`: a call on an endpoint nobody receives on would wait for ever, so the slot is passed on only there)
-    let sessions = if sysinfo(2)[3] == 14 || (sysinfo(2)[1] != 0 && matches!(sysinfo(2)[3], 0 | 16)) { SL_SESSIONS } else { 0 };
+    let sessions = sessions_slot();
     #[cfg(greeter)]
     if locked || sessions != 0 {
         println!("[greeter] handing the screen to the greeter");

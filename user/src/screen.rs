@@ -74,7 +74,7 @@ fn desktop(ctl: u64, w2: u64) -> bool {
         println!("[console] handing the screen to the desktop");
         #[allow(unreachable_code)]
         {
-            metallium_desktop_boot::metallium_desktop_run(display, 1, 4, 2, FB_VA, ((w2 >> 8) & 0xFF) as u32, (w2 >> 16) & 0xFF, ctl);
+            metallium_desktop_boot::metallium_desktop_run(display, 1, 4, 2, FB_VA, ((w2 >> 8) & 0xFF) as u32, (w2 >> 16) & 0xFF, ctl, crate::greeter::sessions_slot());
             // it came back: the user chose Log out. End the session, and drop this session's display endpoint (the next login makes a new one)
             let _ = svc(6, display, 1, 0, 0, 0); // CAP_REVOKE of our own endpoint
             println!("[console] logged out of the desktop: {}", crate::greeter::logout());

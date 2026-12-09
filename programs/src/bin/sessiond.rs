@@ -31,6 +31,10 @@ use metallium_programs::*;
 //   ACTIVE w0 = 5 -> [OK | session id << 8 | the session's program manager task << 24 | the parent's slot for its control endpoint << 40 (both 0 in test mode; the slot is in the *parent's* table: the conductor passes it on), w1 w2 = the user name (16 bytes, NUL padded)] of the newest live session, or [E_BAD, 0, 0] if there is none: the screen task asks it
 //   FROM   w0 = 6, w1 = a task id -> as ACTIVE, for the session that task logged in (the greeter of a tty: the conductor hands that tty's console the session's manager), or [E_BAD, 0, 0]
 //   LAST   w0 = 7 -> [OK, w1 w2 = the user name (16 bytes, NUL padded)] of whoever logged in last (kept across restarts in /data/lastuser), or [E_BAD, 0, 0]: the greeter fills in the user name with it
+//   LOOK   w0 = 8 | look << 8 -> [OK, 0, 0]: the look (accent, theme, text size, high contrast in one word: eclipse-proto `setting::pack_look`) of the session the
+//          sender logged in (a tty's screen task: its desktop sends it when the user changes it), or [E_BAD, 0, 0] if the sender has no session. Kept in /data/looks
+//          (`name word` a line), outside the user's sealed files on purpose: the login screen is drawn with it before anyone has logged in. Nothing else is kept there.
+//   LOOK_OF w0 = 9, w1 w2 = a user name -> [OK, look, 0], or [E_BAD, 0, 0] if that user never sent one: the greeter draws itself with the last user's look
 //          (ACTIVE: the screen task asks it after the greeter returns, to learn whose session has the screen (until each session has its own screen, the newest login has it)
 // Actions: CREATE (secret: the passphrase; reply w0 = status | uid << 8, w1 w2 = the recovery key: show it once), LOGIN (the passphrase; reply w1 = the session id),
 // RESET (the 16 recovery-key bytes: opens the account's domain for a following SETPASS), SETPASS (the new passphrase: after a RESET, or by the user's own session `acting`).
@@ -41,6 +45,8 @@ const OP_STATUS: u64 = 4;
 const OP_ACTIVE: u64 = 5;
 const OP_FROM: u64 = 6;
 const OP_LAST: u64 = 7;
+const OP_LOOK: u64 = 8;
+const OP_LOOK_OF: u64 = 9;
 const ACT_CREATE: u64 = 1;
 const ACT_LOGIN: u64 = 2;
 const ACT_RESET: u64 = 3;
@@ -135,6 +141,8 @@ struct Svc {
     resetting: Option<u32>,
     /// Who logged in last (the greeter offers the name again).
     last: String,
+    /// Each user's look for the login screen (`LOOK`), by name.
+    looks: Vec<(String, u64)>,
 }
 
 impl Svc {
@@ -151,6 +159,27 @@ impl Svc {
             }
         }
         v
+    }
+
+    fn load_looks() -> Vec<(String, u64)> {
+        let Ok(t) = fs::read_to_string("/data/looks") else { return Vec::new() };
+        t.lines().filter_map(|l| l.split_once(' ')).filter_map(|(n, w)| Some((String::from(n), w.trim().parse::<u64>().ok()?))).collect()
+    }
+
+    /// The sender's session's user keeps `look` (only a change is written).
+    fn set_look(&mut self, sender: u64, look: u64) -> [u64; 3] {
+        let Some(name) = self.sessions.iter().rev().find(|s| s.by == sender).map(|s| s.name.clone()) else { return [E_BAD, 0, 0] };
+        match self.looks.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, w)) if *w == look => return [OK, 0, 0],
+            Some((_, w)) => *w = look,
+            None => self.looks.push((name, look)),
+        }
+        let mut t = String::new();
+        for (n, w) in &self.looks {
+            t.push_str(&alloc::format!("{n} {w}\n"));
+        }
+        let _ = fs::write("/data/looks", t.as_bytes());
+        [OK, 0, 0]
     }
 
     fn load_last() -> String {
@@ -372,6 +401,15 @@ impl Svc {
                 [OK, u64::from_le_bytes(raw[..8].try_into().unwrap()), u64::from_le_bytes(raw[8..].try_into().unwrap())]
             }
             OP_FROM => self.sessions.iter().rev().find(|s| s.by == w[1]).map_or([E_BAD, 0, 0], Self::describe),
+            OP_LOOK => self.set_look(sender, (w[0] >> 8) & 0xFF_FFFF),
+            OP_LOOK_OF => {
+                let mut raw = [0u8; 16];
+                raw[..8].copy_from_slice(&w[1].to_le_bytes());
+                raw[8..].copy_from_slice(&w[2].to_le_bytes());
+                let n = raw.iter().position(|b| *b == 0).unwrap_or(16);
+                let name = core::str::from_utf8(&raw[..n]).unwrap_or("");
+                self.looks.iter().find(|(k, _)| k == name).map_or([E_BAD, 0, 0], |(_, w)| [OK, *w, 0])
+            }
             _ => [E_BAD, 0, 0],
         }
     }
@@ -379,7 +417,7 @@ impl Svc {
 
 program!("sessiond", |_c| {
     process::set_capabilities(SPAWN as u64, FACTORY as u64);
-    let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last() };
+    let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last(), looks: Svc::load_looks() };
     println!("[sessiond] up: {} account(s)", svc.accounts.len());
     let ctl = Endpoint(0);
     loop {
