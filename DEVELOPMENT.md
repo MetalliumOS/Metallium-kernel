@@ -7,11 +7,11 @@ How to build, run and test the system, and the conventions that keep it working.
 
 Clone the repositories side by side in one folder, because the Cargo manifests reach into each other with relative paths:
 
-    metallium-os/                    this repository (the build runs from here)
-    metallium-networking-userspace/  network service and driver (required)
-    metallium-entropy-userspace/     entropy driver
-    eclipse-ui/  eclipse-shell/      the desktop (optional: DESKTOP=)
-    metallium-greeter/               the login screen (optional: GREETER=)
+    Metallium-kernel/                this repository (the build runs from here)
+    Metallium-networking/            network service and driver (required)
+    Metallium-entropy/               entropy driver
+    Eclipse-ui/  Eclipse-shell/      the desktop (optional: DESKTOP=)
+    Metallium-greeter/               the login screen (optional: GREETER=)
 
 You need:
 
@@ -33,7 +33,7 @@ You need:
 A desktop and a login screen are linked in at build time by pointing at their repositories
 ([docs/DESKTOP-INTERFACE.md](docs/DESKTOP-INTERFACE.md), [docs/GREETER-INTERFACE.md](docs/GREETER-INTERFACE.md)):
 
-    make run-window DESKTOP=../eclipse-shell GREETER=../metallium-greeter
+    make run-window DESKTOP=../Eclipse-shell GREETER=../Metallium-greeter
 
 To build just the pieces: `make desktop-programs DESKTOP=...`, `make desktop-lib DESKTOP=...`, `make greeter-lib GREETER=...`.
 

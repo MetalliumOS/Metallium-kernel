@@ -31,7 +31,7 @@ You need `qemu-system-aarch64`, a Rust toolchain with the `aarch64-unknown-none-
 
 With the desktop and login screen next to this folder:
 
-    make run-window DESKTOP=../eclipse-shell GREETER=../metallium-greeter
+    make run-window DESKTOP=../Eclipse-shell GREETER=../Metallium-greeter
 
 ## The pieces
 
@@ -39,14 +39,14 @@ The kernel and its system programs are in this repository. The rest is separate,
 
 | Repository | What it is |
 |---|---|
-| **metallium-os** (this one) | Kernel, drivers, storage, services, libraries, program manager, tools |
-| [eclipse-ui](https://github.com/MetalliumOS/eclipse-ui) | The Metro-style toolkit: protocol, client library, themes, fonts, on-screen keyboard |
-| [eclipse-shell](https://github.com/MetalliumOS/eclipse-shell) | The desktop: start screen, program list, action centre, and Settings, Files, Terminal and other programs |
-| [metallium-greeter](https://github.com/MetalliumOS/metallium-greeter) | The login screen: unlock the data volume, first-boot setup, log in, recovery key |
-| [metallium-networking-userspace](https://github.com/MetalliumOS/metallium-networking-userspace) | The IP stack, network service, virtio-net driver, HTTP client and tests |
-| [metallium-entropy-userspace](https://github.com/MetalliumOS/metallium-entropy-userspace) | The virtio-rng driver that feeds the kernel's random generator |
+| **Metallium-kernel** (this one) | Kernel, drivers, storage, services, libraries, program manager, tools |
+| [Eclipse-ui](https://github.com/MetalliumOS/Eclipse-ui) | The Metro-style toolkit: protocol, client library, themes, fonts, on-screen keyboard |
+| [Eclipse-shell](https://github.com/MetalliumOS/Eclipse-shell) | The desktop: start screen, program list, action centre, and Settings, Files, Terminal and other programs |
+| [Metallium-greeter](https://github.com/MetalliumOS/Metallium-greeter) | The login screen: unlock the data volume, first-boot setup, log in, recovery key |
+| [Metallium-networking](https://github.com/MetalliumOS/Metallium-networking) | The IP stack, network service, virtio-net driver, HTTP client and tests |
+| [Metallium-entropy](https://github.com/MetalliumOS/Metallium-entropy) | The virtio-rng driver that feeds the kernel's random generator |
 
-The board ports ([metallium-os-rock3c](https://github.com/MetalliumOS/metallium-os-rock3c) for the Radxa ROCK 3C, [metallium-fajita](https://github.com/MetalliumOS/metallium-fajita) for the OnePlus 6T) are separate GPL-2.0-only repositories, because their drivers are ported from Linux and U-Boot.
+The board ports ([Metallium-os-rock3c](https://github.com/MetalliumOS/Metallium-os-rock3c) for the Radxa ROCK 3C, [Metallium-fajita](https://github.com/MetalliumOS/Metallium-fajita) for the OnePlus 6T) are separate GPL-2.0-only repositories, because their drivers are ported from Linux and U-Boot.
 
 A desktop plugs in through a small contract ([docs/DESKTOP-INTERFACE.md](docs/DESKTOP-INTERFACE.md)) and so does a login screen
 ([docs/GREETER-INTERFACE.md](docs/GREETER-INTERFACE.md)). Without either, the image boots to a built-in terminal and a text prompt.

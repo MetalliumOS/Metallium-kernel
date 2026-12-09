@@ -17,7 +17,7 @@ fn main() {
     println!("cargo:rerun-if-changed=link.ld");
     println!("cargo:rerun-if-changed=link-pie.ld");
     println!("cargo:rerun-if-changed=src/bin");
-    println!("cargo:rerun-if-changed=../../metallium-networking-userspace/programs");
-    println!("cargo:rerun-if-changed=../../metallium-networking-userspace/client");
+    println!("cargo:rerun-if-changed=../../Metallium-networking/programs");
+    println!("cargo:rerun-if-changed=../../Metallium-networking/client");
     println!("cargo:rerun-if-env-changed=METALLIUM_PIE");
 }
