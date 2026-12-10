@@ -191,6 +191,26 @@ pub fn cap_grant(slot: u64, target: u64, rights: u64) -> i64 {
 pub fn cap_revoke(slot: u64) -> i64 {
     svc(CAP_REVOKE, slot, 0, 0, 0, 0)[0] as i64
 }
+/// What a driver answered to a `*_HELLO` call (`gpu::GPU_HELLO`, `input::INPUT_HELLO`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hello {
+    /// It speaks our version (the number is the same on both sides).
+    Ok(u32),
+    /// It speaks another one (its own is here): do not use it, say so.
+    Refused(u32),
+    /// It did not answer, or answered something else (not there right now, or too old to know the call).
+    Down,
+}
+
+/// Tell the driver on endpoint slot `ep` that this client speaks protocol `version`, with the module's hello op (`op`), and see whether it agrees.
+pub fn hello(ep: u64, op: u64, version: u32) -> Hello {
+    match call(ep, [op, version as u64, 0]) {
+        (0, r) if r[0] == 0 => Hello::Ok(r[1] as u32),
+        (0, r) if r[0] == proto::HELLO_VERSION => Hello::Refused(r[1] as u32),
+        _ => Hello::Down,
+    }
+}
+
 /// A new fence, with `initial` as its value, from the factory capability in slot `factory`: its slot, or a negative error.
 pub fn fence_create(factory: u64, initial: u64) -> i64 {
     svc(FENCE_CREATE, factory, initial, 0, 0, 0)[0] as i64

@@ -41,6 +41,9 @@ pub mod blk {
 
 }
 
+/// The status a `*_HELLO` call answers when the client speaks another version of the protocol than the driver (the driver's own comes in the second word).
+pub const HELLO_VERSION: u64 = 2;
+
 /// The display driver (role 12).
 pub mod gpu {
 
@@ -67,6 +70,11 @@ pub mod gpu {
     /// the call names, so a session's console cannot draw on another tty. Replies 0, or 1 for a refused caller, a buffer that does not exist, or no room (8 tasks). The entry outlives
     /// the task (ids are reused): whoever binds frees it when the task is gone.
     pub const GPU_BIND: u64 = 37;
+    /// A call: "I speak version `w1` of the display protocol." Reply: 0, the driver's version, 0; or `HELLO_VERSION`, the driver's version, 0 for another (a client that
+    /// gets it must not use the driver). Answered whoever asks, on any tty.
+    pub const GPU_HELLO: u64 = 38;
+    /// The version of this module's protocol: bumped when an op or a field changes meaning in a way an older client or driver would misread.
+    pub const VERSION: u32 = 1;
     pub const BIND_NONE: u64 = 0xFF;
 }
 
@@ -124,6 +132,10 @@ pub mod input {
     /// Bring the next tty that has a screen to the front (what Ctrl+Alt+F<n> does, for a desktop's "switch user" button). Only a task of the tty in front may ask. Reply [0, tty, 0] when it
     /// switched, [1, 0, 0] when there is nowhere to go.
     pub const INPUT_SWITCH: u64 = 75;
+    /// A call: "I speak version `w1` of the input protocol." Reply as `gpu::GPU_HELLO`; answered whoever asks, on any tty.
+    pub const INPUT_HELLO: u64 = 76;
+    /// The version of this module's protocol (the ops above and the event layout).
+    pub const VERSION: u32 = 1;
 
     /// An input event, packed in a word: `kind` (low byte), `code` (next 16 bits), `value` (high 32 bits).
     pub mod ev {

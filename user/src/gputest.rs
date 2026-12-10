@@ -45,6 +45,11 @@ pub fn gpu_tests() {
     // the screen task draws a test card into the framebuffer and has the driver present it
     let (st, r) = call(23, [crate::info::INFO_CARD, 0, 0]);
     let st = if st != 0 { st } else if r[0] != 0 { -1 } else { 0 };
+    // typed protocol: a client of another version is refused with the driver's own, one of ours is accepted (the input driver's twin is in `tty_test`)
+    use crate::proto::gpu as proto_gpu;
+    let (g_ok, g_bad) = (hello(21, proto_gpu::GPU_HELLO, proto_gpu::VERSION), hello(21, proto_gpu::GPU_HELLO, proto_gpu::VERSION + 1));
+    println!("[client] TEST display protocol: a client of another version is refused with the driver's own, one of ours is accepted ({g_ok:?} {g_bad:?}): {}",
+        verdict(g_ok == Hello::Ok(proto_gpu::VERSION) && g_bad == Hello::Refused(proto_gpu::VERSION)));
     println!("[client] TEST display: a test card is drawn and the driver presents it (status={st}): {}", verdict(st == 0));
     // The harness takes a screenshot as soon as it sees this line; hold the picture for it.
     println!("[gpu] frame presented");

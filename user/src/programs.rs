@@ -1716,6 +1716,9 @@ pub fn tty_test() {
     // input: the conductor plays tty 2's desktop. It is given tty 2's input, and polls for 15 s while tools/tty-test.py types a key, switches to tty 2 (Ctrl+Alt+F3), types, switches back
     // (Ctrl+Alt+F1) and types again: only the key typed while tty 2 was in front may arrive, and no F-key (press or release) at all.
     use crate::proto::input::*;
+    let (i_ok, i_bad) = (hello(14, INPUT_HELLO, crate::proto::input::VERSION), hello(14, INPUT_HELLO, crate::proto::input::VERSION + 1));
+    println!("[tty] TEST input protocol: a client of another version is refused with the driver's own, one of ours is accepted ({i_ok:?} {i_bad:?}): {}",
+        verdict(i_ok == Hello::Ok(crate::proto::input::VERSION) && i_bad == Hello::Refused(crate::proto::input::VERSION)));
     let assign = call(14, [INPUT_ASSIGN, 0, 2]);
     println!("[tty] TEST the conductor is given tty 2's input (reply {}): {}", assign.1[0], verdict(assign.0 == 0 && assign.1[0] == 0));
     // tty 2 is not in front: a wait for input is held for as long as it asked (300 ms) instead of being answered with nothing at once (a hidden desktop would spin), and a caller whose

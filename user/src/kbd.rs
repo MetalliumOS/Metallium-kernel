@@ -568,6 +568,7 @@ pub fn kbd_driver() -> ! {
         let mine = k.tty_of(m.sender) == k.active;
         match m.w[0] {
             KBD_POLL if mine => reply(k.take()),
+            INPUT_HELLO => reply(if m.w[1] == crate::proto::input::VERSION as u64 { [0, crate::proto::input::VERSION as u64, 0] } else { [crate::proto::HELLO_VERSION, crate::proto::input::VERSION as u64, 0] }),
             INPUT_POLL if mine => reply(k.take_events()),
             INPUT_WAIT if mine => {
                 k.wait_events(m.w[1].min(1000));

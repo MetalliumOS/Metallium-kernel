@@ -304,6 +304,9 @@ pub fn gpu_driver() -> ! {
                 }
                 reply([!ok as u64, 0, 0]);
             }
+            GPU_HELLO => {
+                reply(if m.w[1] == crate::proto::gpu::VERSION as u64 { [0, crate::proto::gpu::VERSION as u64, 0] } else { [crate::proto::HELLO_VERSION, crate::proto::gpu::VERSION as u64, 0] });
+            }
             GPU_INFO => {
                 reply([W as u64 | (H as u64) << 32, g.host_enabled as u64, g.buffers as u64]);
             }

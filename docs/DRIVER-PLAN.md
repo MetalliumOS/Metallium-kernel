@@ -164,7 +164,10 @@ The gain is smaller than the 3.7 ms the call count predicts: the bytes are now c
 
 **Checks:** `qemu-test` (all pass, `nettest` included), `session-test` plain and encrypted, `volume-test`, `table-test`, `qemu-test-encrypted`, chaos seeds 1 to 7 (the network driver was killed two or three times in each, and the network test, which checks the data, passed every time), fuzz seeds 1 and 2.
 
-**Not done:** `gpu` and `input` versions (their protocols are single calls and events without a ring; a version word in their first call would do, and is a small follow-up); the board's own network driver still uses the old four rings (see BOARD-SYNC).
+**Display and input (2026-12-10, later).** `GPU_HELLO` (38) and `INPUT_HELLO` (76): a call with the client's protocol version (`proto::gpu::VERSION`, `proto::input::VERSION`, both 1) answered `0` and the driver's version, or `HELLO_VERSION` (2) and the driver's version for another; both drivers answer anyone, on any tty. `metallium_driver_rt::hello(ep, op, version)` makes the call and returns `Hello::Ok`, `Refused(driver's version)` or `Down` (no answer: not there, or too old to know the call). Tests: `qemu-test` (display) and `make tty-test` (input; the conductor has the input endpoint only in that mode).
+- **Not adopted yet:** Eclipse (the compositor) pins an older `metallium-driver-rt` by git revision, so it does not call the hello ops; it should, at start, once its pin moves past this commit (and say "refusing the display driver: ..." on `Refused`). Until then the check exists and is tested, and nothing relies on it.
+
+**Not done:** the board's own network driver still uses the old four rings (see BOARD-SYNC).
 
 ## Stage 7: fences (2026-12-10)
 
