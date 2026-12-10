@@ -744,6 +744,7 @@ impl World {
             }
         }
         crate::ipc::destroy_marked(marked);
+        crate::fence::destroy_marked(marked);
         crate::cap::free_marked(marked);
         mmu::flush_tlb();
         self.sweep_orphans();

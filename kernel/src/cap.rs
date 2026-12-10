@@ -92,6 +92,8 @@ pub enum Kind {
     Spawn,
     /// Authority to create kernel objects at run time (endpoints: `R_EP_CREATE`).
     Factory,
+    /// A fence (fence.rs): `R_SEND` raises it, `R_RECV` waits on and reads it.
+    Fence,
 }
 
 #[derive(Clone, Copy)]

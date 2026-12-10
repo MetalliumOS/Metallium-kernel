@@ -25,11 +25,11 @@ pub const E_AGAIN: i64 = -10;
 pub const E_TIMEDOUT: i64 = crate::syscall::E_TIMEDOUT;
 pub const E_INVAL: i64 = crate::syscall::E_INVAL;
 
-static TABLE: SpinLock<()> = SpinLock::new(());
+pub(crate) static TABLE: SpinLock<()> = SpinLock::new(());
 /// Address each waiting task waits on, and its place in the queue.
-static KEY: crate::table::Table<AtomicUsize> = crate::table::Table::new();
-static TICKET: crate::table::Table<AtomicU64> = crate::table::Table::new();
-static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
+pub(crate) static KEY: crate::table::Table<AtomicUsize> = crate::table::Table::new();
+pub(crate) static TICKET: crate::table::Table<AtomicU64> = crate::table::Table::new();
+pub(crate) static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
 
 pub enum Wait {
     Ret(i64),
@@ -151,4 +151,5 @@ pub fn store_and_wake(t: &task::Task, space: usize, va: usize, value: u32) {
 pub fn init_tables(n: usize) {
     KEY.init(n, |_| const { AtomicUsize::new(0) });
     TICKET.init(n, |_| const { AtomicU64::new(0) });
+    crate::fence::init_tables(n);
 }

@@ -166,6 +166,16 @@ The gain is smaller than the 3.7 ms the call count predicts: the bytes are now c
 
 **Not done:** `gpu` and `input` versions (their protocols are single calls and events without a ring; a version word in their first call would do, and is a small follow-up); the board's own network driver still uses the old four rings (see BOARD-SYNC).
 
+## Stage 7: fences (2026-12-10)
+
+**What the stage found before any code.** The plan asked for "Eclipse's window buffers get a 'finished' fence and a queue of two or three; the display driver presents on a tick". Reading the compositor (the Eclipse repositories) shows most of that exists: each window has **two buffers**, the program draws into the one that is not on screen and commits it (`COMMIT`), the compositor composes from committed buffers only, and a program that asked gets `FRAME_DONE` once its frame is shown. So Eclipse never waits for a program, and a program cannot tear a window. What is left is the compositor's own present: it blocks on one `GPU_FLUSH2` call per two rectangles (the driver waits for the device each time) and draws into the single scanout buffer; the host decides when it scans out, so there is no vsync to wait for. Making that asynchronous needs a second scanout buffer and a "shown" signal, and would change nothing a user sees under QEMU. **Decision (yours, 2026-12-10): build the fence and leave the display alone.**
+
+**The fence** (`kernel/src/fence.rs`; `FENCE_CREATE`, `FENCE_SIGNAL`, `FENCE_WAIT`, `FENCE_POLL`, `docs/ABI.md`): a 64-bit counter that only goes up. A task raises it with a capability that has the signal right and others wait for a value with one that has the wait right, so the task that shows a frame can hand out copies that only wait. It lives as long as the capability it was made under (it is a child node of it, as an endpoint is): revoking that capability or the end of its program destroys it and wakes the waiters with an error. Waiting reuses `WAIT_WORD`'s sleeping state (a key no word address can have), so timeouts, kills and the scheduler needed nothing new. A fence is for when the two sides do not trust each other; a word in shared memory with `WAIT_WORD` does the same job when they do (that is what the driver rings use).
+
+**Tests** (`qemu-test`, in the conductor, with the test server as the other task): made at 5, a lower signal leaves it and a higher one raises it; a wait for a value already reached returns at once and one that never comes times out after the time given (6 ticks measured 6); a task asleep on a fence wakes when another raises it (20 ticks measured 20); a copy that only waits cannot signal (`E_PERM`); revoking the fence wakes a sleeper with "destroyed" and a wait on it afterwards finds no capability. **Not tested:** the limit of eight fences per program (the conductor has only six free capability slots, so the test would stop at the slot limit first).
+
+**What uses it:** nothing yet. It is the primitive a GPU path or an asynchronous present would build on (a frame number, signalled by the display driver when the host has it); no such code exists, and adding one without a consumer that needs it was left out.
+
 ## Block caches (2026-12-09)
 
 The cheap win from finding 1, before any ring work.

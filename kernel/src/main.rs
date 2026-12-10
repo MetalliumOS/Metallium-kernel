@@ -7,6 +7,7 @@ mod frame;
 mod cap;
 mod compact;
 mod devices;
+mod fence;
 mod gic;
 mod hal;
 mod ipc;

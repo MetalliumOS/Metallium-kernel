@@ -18,6 +18,10 @@ use core::ptr::{read_volatile, write_volatile};
 // ---- service protocol ----
 const OP_SUM: u64 = 1;
 const OP_NOTIFY: u64 = 3;
+/// Fence tests (`fence_tests`): w1 = a slot of the server's, w2 = a value (or a second slot).
+const OP_FENCE_LATE: u64 = 30; // (a plain message) sleep 20 ticks, then raise the fence in slot w1 to w2
+const OP_FENCE_TRY: u64 = 31; // (a call) try to raise the fence in slot w1 to w2: reply [the result]
+const OP_FENCE_PARK: u64 = 32; // (a plain message) wait on the fence in slot w1 (at most 5 s), then say how it ended in the fence in slot w2: 50 woken, 100 destroyed, 25 timed out
 const OP_PING: u64 = 10;
 const OP_CRASH: u64 = 11;
 
@@ -190,6 +194,8 @@ fn client() -> ! {
     println!("[client] TEST capability revoke (revoked={n} call_status={st} server_err={}): {}",
         rep[1] as i64, verdict(n >= 1 && st == 0 && rep[0] != 0 && rep[1] as i64 == E_BADCAP));
 
+    fence_tests();
+
     // 3b. a task with the grant right cannot use up the capability nodes: one task may have 40 grants outstanding, and 48
     // nodes stay free for restarts and new programs whatever it does
     let mut granted = 0;
@@ -291,6 +297,54 @@ fn pattern_ok(buf: *const u8, first_sector: u64, nsec: u64) -> bool {
 }
 
 /// The block driver's rings (docs/DRIVER-PLAN.md, stage 2): the same disk through batches of requests in the client's 64 KiB data area.
+/// Fences (docs/DRIVER-PLAN.md, stage 7). The conductor makes them from its factory capability (slot 12) and gives the server copies with fewer rights.
+fn fence_tests() {
+    const R_SIGNAL: u64 = 1;
+    const R_AWAIT: u64 = 2;
+    let f = fence_create(12, 5);
+    let (v0, lower, raise, polled) = (fence_poll(f as u64), fence_signal(f as u64, 3), fence_signal(f as u64, 9), fence_poll(f as u64));
+    println!("[client] TEST fence: made at 5, a lower signal leaves it, a higher one raises it ({v0} {lower} {raise} {polled}): {}", verdict(f >= 0 && v0 == 5 && lower == 5 && raise == 9 && polled == 9));
+
+    let t0 = ticks();
+    let (now, past) = (fence_wait(f as u64, 9, 0), fence_wait(f as u64, 1, 0));
+    let r = fence_wait(f as u64, 100, 6);
+    let waited = ticks() - t0;
+    println!("[client] TEST fence: a wait for a value already reached returns at once, one for a value that never comes times out ({now} {past} {r} after {waited} ticks): {}",
+        verdict(now == 0 && past == 0 && r == E_TIMEDOUT && (6..40).contains(&waited)));
+
+    // another task raises it while we sleep on it: we wake when it does, not before and not at the timeout
+    let theirs = cap_grant(f as u64, SERVER_TID, R_SIGNAL);
+    let t0 = ticks();
+    let sent = send(0, [OP_FENCE_LATE, theirs as u64, 50]);
+    let r = fence_wait(f as u64, 50, 300);
+    let waited = ticks() - t0;
+    println!("[client] TEST fence: a task asleep on a fence wakes when another raises it ({sent} {r} after {waited} ticks, value {}): {}", fence_poll(f as u64),
+        verdict(theirs >= 0 && sent == 0 && r == 0 && (15..100).contains(&waited) && fence_poll(f as u64) == 50));
+
+    // rights: a copy that only waits cannot raise it; one that only signals cannot read it
+    let wait_only = cap_grant(f as u64, SERVER_TID, R_AWAIT);
+    let (st, rep) = call(0, [OP_FENCE_TRY, wait_only as u64, 99]);
+    let signal_only_reads = call(0, [OP_FENCE_TRY, theirs as u64, 60]).1[0];
+    println!("[client] TEST fence: a capability that only waits cannot signal ({st} {}), one that only signals can ({}), value {}: {}", rep[0] as i64, signal_only_reads as i64,
+        fence_poll(f as u64), verdict(st == 0 && rep[0] as i64 == E_PERM && signal_only_reads == 60 && fence_poll(f as u64) == 60));
+
+    // destroying a fence tells whoever sleeps on it: the server parks on a second one, we revoke it and read the result in a third
+    let (g, done) = (fence_create(12, 0), fence_create(12, 0));
+    let (park, report) = (cap_grant(g as u64, SERVER_TID, R_AWAIT), cap_grant(done as u64, SERVER_TID, R_SIGNAL));
+    let sent = send(0, [OP_FENCE_PARK, park as u64, report as u64]);
+    sleep(5); // (long enough for the server to be asleep on it)
+    let revoked = svc(CAP_REVOKE, g as u64, 1, 0, 0, 0)[0] as i64; // (with the flag for the capability itself: it is the one the fence lives under)
+    let r = fence_wait(done as u64, 1, 100);
+    let how = fence_poll(done as u64);
+    let after = fence_wait(g as u64, 1, 1);
+    println!("[client] TEST fence: revoking it wakes the task asleep on it with 'destroyed' ({sent} {revoked} {r} result {how}, a wait on it afterwards {after}): {}",
+        verdict(sent == 0 && revoked >= 1 && r == 0 && how == 100 && after == E_BADCAP));
+    // (give back the slots: the tests after this one look for free ones, and the copies in the server's table go with their originals)
+    for s in [f, done] {
+        svc(CAP_REVOKE, s as u64, 1, 0, 0, 0);
+    }
+}
+
 fn blk_ring_tests(buf: *mut u8) {
     use metallium_driver_rt::blkring::{BlkRing, Error, Req};
     use metallium_driver_rt::dring::status;
@@ -529,6 +583,17 @@ fn server() -> ! {
                 shm_mapped = true;
                 let s = sum_bytes(SERVER_SHM as *const u8, (m.w[2] as usize).min(4096)) /* one page is mapped */;
                 reply([0, s, 0]);
+            }
+            OP_FENCE_LATE => {
+                sleep(20);
+                fence_signal(m.w[1], m.w[2]);
+            }
+            OP_FENCE_TRY => {
+                reply([fence_signal(m.w[1], m.w[2]) as u64, 0, 0]);
+            }
+            OP_FENCE_PARK => {
+                let r = fence_wait(m.w[1], 1 << 40, 500);
+                fence_signal(m.w[2], if r == E_DEAD { 100 } else if r == E_TIMEDOUT { 25 } else { 50 });
             }
             OP_NOTIFY => println!("[server] async notify {} from task {} (call={})", m.w[1], m.sender, m.is_call),
             _ => {

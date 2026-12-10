@@ -48,6 +48,10 @@ task (`CAP_GRANT`) or to a program it starts (the spawn request).
 | 46 | DEVICE_SECRET | → 0 and 32 bytes in `x1`..`x4`: the machine's own secret (only the data store server, role 6; `E_PERM` for anyone else, `E_NOSYS` if the machine has none): what opens an encrypted data volume without a passphrase (`docs/ENCRYPTION.md`) |
 | 47 | IPC_DEFER | → token (the caller's id): park the synchronous call being served; the caller stays blocked and this task can `recv` again. `E_NOREPLY` if there is no such call |
 | 49 | ADD_ENTROPY | w0..w3: fold 32 bytes (four little-endian words) from an entropy device into the kernel's generator. Only the entropy driver (role 21) may (`E_PERM`); `E_NOSYS` when the generator takes no outside entropy (the layout debugging modes). A driver may call it again to reseed |
+| 50 | FENCE_CREATE | factory capability slot (the one `EP_CREATE` takes), initial value → slot of a new fence capability (signal + wait + grant); at most 8 per program, 64 in the system (`E_FULL`) |
+| 51 | FENCE_SIGNAL | fence slot (`R_SEND`), value → the fence's value afterwards: raised to at least `value` (it never goes down), and every task whose target it reaches is woken |
+| 52 | FENCE_WAIT | fence slot (`R_RECV`), target, timeout in ticks (0 = none) → 0 when the value is at least `target` (at once if it already is), `-9` timed out, `-4` the fence was destroyed meanwhile |
+| 53 | FENCE_POLL | fence slot (`R_RECV`) → the value |
 | 48 | IPC_REPLY_TO | token, w0..w2: answer a caller parked by `IPC_DEFER` (`E_NOREPLY` if it is gone or was not parked by this task) |
 | 21 | SYSINFO | page, arg → facts (pages 10, 11, 13, 14 and 21, which show what other tasks hold or do, answer `-1` unless the caller holds an `Admin` capability; pages 0..21 (21: traffic through endpoint `arg` since boot: synchronous calls in `x1`, all messages in `x2`, sends refused because the queue was full in `x3`, the number of endpoints in `x4`; 20: why the machine has no IOMMU, up to 32 bytes in `x1`..`x4`; 18: the number of file and network sessions, and of task slots; 19: the display's and the storage's names, 16 bytes each, NUL padded, in `x1`,`x2` and `x3`,`x4`): 0 memory, 1 tasks, 2 harness flags, 3 task table rows (`arg` = slot; `-5` past the last of the machine's task slots, 64 to 1024: one per MiB of RAM, or the fw_cfg file `opt/metallium/max-tasks`), 4 fuzz seed, 5 file sessions (page, generation, program, parent program or 0xFFFF), 6 network sessions, 7 pages held by a task's program, 8 the caller's own task id, 9 the caller's layout: heap start, stack top, whether randomisation is on, whether the CPU has hardware random numbers, 10 one capability slot of a task (`arg` = task \| slot << 16; any task): kind, object, rights, node; 11 who holds a capability to an object (`arg` = kind \| object << 8 \| window << 24, the object in 16 bits): bit masks of the tasks of one window (bit t is task `window * 64 + t`; all holders, may send / write, may receive / map), the creator or 0xFFFF, how many capabilities name it in all windows; 12 what the object is (`arg` as in 11): 16-byte name in `x1`,`x2`, size in pages or interrupt number, class, creator or 0xFFFF; 13 what revoking a capability would take with it (`arg` = task \| slot << 16 \| window << 24): how many other capabilities derive from it, the tasks of that window holding them (bit mask), how many capability nodes hang under it, 1 if it is the root capability of its object (`REVOKE_OF` refuses those); 14 what has been revoked from a task and can be given back (`arg` = task \| n << 16, oldest first): id, slot, kind, object, rights \| 1 << 16 if what it hung under is still there) |
 | 23 | SCHED | op…: real-time reservations (`R_RT`), statistics |
@@ -244,6 +248,15 @@ program cannot use up the store's few. Only the child's parent may do it (the ke
 confined parent names the directory as it sees it, so confinement can only narrow. `metallium_loader::spawn_with` calls a hook after the
 program is loaded and before its first instruction, which is where the program manager does it: there is no moment at which the program
 runs unconfined. A confinement belongs to one session (generation): the next program in that slot starts unconfined.
+
+## Fences
+A fence is a counter that only goes up, for "this frame, request or command is done": give each a number, signal the fence with it when it finishes, and a
+waiter that wants number `n` waits for `value >= n`. A signal before the wait is not lost (the wait returns at once), and one value serves any number of
+waiters. `R_SEND` on the capability is the right to raise it and `R_RECV` the right to wait and read, so whoever shows a frame can give a program a copy that
+only waits: the program cannot claim a frame was shown. A fence lives as long as the capability it was made under (`CAP_REVOKE` with the flag for the capability
+itself, or the end of its program, destroys it and wakes every waiter with `-4`); copies given away are children of it. Waiting uses `WAIT_WORD`'s sleeping state,
+so timeouts and kills work as they do there. A word in shared memory with `WAIT_WORD` does the same job when the two sides trust each other (the driver rings do
+that); a fence is for when they do not.
 
 ## Endpoints
 `EP_CREATE` makes an endpoint that lives as long as its creator's capability. The creator hands out send-only copies

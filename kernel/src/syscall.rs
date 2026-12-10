@@ -101,6 +101,16 @@ pub const IPC_REPLY_TO: u64 = 48;
 /// (role 21, the virtio-rng driver) may (`E_PERM`); `E_NOSYS` when the generator takes no outside entropy (the layout debugging modes: every layout is meant to follow from
 /// the seed alone). Bytes that arrive make the generator strong enough for `GETRANDOM` even on a CPU without RNDR and with no seed file. A driver may call it again to reseed.
 pub const ADD_ENTROPY: u64 = 49;
+/// Fences (fence.rs, docs/DRIVER-PLAN.md stage 7). A fence is a counter that only goes up.
+/// FENCE_CREATE(factory slot, initial value) -> slot of a new fence capability (signal + wait + grant); it exists as long as that capability, which is
+/// also what `EP_CREATE` needs (a `Factory` with `R_EP_CREATE`); `E_FULL` when the program has 8 or the machine has no more.
+/// FENCE_SIGNAL(slot, value) -> the fence's value afterwards: raises it to at least `value` and wakes the tasks whose target it reaches (`R_SEND`).
+/// FENCE_WAIT(slot, target, timeout ticks) -> 0 when the value is at least `target` (at once if it already is), `E_TIMEDOUT` after `timeout` ticks (0 = no
+/// limit), `E_DEAD` if the fence is destroyed meanwhile (`R_RECV`). FENCE_POLL(slot) -> the value (`R_RECV`).
+pub const FENCE_CREATE: u64 = 50;
+pub const FENCE_SIGNAL: u64 = 51;
+pub const FENCE_WAIT: u64 = 52;
+pub const FENCE_POLL: u64 = 53;
 pub const SC_RT_SET: u64 = 1;
 pub const SC_RT_WAIT: u64 = 2;
 pub const SC_RT_CLEAR: u64 = 3;
@@ -283,6 +293,22 @@ fn run(cur: usize) -> (u64, Out) {
             Err(e) => Out::Ret(e),
         },
         EP_CREATE => ep_create(cur, a1),
+        FENCE_CREATE => fence_create(cur, a1, a2),
+        FENCE_SIGNAL => match lookup(cur, a1, Kind::Fence, R_SEND) {
+            Ok(c) => Out::Ret(crate::fence::signal(c.obj, a2).min(i64::MAX as u64) as i64),
+            Err(e) => Out::Ret(e),
+        },
+        FENCE_POLL => match lookup(cur, a1, Kind::Fence, R_RECV) {
+            Ok(c) => Out::Ret(crate::fence::poll(c.obj).min(i64::MAX as u64) as i64),
+            Err(e) => Out::Ret(e),
+        },
+        FENCE_WAIT => match lookup(cur, a1, Kind::Fence, R_RECV) {
+            Ok(c) => match crate::fence::wait(cur, c.obj, a2, a3) {
+                crate::thread::Wait::Ret(r) => Out::Ret(r),
+                crate::thread::Wait::Blocked => Out::Block,
+            },
+            Err(e) => Out::Ret(e),
+        },
         IRQ_WAIT => irq_wait(cur, a1, a2),
         CAP_INFO => cap_info(cur, a1),
         QUOTA => Out::Ret(crate::spawn::quota(cur, a1, a2, a3, a4)),
@@ -374,6 +400,25 @@ fn ep_create(cur: usize, slot: u64) -> Out {
         }
         None => {
             free_node(node);
+            Out::Ret(E_FULL)
+        }
+    }
+}
+
+fn fence_create(cur: usize, slot: u64, initial: u64) -> Out {
+    if let Err(e) = lookup(cur, slot, Kind::Factory, R_EP_CREATE) {
+        return Out::Ret(e);
+    }
+    let mut t = task::lock(cur);
+    let Some(free) = (0..NCAPS).find(|&i| i != CONSOLE_SLOT && t.caps[i].kind == Kind::None) else { return Out::Ret(E_NOMEM) };
+    let Some(minted) = mint_for(task::aspace(cur), None) else { return Out::Ret(E_NOMEM) };
+    match crate::fence::create(task::aspace(cur), minted.id, initial) {
+        Some(f) => {
+            t.caps[free] = Cap::new(Kind::Fence, f, R_SEND | R_RECV | R_GRANT, minted);
+            Out::Ret(free as i64)
+        }
+        None => {
+            free_node(minted.id);
             Out::Ret(E_FULL)
         }
     }
@@ -913,6 +958,7 @@ fn sysinfo(cur: usize, page: u64, arg: u64) -> Out {
                 k if k == Kind::Sched as u8 => ("scheduler", 0, 8, 0xFFFF),
                 k if k == Kind::Spawn as u8 => ("spawn", 0, 8, 0xFFFF),
                 k if k == Kind::Factory as u8 => ("endpoint factory", 0, 8, 0xFFFF),
+                k if k == Kind::Fence as u8 => ("fence", 0, 8, 0xFFFF),
                 _ => ("?", 0, 8, 0xFFFF),
             };
             let b = name.as_bytes();

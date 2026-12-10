@@ -47,11 +47,17 @@ pub const DEVICE_SECRET: u64 = 46;
 pub const IPC_DEFER: u64 = 47;
 pub const IPC_REPLY_TO: u64 = 48;
 pub const ADD_ENTROPY: u64 = 49;
+/// Fences (kernel `fence.rs`): a counter that only goes up. Rights on a fence capability: `R_SEND` (1) raises it, `R_RECV` (2) waits on and reads it.
+pub const FENCE_CREATE: u64 = 50;
+pub const FENCE_SIGNAL: u64 = 51;
+pub const FENCE_WAIT: u64 = 52;
+pub const FENCE_POLL: u64 = 53;
 /// Sleep for a number of microseconds, not rounded up to the scheduler tick.
 pub const SLEEP_US: u64 = 44;
 /// Set the wall clock to a Unix time in nanoseconds; only netd may.
 pub const SETTIME: u64 = 45;
 
+pub const E_PERM: i64 = -1;
 pub const E_BADCAP: i64 = -2;
 pub const E_DEAD: i64 = -4;
 pub const E_INVAL: i64 = -5;
@@ -184,6 +190,22 @@ pub fn cap_grant(slot: u64, target: u64, rights: u64) -> i64 {
 }
 pub fn cap_revoke(slot: u64) -> i64 {
     svc(CAP_REVOKE, slot, 0, 0, 0, 0)[0] as i64
+}
+/// A new fence, with `initial` as its value, from the factory capability in slot `factory`: its slot, or a negative error.
+pub fn fence_create(factory: u64, initial: u64) -> i64 {
+    svc(FENCE_CREATE, factory, initial, 0, 0, 0)[0] as i64
+}
+/// Raise the fence to at least `value` (waking those it releases): its value afterwards, or a negative error (`-1` without the signal right).
+pub fn fence_signal(fence: u64, value: u64) -> i64 {
+    svc(FENCE_SIGNAL, fence, value, 0, 0, 0)[0] as i64
+}
+/// Wait until the fence is at least `target` (at most `timeout` ticks, 0 = no limit): 0, `-9` timed out, `-4` the fence was destroyed.
+pub fn fence_wait(fence: u64, target: u64, timeout: u64) -> i64 {
+    svc(FENCE_WAIT, fence, target, timeout, 0, 0)[0] as i64
+}
+/// The fence's value, or a negative error.
+pub fn fence_poll(fence: u64) -> i64 {
+    svc(FENCE_POLL, fence, 0, 0, 0, 0)[0] as i64
 }
 /// Sleep while the 32-bit word at `addr` equals `expected` (at most `timeout` ticks, 0 = no limit): 0 woken, `-10` it differed, `-9` timed out.
 pub fn wait_word(addr: usize, expected: u32, timeout: u64) -> i64 {
