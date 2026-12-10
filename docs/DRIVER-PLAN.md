@@ -26,7 +26,7 @@ Not goals:
 
 **Encrypted volume** (`user/src/storage.rs` `EncDev`): a 4 KiB block is two driver calls, the 8 data sectors and then the metadata sector.
 
-**Network** (`netdrv` ↔ `netd`): already a shared ring (`netring`) with interrupt and `IRQ_RAISE` wake-ups, and no IPC per packet.
+**Network** (`netdrv` ↔ `netd`): a shared `dring` page (stage 6; before it a ring of its own, `netring`) with interrupt and `IRQ_RAISE` wake-ups, and no IPC per packet.
 
 **Display** (`user/src/gpu.rs`): virtio-gpu 2D, one scanout. Clients draw into a shared framebuffer and ask for rectangles to be presented
 (`GPU_FLUSH2`). No fences and no vsync.
@@ -146,6 +146,25 @@ The gain is smaller than the 3.7 ms the call count predicts: the bytes are now c
 **Checks:** `qemu-test` (all pass), `session-test` plain and encrypted, `volume-test`, `table-test`, `qemu-test-encrypted`, chaos seeds 4 to 6, fuzz seeds 1 and 2.
 
 **Not done:** the system image (`rofs`) has the same 25 calls per program image and was left alone (its image never changes, so a VFS-side run would need no generation, but it is a separate change); the client-to-VFS chunk is still 3,840 bytes (it needs bigger session pages); the board's store has no VFS link yet.
+
+## Stage 6: the network on the ring library, and protocol versions (2026-12-10)
+
+**The network ring.** `netdrv` and `netd` no longer have a ring implementation of their own: `metallium-net-ring` (networking repository) is now only the numbers both sides agree on, and the rings are `dring`. `netd` is the client, the driver the server, class `NET_CLASS` = 2.
+- Submission ring (netd to driver): `OP_TX` (transmit slot, length; answered by a completion with the same cookie) and `OP_RX_RELEASE` (a receive slot netd has finished with; no completion).
+- Completion ring (driver to netd): the transmit completions, and `OP_RX` for a received frame, which answers no request.
+- **The one real difference:** the old design had four rings of 64 entries, the new one has a pair of 32. The completion ring is shared by transmit completions and received frames, so the driver pushes a received frame only while the free space is more than the transmits still in flight; a completion therefore always has room. A frame that finds none goes straight back to the device, as one the stack was too slow for always did. `netd` keeps the receive slots it could not return yet (the submission ring was full) and tries again next round.
+- **What got safer on the way:** the driver now remembers which receive slots netd holds and which transmit slots are in flight, so a netd that releases a slot twice or sends a slot already in flight is refused (before, a double release would have put one buffer twice into the device's queue). The transmit range is checked with `Entry::span` and `tx_slot`.
+- **Driver restart:** the driver makes the ring page afresh (`dring::init`), then bumps the epoch word; `netd` sees the epoch change and opens the new page. The words after the rings (MAC, ready, epoch, poll time, protocol version) moved to `0xA00`, where `dring` leaves the page free.
+- **Speed:** unchanged, as the plan expected (`nettest`: echo 14.2 to 14.3 MiB/s, download 18.5 to 18.6, upload 19.5 to 20.1).
+
+**Protocol versions.** `proto::blk::VERSION` and `metallium_net_ring::PROTO_VERSION` (both 1), next to the ring format's own version in `dring`'s header.
+- **Block:** the `BLK_ATTACH` call carries the client's version; a driver of another version answers `ATTACH_VERSION` with its own and attaches nothing. `BlkRing` remembers this: every `run` then fails at once with `Error::Version(driver's version)` and sends nothing, and the storage server prints "refusing the block driver: it speaks protocol version X, this build speaks Y".
+- **Network:** the driver writes its version before it says it is up; `netd` compares and, on a mismatch, prints "refusing the network driver: ..." and stops, instead of reading rings it does not understand. The ring's own class and format are checked the same way.
+- **Tests:** a new QEMU check (a client of version 2 is refused with the driver's version, one of ours is attached, a refused client sends nothing); host tests for `tx_slot`, the layout and the version rule. A refused *network* driver is not tested end to end: it needs a second build with another version.
+
+**Checks:** `qemu-test` (all pass, `nettest` included), `session-test` plain and encrypted, `volume-test`, `table-test`, `qemu-test-encrypted`, chaos seeds 1 to 7 (the network driver was killed two or three times in each, and the network test, which checks the data, passed every time), fuzz seeds 1 and 2.
+
+**Not done:** `gpu` and `input` versions (their protocols are single calls and events without a ring; a version word in their first call would do, and is a small follow-up); the board's own network driver still uses the old four rings (see BOARD-SYNC).
 
 ## Block caches (2026-12-09)
 

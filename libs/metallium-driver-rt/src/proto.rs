@@ -16,9 +16,15 @@ pub mod blk {
     pub const BLK_EVIL: u64 = 23;
     /// "I put requests in my ring": a plain message (no reply), sent only when the ring said the driver was about to sleep. See `dring` and docs/DRIVER-PLAN.md.
     pub const BLK_KICK: u64 = 26;
-    /// A call: "I am a ring client; make sure you have my rings, and tell me who you are." Reply: 0, the driver's instance (a number that is new every time the driver
-    /// starts), 0. A client that sees the instance change knows the driver was restarted and that what it had taken but not completed is lost (stage 4).
+    /// A call: "I am a ring client of protocol version `w1`; make sure you have my rings, and tell me who you are." Reply: 0, the driver's instance (a number that is
+    /// new every time the driver starts), the driver's protocol version. A client that sees the instance change knows the driver was restarted and that what it had
+    /// taken but not completed is lost (stage 4). A client of another version is answered `ATTACH_VERSION`, no instance and the driver's version, and gets no rings.
     pub const BLK_ATTACH: u64 = 27;
+    /// The version of the block protocol (the calls and ring ops of this module, the entry fields' meaning, the 17-page client buffer): bumped when any of them
+    /// changes in a way an older client or driver would misread. The ring format has a version of its own in the ring's header (`dring::VERSION`).
+    pub const VERSION: u32 = 1;
+    /// The status of a `BLK_ATTACH` refused for a different protocol version.
+    pub const ATTACH_VERSION: u64 = 2;
     /// Test only, from the test conductor: the driver crashes as soon as it has requests from a ring in flight.
     pub const BLK_CRASH_ARM: u64 = 28;
 

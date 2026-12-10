@@ -101,7 +101,7 @@ impl BlkDev {
         for _ in 0..2 {
             match self.ring.borrow_mut().run(&[req]) {
                 Ok(()) => return Ok(()),
-                Err(metallium_driver_rt::blkring::Error::Status(_)) => return Err(()),
+                Err(metallium_driver_rt::blkring::Error::Status(_) | metallium_driver_rt::blkring::Error::Version(_)) => return Err(()),
                 Err(metallium_driver_rt::blkring::Error::NoAnswer) => sleep(2),
             }
         }
@@ -482,7 +482,11 @@ fn set_generation(g: u64) {
 /// The rings to the block driver (endpoint slot 1), in the 17-page buffer `map_server_memory` mapped: made once per server, for the life of the task.
 fn blk_ring() -> &'static RefCell<BlkRing> {
     // SAFETY: SERVER_BUF_VA is the server's 17-page driver buffer (`map_server_memory`), used for nothing but the driver's data area and this ring.
-    Box::leak(Box::new(RefCell::new(unsafe { BlkRing::new(va(SERVER_BUF_VA) as *mut u8, 1) })))
+    let ring = unsafe { BlkRing::new(va(SERVER_BUF_VA) as *mut u8, 1) };
+    if let Some(v) = ring.refused() {
+        println!("[storage] refusing the block driver: it speaks protocol version {v}, this build speaks {}", metallium_driver_rt::proto::blk::VERSION);
+    }
+    Box::leak(Box::new(RefCell::new(ring)))
 }
 
 fn map_server_memory(buf_slot: u64) {

@@ -411,6 +411,18 @@ fn blk_ring_tests(buf: *mut u8) {
     let r = ring.run(&[Req { flags: metallium_driver_rt::proto::blk::FLAG_TEST_STALL, ..rd(100, 0, 4096) }]);
     let r2 = ring.run(&[rd(100, 0x3000, 4096)]);
     println!("[client] TEST blk rings: a request the device never answers is caught by the per-request watchdog and the ring works after the restart ({r:?} {r2:?}): {}", verdict(r.is_ok() && r2.is_ok()));
+
+    // typed protocol: a client of another version is refused at attach, with the driver's version, and sends nothing; one of the right version is attached
+    use metallium_driver_rt::proto::blk::{ATTACH_VERSION, BLK_ATTACH, VERSION};
+    let (st_bad, bad) = call(3, [BLK_ATTACH, VERSION as u64 + 1, 0]);
+    let (st_ok, ok) = call(3, [BLK_ATTACH, VERSION as u64, 0]);
+    // (the last thing this test does with its ring: a client of version 99 makes a new one of the page)
+    // SAFETY: as above; `ring` is not used again.
+    let odd = unsafe { BlkRing::new_speaking(buf, 3, 99) };
+    let r = { let mut odd = odd; (odd.refused(), odd.run(&[rd(100, 0, 4096)])) };
+    println!("[client] TEST blk protocol: a client of another version is refused with the driver's own ({st_bad} {bad:?}), one of ours is attached ({st_ok} {ok:?}), and the refused one sends nothing ({r:?}): {}",
+        verdict(st_bad == 0 && bad[0] == ATTACH_VERSION && bad[2] == VERSION as u64 && st_ok == 0 && ok[0] == 0 && ok[1] != 0 && ok[2] == VERSION as u64
+            && r == (Some(VERSION), Err(Error::Version(VERSION)))));
 }
 
 fn blk_tests() {

@@ -364,12 +364,16 @@ fn handle(blk: &mut Blk, m: Msg) {
                     reply([0, 0, 0]); // (a kick is a plain message, but whoever sends it as a call must not be left waiting)
                 }
             }
+            BLK_ATTACH if m.w[1] != proto::blk::VERSION as u64 => {
+                // a client built for another version of the protocol: no rings for it, and the version it can look up
+                reply([proto::blk::ATTACH_VERSION, 0, proto::blk::VERSION as u64]);
+            }
             BLK_ATTACH => {
                 if let Some(buf) = buf_for(m.sender) {
                     if blk.srv[buf].is_none() {
                         blk.attach(buf);
                     }
-                    reply([0, blk.instance, 0]);
+                    reply([0, blk.instance, proto::blk::VERSION as u64]);
                 } else {
                     reply([1, 0, 0]);
                 }

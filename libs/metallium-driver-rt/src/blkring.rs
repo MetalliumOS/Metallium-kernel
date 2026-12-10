@@ -11,7 +11,7 @@
 //! again exactly those requests. Reads and writes of whole sectors can be repeated: the data they carry is still in the area, which the client does not
 //! touch until the batch is over. The rings are never reset, so no index can disagree about where the other side stands.
 use crate::dring::{self, status, Client, Entry, Pop, Push};
-use crate::proto::blk::{BLK_ATTACH, BLK_KICK, DATA_BYTES, OP_READ, OP_WRITE, RING_CLASS};
+use crate::proto::blk::{ATTACH_VERSION, BLK_ATTACH, BLK_KICK, VERSION, DATA_BYTES, OP_READ, OP_WRITE, RING_CLASS};
 use crate::{call, send, sleep, wait_word, E_DEAD};
 
 /// One request of a batch.
@@ -34,6 +34,16 @@ pub enum Error {
     Status(u16),
     /// The driver did not answer at all, or kept dying.
     NoAnswer,
+    /// The driver speaks another version of the block protocol (its version is in the error; ours is `proto::blk::VERSION`): no request was sent.
+    Version(u32),
+}
+
+/// Why `whoami` has no instance to report.
+enum Attach {
+    /// Not there right now (being restarted), or it answered something we do not understand.
+    Down,
+    /// It refused us: another protocol version (its own).
+    Refused(u32),
 }
 
 /// How often a waiting client asks the driver whether it is still the one it sent the batch to (1 tick = 10 ms). A healthy request is answered in well under that.
@@ -49,6 +59,10 @@ pub struct BlkRing {
     patience: u64,
     /// Which run of the driver this client last heard from.
     instance: u64,
+    /// The driver's protocol version, if it refused to take us for being another one.
+    refused: Option<u32>,
+    /// The version this client says it speaks.
+    version: u32,
     /// Which chunk of requests this is: in the high bits of every cookie, so that an answer that comes late, to a chunk that is over, is never taken for an answer to this one.
     seq: u64,
 }
@@ -60,6 +74,15 @@ impl BlkRing {
     /// `buffer` must be the start of the client's 17-page block-driver buffer, mapped read-write in this task and not used for anything else while the
     /// `BlkRing` exists; no other `BlkRing` may use it.
     pub unsafe fn new(buffer: *mut u8, ep: u64) -> BlkRing {
+        // SAFETY: the caller's contract is this function's.
+        unsafe { Self::new_speaking(buffer, ep, VERSION) }
+    }
+
+    /// `new`, for a client that says it speaks protocol version `version` (tests of the refusal: a real client speaks `VERSION`).
+    ///
+    /// # Safety
+    /// As `new`.
+    pub unsafe fn new_speaking(buffer: *mut u8, ep: u64, version: u32) -> BlkRing {
         // SAFETY: the caller's contract: the object is 17 pages, so the ring page starts 16 pages in.
         let page = unsafe { buffer.add(DATA_BYTES as usize) };
         // SAFETY: `page` is a 4096-byte, page-aligned read-write mapping that nothing else touches yet.
@@ -67,8 +90,12 @@ impl BlkRing {
             dring::init(page, RING_CLASS);
             Client::open(page, RING_CLASS).expect("a ring page just initialised")
         };
-        let mut r = BlkRing { c, ep, patience: PATIENCE_TICKS, instance: 0, seq: 0 };
-        r.instance = r.whoami().unwrap_or(0);
+        let mut r = BlkRing { c, ep, patience: PATIENCE_TICKS, instance: 0, refused: None, version, seq: 0 };
+        match r.whoami() {
+            Ok(i) => r.instance = i,
+            Err(Attach::Refused(v)) => r.refused = Some(v),
+            Err(Attach::Down) => {}
+        }
         r
     }
 
@@ -78,22 +105,30 @@ impl BlkRing {
     }
 
     /// Ask the driver to attach to our rings if it has not, and who it is. `None`: it is not there right now (being restarted).
-    fn whoami(&self) -> Option<u64> {
+    fn whoami(&self) -> Result<u64, Attach> {
         for _ in 0..50 {
-            let (st, r) = call(self.ep, [BLK_ATTACH, 0, 0]);
+            let (st, r) = call(self.ep, [BLK_ATTACH, self.version as u64, 0]);
             if st == 0 {
-                return Some(r[1]);
+                return if r[0] == 0 { Ok(r[1]) } else if r[0] == ATTACH_VERSION { Err(Attach::Refused(r[2] as u32)) } else { Err(Attach::Down) };
             }
             if st != E_DEAD {
-                return None;
+                return Err(Attach::Down);
             }
             sleep(2);
         }
-        None
+        Err(Attach::Down)
+    }
+
+    /// The version of the block protocol the driver speaks, if it refused this client for speaking another: every `run` then fails with `Error::Version` and sends nothing.
+    pub fn refused(&self) -> Option<u32> {
+        self.refused
     }
 
     /// Run `reqs` (any number) and return when all are done. On the first failure, the rest of the batch is still waited for.
     pub fn run(&mut self, reqs: &[Req]) -> Result<(), Error> {
+        if let Some(v) = self.refused {
+            return Err(Error::Version(v));
+        }
         let mut first_err = None;
         for (n, chunk) in reqs.chunks(dring::ENTRIES).enumerate() {
             if let Err(e) = self.run_chunk(chunk, n * dring::ENTRIES) {
@@ -137,7 +172,11 @@ impl BlkRing {
             }
             waited += CHECK_TICKS;
             // Nothing for a while. Is it the driver we sent this to?
-            if let Some(now) = self.whoami() {
+            let me = match self.whoami() {
+                Err(Attach::Refused(v)) => return Err(Error::Version(v)), // (a driver of another version took its place)
+                other => other.ok(),
+            };
+            if let Some(now) = me {
                 if now != self.instance {
                     self.instance = now;
                     recoveries += 1;
