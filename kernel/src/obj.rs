@@ -44,6 +44,10 @@ pub const OBJ_SHM_LFS: u16 = 7;
 /// Pages the VFS server shares with the storage servers and with each of its clients.
 pub const OBJ_SHM_ROFS_VFS: u16 = 8;
 pub const OBJ_SHM_LFS_VFS: u16 = 9;
+/// The VFS-to-store object is more than one page (docs/DRIVER-PLAN.md, stage 5b): page 0 as always, then `LFS_BULK_PAGES` pages where the store puts a
+/// longer run of file bytes, then one page whose first word is the store's *generation* (it changes at every request that is not a read).
+pub const LFS_BULK_PAGES: usize = 4;
+pub const LFS_VFS_PAGES: usize = 1 + LFS_BULK_PAGES + 1;
 pub const OBJ_SHM_VFS_CLIENT: u16 = 10;
 pub const OBJ_SHM_VFS_PROGRAM: u16 = 11;
 /// Result page shared by the benchmark clients and the conductor.

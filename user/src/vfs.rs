@@ -82,6 +82,8 @@ const LFS_READ: u64 = 50; // (see storage.rs)
 const LFS_SYNC: u64 = 42;
 const LFS_DEL: u64 = 44;
 const LFS_EPOCH: u64 = 47;
+const LFS_READ_RUN: u64 = 52; // (see storage.rs) w1 = key, w2 = inb | len << 16, len up to 16 KiB -> bulk pages; reply [0, epoch, generation]
+const BULK_BYTES: usize = 16384;
 
 // ---- server memory map & capability slots (kernel policy, see task.rs) ----
 const SL_ROFS_EP: u64 = 1;
@@ -362,6 +364,41 @@ fn lfs_put(key: u64) -> Result<(), u64> {
 fn lfs_del(key: u64) -> Result<(), u64> {
     backend(SL_LFS_EP, [LFS_DEL, key, 0]).map(note_epoch).map(|_| ()).ok_or(EIO)
 }
+/// The store's generation, which it keeps in the last page of this link and changes at every request that is not a read (stage 5b).
+fn lfs_generation() -> u64 {
+    // SAFETY: VA_LFS is the mapping of the link object (`vfs_server`), 6 pages long; the word is 8-byte aligned; the store writes it concurrently, hence volatile.
+    unsafe { core::ptr::read_volatile(va(VA_LFS + 5 * 4096) as *const u64) }
+}
+
+/// Bytes of one file the store handed over in one call, kept while the generation they were read under is current: a lock, a write, a delete or a restart of
+/// the store changes it, and the run is then dead. Only a read that continues the one before it asks for a run (`last_end`), so a lone small read still
+/// reads what it needs and no more. The VFS serves one request at a time, so there is no sharing to guard.
+struct Run {
+    ino: u32,
+    start: u64,
+    gen: u64,
+    data: Vec<u8>,
+    last_ino: u32,
+    last_end: u64,
+}
+struct Single<T>(core::cell::RefCell<T>);
+// SAFETY: the VFS server is one thread (`vfs_server` loops on one endpoint); nothing else touches the cell.
+unsafe impl<T> Sync for Single<T> {}
+static RUN: Single<Run> = Single(core::cell::RefCell::new(Run { ino: 0, start: 0, gen: 0, data: Vec::new(), last_ino: 0, last_end: 0 }));
+
+/// `len` bytes (at most 16 KiB) of file `key` from `inb`, into the run; Ok(generation they were read under).
+fn lfs_read_run(key: u64, inb: usize, len: usize, into: &mut Vec<u8>) -> Result<u64, u64> {
+    let r = note_epoch(backend(SL_LFS_EP, [LFS_READ_RUN, key, inb as u64 | (len as u64) << 16]).ok_or(EIO)?);
+    if r[0] != 0 {
+        return Err(EIO);
+    }
+    into.clear();
+    into.resize(len, 0);
+    // SAFETY: the bulk pages are `BULK_BYTES` long at VA_LFS + 4096 (the link object, mapped by `vfs_server`); `len` is at most that; `into` is a local buffer.
+    unsafe { core::ptr::copy_nonoverlapping(va(VA_LFS + 4096) as *const u8, into.as_mut_ptr(), len) };
+    Ok(r[2])
+}
+
 /// Test hook: make the next `lfs_sync` report an I/O error without asking the store.
 static FAIL_NEXT_SYNC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
@@ -831,8 +868,33 @@ impl Datafs {
             let (blk, inb) = (pos / BS as u64, (pos % BS as u64) as usize);
             // one call for as much as the page holds, which may run into the next block (the store answers holes with zeros)
             let n = (total - done).min(BS);
-            lfs_read(key(ino, blk), inb, n)?;
-            page(va(VA_LFS)).get(0, &mut out[done..done + n]);
+            let mut run = RUN.0.borrow_mut();
+            let hit = run.ino == ino && run.start <= pos && pos + n as u64 <= run.start + run.data.len() as u64 && run.gen == lfs_generation();
+            if !hit {
+                run.data.clear();
+                let sequential = run.last_ino == ino && run.last_end == pos;
+                let want = ((size - pos) as usize).min(BULK_BYTES);
+                if sequential && want > n {
+                    match lfs_read_run(key(ino, blk), inb, want, &mut run.data) {
+                        Ok(g) => (run.ino, run.start, run.gen) = (ino, pos, g),
+                        Err(e) => {
+                            run.data.clear();
+                            return Err(e);
+                        }
+                    }
+                } else {
+                    drop(run);
+                    lfs_read(key(ino, blk), inb, n)?;
+                    page(va(VA_LFS)).get(0, &mut out[done..done + n]);
+                    let mut run = RUN.0.borrow_mut();
+                    (run.last_ino, run.last_end) = (ino, pos + n as u64);
+                    done += n;
+                    continue;
+                }
+            }
+            let at = (pos - run.start) as usize;
+            out[done..done + n].copy_from_slice(&run.data[at..at + n]);
+            (run.last_ino, run.last_end) = (ino, pos + n as u64);
             done += n;
         }
         Ok(total)
@@ -1701,6 +1763,29 @@ pub fn vfs_tests() {
     let back = v.read_file("/data/docs/note.txt");
     println!("[client] TEST VFS overwrite across a block boundary: {}",
         verdict(ow.is_ok() && back.map_or(false, |b| b == expect)));
+
+    // a sequential reader is handed a 16 KiB run by the store and answers the next reads from it (stage 5b); a write through another descriptor,
+    // closed in between, must show in what the first one reads next
+    let long: Vec<u8> = (0..40000).map(pat).collect();
+    let mut ok = v.write_file("/data/docs/long.bin", &long).is_ok();
+    let fd = v.open("/data/docs/long.bin", O_READ).unwrap_or(99);
+    let mut part = vec![0u8; 3840];
+    let mut got: Vec<u8> = Vec::new();
+    for _ in 0..2 {
+        ok &= v.read(fd, &mut part) == Ok(3840); // the second is the one the run is made for
+        got.extend_from_slice(&part);
+    }
+    let fd2 = v.open("/data/docs/long.bin", O_READ | O_WRITE).unwrap_or(99);
+    ok &= v.seek(fd2, 9000).and_then(|_| v.write(fd2, &[0xEE; 100])).and_then(|_| v.close(fd2)).is_ok();
+    let mut expect = long.clone();
+    expect[9000..9100].fill(0xEE);
+    for _ in 0..8 {
+        ok &= v.read(fd, &mut part).is_ok();
+        got.extend_from_slice(&part);
+    }
+    ok &= got[..7680] == long[..7680] && got[7680..] == expect[7680..got.len()];
+    ok &= v.close(fd).is_ok() && v.unlink("/data/docs/long.bin").is_ok();
+    println!("[client] TEST VFS a run the store handed over is dropped when the file is written meanwhile: {}", verdict(ok));
 
     let names = v.list("/data/docs").unwrap_or_default();
     let nonempty = v.unlink("/data/docs");

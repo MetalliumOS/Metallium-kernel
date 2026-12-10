@@ -130,6 +130,23 @@ Stage 5 says to build it only if the numbers show it pays. I measured instead of
 
 **What does the same job and keeps isolation:** a bigger transfer unit between the VFS and the stores. Both ends use one 4 KiB page, so a 256 KiB read is 69 calls. A 16 KiB shared buffer for the VFS to store link (as stage 2 did for the block driver) would make it about 18, saving about 3.7 ms of the 10.8 under QEMU, and it also helps on the board whatever the IPC cost. The client to VFS link has the same limit (3,840 bytes a call) and would need the same. Proposed as stage 5b, below the network stage in priority unless desktop startup times say otherwise.
 
+## Stage 5b: runs from the store to the VFS (2026-12-10)
+
+- **What:** the VFS-to-store link is now six pages: the page it always had, four bulk pages (16 KiB), and a page whose first word is the store's *generation*. A new store call `LFS_READ_RUN` (VFS only; anyone else gets status 9) reads up to 16 KiB into the bulk pages. A reader that continues where its last read ended asks for a run once and answers the following 3,840-byte reads itself.
+- **Why it is safe:** the store changes the generation at every request that is not a read (the rule that drops its own last-block cache: a write, a delete, a lock or unlock of the volume or a user's domain, a passphrase change), and starts a restarted store above any earlier value. The VFS reads the word, with no call, before it serves from a run. A lock by the sessions service, which calls the store directly, ends the run.
+- **Tests:** `LFS_READ_RUN` is refused to the conductor; a run is dropped when the file is written meanwhile (with the generation check removed that test fails, so it does guard the rule).
+
+| QEMU TCG, one run each | Before | After |
+|---|---|---|
+| `/data` 256 KiB read, plain | 10.8 ms, 69 store calls | 9.3 ms, 18 |
+| `/data` 256 KiB read, encrypted | 15.8 ms | 13.6 ms |
+
+The gain is smaller than the 3.7 ms the call count predicts: the bytes are now copied once more (bulk page to the run to the client page), and the runs are single measurements on a noisy host.
+
+**Checks:** `qemu-test` (all pass), `session-test` plain and encrypted, `volume-test`, `table-test`, `qemu-test-encrypted`, chaos seeds 4 to 6, fuzz seeds 1 and 2.
+
+**Not done:** the system image (`rofs`) has the same 25 calls per program image and was left alone (its image never changes, so a VFS-side run would need no generation, but it is a separate change); the client-to-VFS chunk is still 3,840 bytes (it needs bigger session pages); the board's store has no VFS link yet.
+
 ## Block caches (2026-12-09)
 
 The cheap win from finding 1, before any ring work.

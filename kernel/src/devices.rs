@@ -408,9 +408,10 @@ fn setup_blk(_f: &pci::Func, d: &Exposed) {
     for o in [OBJ_BLK_BUF_ROFS, OBJ_BLK_BUF_LFS, OBJ_BLK_BUF_CLIENT] {
         set(o, ObjKind::Dma, mem::alloc_contig(BLK_BUF_PAGES + 1, mem::OWNER_KERNEL).expect("dma buf"), BLK_BUF_PAGES + 1, 0);
     }
-    for o in [OBJ_SHM_ROFS, OBJ_SHM_LFS, OBJ_SHM_ROFS_VFS, OBJ_SHM_LFS_VFS, OBJ_SHM_VFS_CLIENT, OBJ_SHM_VFS_PROGRAM, OBJ_SHM_BENCH, OBJ_SHM_VFS_SHELL, OBJ_SHM_SPIN]{
+    for o in [OBJ_SHM_ROFS, OBJ_SHM_LFS, OBJ_SHM_ROFS_VFS, OBJ_SHM_VFS_CLIENT, OBJ_SHM_VFS_PROGRAM, OBJ_SHM_BENCH, OBJ_SHM_VFS_SHELL, OBJ_SHM_SPIN]{
         set(o, ObjKind::Ram, mem::alloc(mem::OWNER_KERNEL).expect("shm page"), 1, 0);
     }
+    set(OBJ_SHM_LFS_VFS, ObjKind::Ram, mem::alloc_contig(LFS_VFS_PAGES, mem::OWNER_KERNEL).expect("lfs-vfs shm"), LFS_VFS_PAGES, 0);
     crate::obj::make_sessions(OBJ_SHM_VFS_REGION, OBJ_SHM_VFS_PROG0);
     irq::register(IRQ_BLK as usize, d.irq_id);
 }

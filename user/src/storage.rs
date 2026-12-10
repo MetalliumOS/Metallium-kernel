@@ -28,6 +28,10 @@ const LFS_GET: u64 = 41;
 /// Read a byte range of a file's blocks in one call: `w1` = the key of the first block, `w2` = the offset in it (bits 0..15) and the length (bits 16..31, at most 4096; the range
 /// may run into the next block). The bytes are at the start of the shared page; a hole reads as zeros. Reply: status as for `LFS_GET` (0 for the whole range), epoch, bytes.
 const LFS_READ: u64 = 50;
+/// Like `LFS_READ` for the VFS only, but up to 16 KiB (`BULK_BYTES`), put in the bulk pages of the VFS link (page 1 on); the reply carries the store's
+/// generation. Stage 5b: a sequential reader asks for a run and answers the following reads itself.
+const LFS_READ_RUN: u64 = 52;
+const BULK_BYTES: usize = 16384;
 const LFS_SYNC: u64 = 42; // reply: device_writes, logical_writes
 const LFS_CRASH: u64 = 43;
 const LFS_DEL: u64 = 44;
@@ -463,6 +467,18 @@ fn shm_for(sender: u64) -> Option<&'static mut [u8; 4096]> {
     Some(unsafe { &mut *((va(SERVER_SHM_VA + i * 0x1000)) as *mut [u8; 4096]) })
 }
 
+/// The bulk pages of the VFS link: pages 1 to 4 of the object `map_server_memory` mapped after the shared page of the conductor (`SERVER_SHM_VA + 0x1000`).
+fn bulk_area() -> &'static mut [u8] {
+    // SAFETY: the VFS-link object is `LFS_VFS_PAGES` pages mapped read-write at SERVER_SHM_VA + 0x1000 by `map_server_memory`; the VFS may write them concurrently, so the bytes are untrusted and nothing here relies on them.
+    unsafe { core::slice::from_raw_parts_mut(va(SERVER_SHM_VA + 0x2000) as *mut u8, BULK_BYTES) }
+}
+
+/// Publish the generation (the first word of the last page of the VFS link).
+fn set_generation(g: u64) {
+    // SAFETY: that page is part of the same mapping (see `bulk_area`); 8-byte aligned.
+    unsafe { core::ptr::write_volatile(va(SERVER_SHM_VA + 0x1000 + 5 * 0x1000) as *mut u64, g) };
+}
+
 /// The rings to the block driver (endpoint slot 1), in the 17-page buffer `map_server_memory` mapped: made once per server, for the life of the task.
 fn blk_ring() -> &'static RefCell<BlkRing> {
     // SAFETY: SERVER_BUF_VA is the server's 17-page driver buffer (`map_server_memory`), used for nothing but the driver's data area and this ring.
@@ -614,10 +630,17 @@ pub fn lfs_server() -> ! {
     // why the cache lives here, where all of that is seen, and not in the VFS. A restarted store starts without one.
     let mut last = Box::new([0u8; 4096]);
     let mut last_key: Option<u64> = None;
+    // The generation: a number in the last page of the VFS link, which the VFS reads without a call. It changes at every request that is not a read (the
+    // same rule that drops `last`), and a restarted store starts above anything an earlier one reached (`epoch` is the tick count). The VFS keeps the runs of
+    // bytes it asked for only while the number is the one the run was read under, so a lock, a write or a restart ends them.
+    let mut generation = epoch << 20;
+    set_generation(generation);
     loop {
         let m = recv(0);
-        if m.w[0] != LFS_GET && m.w[0] != LFS_READ {
+        if m.w[0] != LFS_GET && m.w[0] != LFS_READ && m.w[0] != LFS_READ_RUN {
             last_key = None;
+            generation += 1;
+            set_generation(generation);
         }
         // the lock's own calls (any holder of the endpoint; nothing here touches the files)
         let op = m.w[0] & 0xFF;
@@ -639,7 +662,7 @@ pub fn lfs_server() -> ! {
             continue;
         };
         match m.w[0] {
-            LFS_PUT | LFS_GET | LFS_READ | LFS_DEL if reserved_key(key) => {
+            LFS_PUT | LFS_GET | LFS_READ | LFS_READ_RUN | LFS_DEL if reserved_key(key) => {
                 reply([9, 0, 0]); // (twins and domain headers are the store's own)
             }
             LFS_PUT => {
@@ -664,14 +687,17 @@ pub fn lfs_server() -> ! {
                 }
                 reply([st, epoch, 0]);
             }
-            LFS_READ => {
+            LFS_READ | LFS_READ_RUN => {
+                let run = m.w[0] == LFS_READ_RUN;
                 let (inb, len) = ((m.w[2] & 0xFFFF) as usize, ((m.w[2] >> 16) & 0xFFFF) as usize);
-                // (at most two blocks; the second must not run past the file's inode number into another file's keys)
-                if inb >= 4096 || len == 0 || len > 4096 || (key as u32).checked_add(((inb + len + 4095) / 4096) as u32 - 1).is_none()
+                let most = if run { BULK_BYTES } else { 4096 };
+                // (at most `most` bytes; the last block must not run past the file's inode number into another file's keys)
+                if inb >= 4096 || len == 0 || len > most || (run && m.sender != 7) || (key as u32).checked_add(((inb + len + 4095) / 4096) as u32 - 1).is_none()
                     || reserved_key(key + ((inb + len + 4095) / 4096) as u64 - 1) {
                     reply([9, 0, 0]);
                     continue;
                 }
+                let out: &mut [u8] = if run { bulk_area() } else { &mut sh[..] };
                 let (mut done, mut st) = (0usize, 0u64);
                 let mut fail = core::mem::take(&mut fail_get);
                 while done < len {
@@ -679,8 +705,8 @@ pub fn lfs_server() -> ! {
                     let (b, o) = (pos / 4096, pos % 4096);
                     let n = (len - done).min(4096 - o);
                     match fetch_block(fs, &domains, key + b as u64, core::mem::take(&mut fail), &mut tmp, &mut last, &mut last_key) {
-                        0 => sh[done..done + n].copy_from_slice(&tmp[o..o + n]),
-                        1 => sh[done..done + n].fill(0), // a hole
+                        0 => out[done..done + n].copy_from_slice(&tmp[o..o + n]),
+                        1 => out[done..done + n].fill(0), // a hole
                         other => {
                             st = other;
                             break;
@@ -688,7 +714,7 @@ pub fn lfs_server() -> ! {
                     }
                     done += n;
                 }
-                reply([st, epoch, if st == 0 { len as u64 } else { 0 }]);
+                reply([st, epoch, if st != 0 { 0 } else if run { generation } else { len as u64 }]);
             }
             LFS_EPOCH => {
                 reply([0, epoch, 0]);
@@ -1114,6 +1140,9 @@ pub fn storage_tests() {
     let (st, _) = read(none, 0, 512); // a hole alone
     ok &= st == 0 && cshm(C_LFS_SHM)[..512].iter().all(|&b| b == 0);
     println!("[client] TEST LFS_READ gives a range over two blocks in one call, a hole as zeros: {}", verdict(ok));
+    // (the long read is the VFS's alone: it comes with bulk pages and a generation only that link has)
+    let (st, r) = call(7, [LFS_READ_RUN, k, 100 << 16]);
+    println!("[client] TEST LFS_READ_RUN is refused to anyone but the VFS ({st} {}): {}", r[0], verdict(st == 0 && r[0] == 9));
     let bad = [read(k, 4096, 10).0, read(k, 0, 0).0, read(k, 0, 4097).0, read(k | 0xFFFF_FFFF, 100, 4096).0, read(1u64 << 62, 0, 16).0];
     println!("[client] TEST LFS_READ refuses a range that is empty, too long, starts outside the block, runs off the file's keys, or names the store's own keys ({bad:?}): {}", verdict(bad.iter().all(|&s| s == 9)));
     call(7, [LFS_FAIL_GET, 0, 0]);
