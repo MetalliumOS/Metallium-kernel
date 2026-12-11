@@ -445,6 +445,9 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
             install(t, tid, 0, Kind::Endpoint, ipc::EP_INFO, R_RECV);
             install(t, tid, 1, Kind::Endpoint, ipc::EP_GPU, R_SEND);
             install(t, tid, 2, Kind::Memory, obj::OBJ_GPU_FB, R_MAP | R_WRITE);
+            if obj::get(obj::OBJ_GPU_FB_BACK).is_some() {
+                install(t, tid, 14, Kind::Memory, obj::OBJ_GPU_FB_BACK, R_MAP | R_WRITE); // (the desktop's second buffer: the other half of a flip)
+            }
             install(t, tid, 3, Kind::Endpoint, ipc::EP_BLK, R_SEND);
             // and, as the shell: the keyboard driver and one VFS client page
             install(t, tid, 4, Kind::Endpoint, ipc::EP_KBD, R_SEND);

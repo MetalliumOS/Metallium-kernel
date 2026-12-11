@@ -1740,6 +1740,27 @@ pub fn tty_test() {
     let after = call(21, [GPU_FLUSH2 | 9 << BUFFER_SHIFT, full, 0]);
     println!("[tty] TEST a task bound to a tty's buffer draws only there, a buffer that does not exist cannot be bound, and an unbound task is refused again (replies {} {} {} {} {}): {}", bad_bind.1[0], bind.1[0], forced.1[0], unbind.1[0], after.1[0],
         verdict(bad_bind.1[0] == 1 && bind.1[0] == 0 && forced.1[0] == 0 && unbind.1[0] == 0 && after.1[0] == 1));
+    // the second buffer of tty 0 (stage 7c): a flip needs the driver's generation, names the buffer it drew in, and leaves the other client's buffer 0 recoverable
+    {
+        use crate::proto::gpu::{BACK_BUFFER, GPU_FLIP};
+        let rect = (w as u64) << 32 | (h as u64) << 48;
+        let stale = call(21, [GPU_FLIP | BACK_BUFFER << BUFFER_SHIFT, rect, 0]); // (generation 0: never the driver's)
+        let generation = stale.1[1];
+        let flip = |buffer: u64, rects: [u64; 2], flags: u64| call(21, [GPU_FLIP | buffer << BUFFER_SHIFT | flags | generation << 32, rects[0], rects[1]]);
+        let to_back = flip(BACK_BUFFER, [rect, 0], 0);
+        let shown_back = call(21, [GPU_ACTIVE, 0, 0]).1[2];
+        let bad_buffer = flip(5, [rect, 0], 0);
+        let off_screen = flip(BACK_BUFFER, [(w as u64 + 9) << 32 | (h as u64) << 48, 0], 0);
+        let to_front = flip(0, [rect, 0], 0);
+        let shown_front = call(21, [GPU_ACTIVE, 0, 0]).1[2];
+        // a client that draws in buffer 0 while the twin is shown (a greeter after the desktop ended) gets the screen back
+        let _ = flip(BACK_BUFFER, [rect, 0], 0);
+        let plain = call(21, [GPU_FLUSH2, rect, 0]);
+        let reclaimed = call(21, [GPU_ACTIVE, 0, 0]).1[2];
+        println!("[tty] TEST a flip needs the driver's generation ({:?}), names the buffer it drew in and shows it ({:?} shows {shown_back}; and back to buffer 0: {:?} shows {shown_front}), refuses a buffer or rectangle that is wrong ({:?} {:?}), and a plain present of buffer 0 takes the screen back ({:?}, shows {reclaimed}): {}",
+            stale.1, to_back.1, to_front.1, bad_buffer.1[0], off_screen.1[0], plain.1[0],
+            verdict(stale.1[0] == 4 && generation != 0 && to_back.1[0] == 0 && shown_back == 13 && bad_buffer.1[0] == 1 && off_screen.1[0] == 1 && to_front.1[0] == 0 && shown_front == 1 && plain.1[0] == 0 && reclaimed == 1));
+    }
     println!("[tty] hidden: ttys 1 and 2 are drawn, tty 0 is in front");
     sleep(300);
     for t in [1u64, 2, 0] {

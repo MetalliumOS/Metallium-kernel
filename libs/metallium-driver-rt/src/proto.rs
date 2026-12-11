@@ -67,7 +67,7 @@ pub mod gpu {
     /// Show buffer w1 (the tty in front): `GPU_SCANOUT`. Only the input driver (which sees Ctrl+Alt+F1..F12 first) and the test conductor may ask; anyone else gets 2.
     /// Replies 0, 1 for a buffer that does not exist, 2 for a refused caller.
     pub const GPU_SCANOUT: u64 = 35;
-    /// Which buffer is on the screen: reply [buffer, number of buffers, 0]. `GPU_INFO`'s third word is the number of buffers too.
+    /// Which buffer is on the screen: reply [buffer, number of buffers, the resource tty 0 shows: 1, or 13 after a `GPU_FLIP` to `BACK_BUFFER`]. `GPU_INFO`'s third word is the number of buffers too.
     pub const GPU_ACTIVE: u64 = 36;
     /// Bind a task to a tty's buffer: w1 = the task, w2 = the buffer (or `BIND_NONE` to free the entry). Only the conductor may. Every present from a bound task goes to its buffer whatever
     /// the call names, so a session's console cannot draw on another tty. Replies 0, or 1 for a refused caller, a buffer that does not exist, or no room (8 tasks). The entry outlives
@@ -85,6 +85,14 @@ pub mod gpu {
     /// whatever its caller). Without a fence the flag is ignored: the call is answered when the work is done, with `n` = 0, so a caller can tell. The caller must not draw
     /// into the buffer until the fence has reached `n`: the driver is still reading it.
     pub const PRESENT_ASYNC: u64 = 1 << 16;
+    /// Two buffers for tty 0, for a compositor that draws one frame while the host copies the last (docs/DRIVER-PLAN.md, stage 7c). Buffer 0 is the one every client of tty 0 knows; `BACK_BUFFER`
+    /// is its twin, which only the desktop's screen task (and the conductor) is given. `GPU_FLIP`: w0 = op | buffer drawn in << 8 | `PRESENT_ASYNC` | the driver's generation << 32; w1, w2 = up to two rectangles
+    /// as in `GPU_FLUSH2`. The driver copies the rectangles of that buffer to the host and shows it (when tty 0 is in front), whichever buffer was on the screen before. Replies `[0, n, 0]` as an async
+    /// present does (n = 0 when answered when done), 1 for a buffer or rectangle it does not have, 2 for a refused caller, 4 `[4, generation, 0]` when the caller's generation is not this driver's: the
+    /// driver was restarted (or the caller has never asked; pass 0), the twin's contents on the host are gone, and the caller must copy the whole picture to the buffer it draws in and send the whole
+    /// screen. Another client's `GPU_FLUSH`/`GPU_FLUSH2` of buffer 0 takes the screen back to buffer 0 first (a greeter after the desktop ended).
+    pub const GPU_FLIP: u64 = 40;
+    pub const BACK_BUFFER: u64 = 12;
     /// The version of this module's protocol: bumped when an op or a field changes meaning in a way an older client or driver would misread. (`GPU_FENCE` and `PRESENT_ASYNC` are
     /// additions that an older driver answers as an unknown op or ignores: a client finds out from the reply, so the version did not change.)
     pub const VERSION: u32 = 1;

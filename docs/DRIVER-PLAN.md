@@ -261,6 +261,30 @@ scanout buffer, so the overlap is only what it can do without drawing: serving i
 - Board: the ROCK 3C display driver (`overlay/user/gpu.rs`) ignores the flag and has no `GPU_FENCE` (it answers an unknown op with an error), so Eclipse there says
   `synchronous` and presents as before.
 
+## Stage 7c: a second scanout buffer (2026-12-11)
+
+Stage 7b let the compositor go on while the host copies a frame, but it still drew into the buffer being copied, so it could do only what does not draw. With two buffers it draws the
+next frame while the host copies the last.
+
+- Kernel: object 31 (`OBJ_GPU_FB_BACK`, 3 MiB, made only where sessions run: the desktop's boot), in the display driver's slot 10 and the screen task's slot 14; the driver backs it
+  as virtio resource 13.
+- Display protocol (additions; the version stays 1): `GPU_FLIP` (40): the caller names the buffer it drew in (`0`, or `BACK_BUFFER` = 12) and up to two rectangles; the driver copies them to
+  the host and shows that buffer (`SET_SCANOUT` and a whole flush when the screen was showing the other one). The caller also passes the driver's *generation*, a number new at every start:
+  with another (or 0) the driver does nothing and answers `[4, generation]`, because a restarted driver's host copy of the twin is gone, and the caller then draws and sends the whole
+  screen. `PRESENT_ASYNC` works as for `GPU_FLUSH2`. Callers: the screen task (role 13) and the conductor. `GPU_ACTIVE`'s third word says which resource tty 0 shows (1 or 13). A plain
+  `GPU_FLUSH`/`GPU_FLUSH2` of buffer 0 from anyone (the greeter after the desktop ended) first takes the screen back to buffer 0 (the whole of it is copied and shown), and `GPU_SCANOUT(0)`
+  shows whichever of the two was last shown.
+- Eclipse (`eclipse-os`, `flip.rs`): the buffer not on the screen is a frame behind, so before drawing, what the last frame changed is copied into it from the front one; the host's copy
+  is a frame behind too, so what is sent is the last frame's rectangles and this one's, merged to at most two (the bounding box if more). The first frame, and any frame after a
+  restart of the driver, is the whole screen. No fence wait is needed: the driver does one request at a time, so it has finished the frame before when it takes the next. If the
+  second buffer or the call is not there, Eclipse presents as in stage 7b (one buffer, a fence); if the fence is not there either, as before that.
+- Tests: host tests of the copy and of the rectangle merging; in `make tty-test` a flip without the generation is refused with it, a flip names its buffer and the driver shows it (13), a
+  bad buffer or rectangle is refused, a flip back shows 1, and a plain present of buffer 0 takes the screen back. The interactive boot (`GREETER_MANAGER=1 make greeter-test
+  GREETER=../Metallium-greeter DESKTOP=../Eclipse-shell`) starts Eclipse with `two scanout buffers`; screenshots from QMP of the start screen, of the pointer moved over it and of a page
+  after a tap show the pictures whole and a single pointer (no stale one from the other buffer); the greeter after the desktop ended is shown whole (the reclaim). A tap on Terminal
+  shows an empty page there with one buffer as well as with two: that is the harness, not the flips. Not measured: no frame time (nothing here drives continuous animation).
+- Cost: 3 MiB more on a machine that runs sessions. Board: the ROCK 3C display driver has none of it (Eclipse there presents as before).
+
 ## Block caches (2026-12-09)
 
 The cheap win from finding 1, before any ring work.

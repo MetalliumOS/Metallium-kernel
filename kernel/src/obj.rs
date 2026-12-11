@@ -67,6 +67,8 @@ pub const FB_PAGES: usize = 768;
 /// The framebuffers of the other ttys (docs/MULTIUSER-PLAN.md, *TTYs*): 1024 x 768 each, like `OBJ_GPU_FB`, which is tty 0's. Made only where sessions run (the interactive boot, `only=15`):
 /// three more are 9 MiB, which a test machine of 64 MiB does not spare.
 pub const OBJ_GPU_FB1: u16 = 28;
+/// The compositor's second scanout buffer for tty 0 (docs/DRIVER-PLAN.md, stage 7c): the same size, made only where sessions run (the desktop's boot). Object 31 was free.
+pub const OBJ_GPU_FB_BACK: u16 = 31;
 /// The most ttys (Ctrl+Alt+F1..F12): tty 0 and `TTY_MAX - 1` more buffers, which the machine makes only if it has the RAM (`tty_buffers`).
 pub const TTY_MAX: usize = 12;
 /// The framebuffer objects of ttys 4..11 (ids 28..=30 serve ttys 1..3, 31 is free): the first ids after the single session pages, `FIRST_DYNAMIC` moved up by their number.

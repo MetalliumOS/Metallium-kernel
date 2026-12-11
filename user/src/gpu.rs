@@ -65,6 +65,9 @@ const FORMAT_B8G8R8X8: u32 = 2;
 /// Buffer `b` is virtio resource `b + 1`, mapped at handle `FB_VA + b * FB_STRIDE` (the driver's slot 4 for buffer 0, `fb_slot` for the others).
 const FB_STRIDE: usize = 0x40_0000;
 const MAX_BUFFERS: usize = 12;
+/// The compositor's second buffer for tty 0: virtio resource `BACK_RES`, mapped at the handle after the tty buffers (the driver's slot 10). Absent unless the machine runs sessions.
+const BACK_RES: u32 = MAX_BUFFERS as u32 + 1;
+const BACK_SLOT: u64 = 10;
 /// The driver\'s capability slot of tty `b`\'s buffer (b >= 1): 7..9 for ttys 1..3, 16..23 for ttys 4..11 (slot 15 is the console\'s).
 const fn fb_slot(b: usize) -> u64 {
     if b <= 3 { 6 + b as u64 } else { 12 + b as u64 }
@@ -92,6 +95,11 @@ struct Gpu {
     /// How many buffers there are (1 unless the machine runs sessions) and which one is on the screen.
     buffers: usize,
     active: usize,
+    /// The second buffer of tty 0 exists, and which of the two resources (1 or `BACK_RES`) the screen shows (or would, were tty 0 in front).
+    back: bool,
+    front0: u32,
+    /// A number that is new every time the driver starts (`GPU_FLIP`'s generation: the twin's contents on the host belong to one run of the driver).
+    generation: u64,
 }
 
 impl Gpu {
@@ -185,6 +193,18 @@ impl Gpu {
         self.send(56, 24) == RESP_OK_NODATA
     }
 
+    /// A client of tty 0 that draws in buffer 0 while the screen shows the compositor's twin (a greeter after the desktop ended): copy buffer 0 whole to the host and show it.
+    fn reclaim_buffer0(&mut self) -> bool {
+        if self.front0 == 1 {
+            return true;
+        }
+        let ok = self.transfer(1, 0, 0, W, H) && (self.active != 0 || (self.scanout(1, W, H) && self.flush(1, 0, 0, W, H)));
+        if ok {
+            self.front0 = 1;
+        }
+        ok
+    }
+
     /// Show a rectangle that was transferred.
     fn flush(&mut self, id: u32, x: usize, y: usize, w: usize, h: usize) -> bool {
         self.begin(CMD_RESOURCE_FLUSH);
@@ -225,7 +245,7 @@ fn gpu_init() -> Result<Gpu, &'static str> {
     }
     let q = pci.queue(0, 8, va(QUEUE_VA), queue_pa)?; // queue 0 is the control queue
     pci.driver_ok();
-    let mut g = Gpu { pci, q, cmd_pa, fb_pa, host_enabled: 0, buffers: 1, active: 0 };
+    let mut g = Gpu { pci, q, cmd_pa, fb_pa, host_enabled: 0, buffers: 1, active: 0, back: false, front0: 1, generation: (ticks() << 8 | 1) & 0x7FFF_FFFF | 1 };
 
     g.begin(CMD_GET_DISPLAY_INFO);
     if g.send(24, 24 + 16 * 24) != RESP_OK_DISPLAY_INFO {
@@ -247,7 +267,15 @@ fn gpu_init() -> Result<Gpu, &'static str> {
         }
         g.buffers = b + 1;
     }
-    println!("[gpu] scanout {W}x{H} ready (host reports {host_w}x{host_h}, enabled={enabled}), {} buffer(s)", g.buffers);
+    // the compositor's second buffer for tty 0, where the machine has one (it has the tty buffers too)
+    if mem_map(BACK_SLOT, FB_VA + (BACK_RES as usize - 1) * FB_STRIDE, true) == 0 {
+        let (s, pa, pages, _) = cap_info(BACK_SLOT);
+        if s != 0 || (pages as usize) * 4096 < FB_BYTES || !g.create(BACK_RES, W, H) || !g.attach(BACK_RES, pa, FB_BYTES) {
+            return Err("could not set up the second buffer");
+        }
+        g.back = true;
+    }
+    println!("[gpu] scanout {W}x{H} ready (host reports {host_w}x{host_h}, enabled={enabled}), {} buffer(s){}", g.buffers, if g.back { ", second buffer for tty 0" } else { "" });
     Ok(g)
 }
 
@@ -273,6 +301,10 @@ pub fn gpu_driver() -> ! {
         // a present names its tty's buffer (0 when it says nothing); one that is not on the screen is copied to the host, not shown
         let res = buffer as u32 + 1;
         let shown = buffer == g.active;
+        if (op == GPU_FLUSH || op == GPU_FLUSH2) && buffer == 0 && g.front0 != 1 && !g.reclaim_buffer0() {
+            reply([1, 0, 0]);
+            continue;
+        }
         match op {
             GPU_FLUSH | GPU_FLUSH2 if buffer >= g.buffers => {
                 reply([1, 0, 0]);
@@ -285,6 +317,60 @@ pub fn gpu_driver() -> ! {
                 }
                 let ok = if shown { g.present(res, x, y, w, h) } else { g.transfer(res, x, y, w, h) };
                 reply([!ok as u64, 0, 0]);
+            }
+            GPU_FLIP => {
+                let role = sysinfo_at(3, m.sender)[5];
+                if m.sender != 0 && role != 13 {
+                    reply([2, 0, 0]);
+                    continue;
+                }
+                // (the buffer is named, not looked up: a task bound to another tty's buffer cannot flip)
+                let named = (m.w[0] >> BUFFER_SHIFT) as usize & 0xFF;
+                let res = if named == 0 { 1 } else { BACK_RES };
+                if !g.back || (named != 0 && named as u64 != BACK_BUFFER) || bound.iter().any(|b| b.0 as u64 == m.sender && b.1 != 0) {
+                    reply([1, 0, 0]);
+                    continue;
+                }
+                if (m.w[0] >> 32) != g.generation {
+                    reply([4, g.generation, 0]);
+                    continue;
+                }
+                let unpack = |v: u64| (v as usize & 0xffff, (v >> 16) as usize & 0xffff, (v >> 32) as usize & 0xffff, (v >> 48) as usize);
+                let rects = [unpack(m.w[1]), unpack(m.w[2])];
+                let valid = |&(x, y, w, h): &(usize, usize, usize, usize)| w != 0 && h != 0 && x + w <= W && y + h <= H;
+                if rects.iter().any(|r| (r.2 != 0 || r.3 != 0) && !valid(r)) {
+                    reply([1, 0, 0]);
+                    continue;
+                }
+                let n = if m.w[0] & crate::proto::gpu::PRESENT_ASYNC != 0 && fence != 0 {
+                    frames += 1;
+                    reply([0, frames, 0]);
+                    frames
+                } else {
+                    0
+                };
+                let mut ok = true;
+                let (mut x0, mut y0, mut x1, mut y1, mut any) = (W, H, 0, 0, false);
+                for r in rects.iter().filter(|r| valid(r)) {
+                    ok &= g.transfer(res, r.0, r.1, r.2, r.3);
+                    (x0, y0, x1, y1, any) = (x0.min(r.0), y0.min(r.1), x1.max(r.0 + r.2), y1.max(r.1 + r.3), true);
+                }
+                if ok && g.active == 0 {
+                    if g.front0 != res {
+                        // the other picture goes on the screen: all of it (the host's copy of this buffer is whole, but the display has to be told)
+                        ok = g.scanout(res, W, H) && g.flush(res, 0, 0, W, H);
+                    } else if any {
+                        ok = g.flush(res, x0, y0, x1 - x0, y1 - y0);
+                    }
+                }
+                if ok {
+                    g.front0 = res;
+                }
+                if n == 0 {
+                    reply([!ok as u64, 0, 0]);
+                } else if fence_signal(fence, n) < 0 {
+                    fence = 0;
+                }
             }
             GPU_FENCE => {
                 let role = sysinfo_at(3, m.sender)[5];
@@ -351,7 +437,8 @@ pub fn gpu_driver() -> ! {
                     continue;
                 }
                 // the buffer shown is whole: copy all of it, then point the scanout at it
-                let ok = g.transfer(b as u32 + 1, 0, 0, W, H) && g.scanout(b as u32 + 1, W, H) && g.flush(b as u32 + 1, 0, 0, W, H);
+                let res = if b == 0 { g.front0 } else { b as u32 + 1 };
+                let ok = g.transfer(res, 0, 0, W, H) && g.scanout(res, W, H) && g.flush(res, 0, 0, W, H);
                 if ok {
                     g.active = b;
                     println!("[gpu] tty {b} is in front");
@@ -359,7 +446,7 @@ pub fn gpu_driver() -> ! {
                 reply([!ok as u64, 0, 0]);
             }
             GPU_ACTIVE => {
-                reply([g.active as u64, g.buffers as u64, 0]);
+                reply([g.active as u64, g.buffers as u64, g.front0 as u64]);
             }
             GPU_BIND => {
                 // only the conductor binds (it starts a session's console and knows which tty it is for); w2 = BIND_NONE frees the task's entry
