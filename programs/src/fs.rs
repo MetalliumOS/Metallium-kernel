@@ -12,6 +12,11 @@ fn va() -> usize {
 }
 const DATA: usize = 256;
 const MAXIO: usize = 4096 - DATA;
+/// Pages of the session (the kernel says, `SYSINFO` 18: one on a kernel that has only the first page); a read or write moves up to this much less `DATA` per call.
+static PAGES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
+fn bulk_io() -> usize {
+    PAGES.load(core::sync::atomic::Ordering::Relaxed) * 4096 - DATA
+}
 
 const V_OPEN: u64 = 50;
 const V_READ: u64 = 51;
@@ -42,6 +47,8 @@ fn map_session() -> Result<(), i64> {
         if r < 0 {
             return Err(r);
         }
+        let pages = crate::svc(crate::SYSINFO, 18, 0, 0, 0, 0)[3] as usize;
+        PAGES.store(if (1..=16).contains(&pages) { pages } else { 1 }, core::sync::atomic::Ordering::Relaxed);
         VA.store(r as usize, core::sync::atomic::Ordering::Relaxed);
     }
     Ok(())
@@ -129,7 +136,7 @@ impl Sess {
     /// Copy `src` into the session page at `off`. The page is shared with the VFS server, so it is only touched through raw
     /// pointers and only while the program's file lock is held (one request at a time).
     fn put(&self, off: usize, src: &[u8]) {
-        assert!(off + src.len() <= 4096);
+        assert!(off + src.len() <= PAGES.load(core::sync::atomic::Ordering::Relaxed) * 4096);
         // SAFETY: `va()` is the mapped 4096-byte session page (Sess exists only after a successful map); the range is checked
         // above; `src` is a caller slice that cannot overlap the foreign page.
         unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), (va() as *mut u8).add(off), src.len()) }
@@ -141,7 +148,7 @@ impl Sess {
 
     /// Copy from the session page at `off` into `dst`.
     fn get(&self, off: usize, dst: &mut [u8]) {
-        assert!(off + dst.len() <= 4096);
+        assert!(off + dst.len() <= PAGES.load(core::sync::atomic::Ordering::Relaxed) * 4096);
         // SAFETY: as in `put`.
         unsafe { core::ptr::copy_nonoverlapping((va() as *const u8).add(off), dst.as_mut_ptr(), dst.len()) }
     }
@@ -178,7 +185,7 @@ impl Sess {
     fn read(&self, fd: u64, buf: &mut [u8]) -> Result<usize, Error> {
         let mut done = 0;
         while done < buf.len() {
-            let want = (buf.len() - done).min(MAXIO);
+            let want = (buf.len() - done).min(bulk_io());
             let (n, _) = self.rpc(V_READ, fd, want as u64)?;
             if n == 0 {
                 break;
@@ -192,7 +199,7 @@ impl Sess {
     fn write(&self, fd: u64, data: &[u8]) -> Result<usize, Error> {
         let mut done = 0;
         while done < data.len() {
-            let n = (data.len() - done).min(MAXIO);
+            let n = (data.len() - done).min(bulk_io());
             self.put(DATA, &data[done..done + n]);
             let (wrote, _) = self.rpc(V_WRITE, fd, n as u64)?;
             done += wrote as usize;

@@ -183,16 +183,21 @@ pub fn sessions() -> usize {
     SESSIONS.load(core::sync::atomic::Ordering::SeqCst)
 }
 
-/// Allocate the session pages of one kind: the region (one object over `sessions()` contiguous frames) and one single-page object per session.
-pub fn make_sessions(region: u16, first: u16) {
+/// Pages of one file session: page 0 as always (names, then data from offset 256), then `FS_BULK_PAGES` more that carry on the data, so one call moves
+/// up to `FS_SESSION_PAGES * 4096 - 256` bytes (docs/DRIVER-PLAN.md, stage 5d). Network sessions are one page.
+pub const FS_BULK_PAGES: usize = 4;
+pub const FS_SESSION_PAGES: usize = 1 + FS_BULK_PAGES;
+
+/// Allocate the session pages of one kind: the region (one object over `sessions()` sessions of `stride` contiguous pages) and one object per session.
+pub fn make_sessions(region: u16, first: u16, stride: usize) {
     let n = sessions();
-    let pa = mem::alloc_contig(n, mem::OWNER_KERNEL).expect("session pages");
-    for k in 0..n {
+    let pa = mem::alloc_contig(n * stride, mem::OWNER_KERNEL).expect("session pages");
+    for k in 0..n * stride {
         crate::frame::phys::zero_page(pa + k * mem::PAGE);
     }
-    set(region, ObjKind::Ram, pa, n, 0);
+    set(region, ObjKind::Ram, pa, n * stride, 0);
     for k in 0..n {
-        set(first + k as u16, ObjKind::Ram, pa + k * mem::PAGE, 1, 0);
+        set(first + k as u16, ObjKind::Ram, pa + k * stride * mem::PAGE, stride, 0);
     }
 }
 

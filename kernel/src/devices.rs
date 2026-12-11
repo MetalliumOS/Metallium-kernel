@@ -413,7 +413,7 @@ fn setup_blk(_f: &pci::Func, d: &Exposed) {
     }
     set(OBJ_SHM_ROFS_VFS, ObjKind::Ram, mem::alloc_contig(ROFS_VFS_PAGES, mem::OWNER_KERNEL).expect("rofs-vfs shm"), ROFS_VFS_PAGES, 0);
     set(OBJ_SHM_LFS_VFS, ObjKind::Ram, mem::alloc_contig(LFS_VFS_PAGES, mem::OWNER_KERNEL).expect("lfs-vfs shm"), LFS_VFS_PAGES, 0);
-    crate::obj::make_sessions(OBJ_SHM_VFS_REGION, OBJ_SHM_VFS_PROG0);
+    crate::obj::make_sessions(OBJ_SHM_VFS_REGION, OBJ_SHM_VFS_PROG0, FS_SESSION_PAGES);
     irq::register(IRQ_BLK as usize, d.irq_id);
 }
 
@@ -469,6 +469,6 @@ fn setup_net(_f: &pci::Func, d: &Exposed) {
     set(OBJ_NET_QUEUES, ObjKind::Dma, mem::alloc_contig(2, mem::OWNER_KERNEL).expect("net queues"), 2, 0);
     set(OBJ_NET_BUFS, ObjKind::Dma, mem::alloc_contig(NET_BUF_PAGES, mem::OWNER_KERNEL).expect("net buffers"), NET_BUF_PAGES, 0);
     set(OBJ_NET_RING, ObjKind::Ram, mem::alloc(mem::OWNER_KERNEL).expect("net ring"), 1, 0);
-    crate::obj::make_sessions(OBJ_SHM_NET_REGION, OBJ_SHM_NET_PROG0);
+    crate::obj::make_sessions(OBJ_SHM_NET_REGION, OBJ_SHM_NET_PROG0, 1);
     irq::register(IRQ_NET as usize, d.irq_id);
 }

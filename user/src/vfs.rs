@@ -97,7 +97,10 @@ const VA_CLIENT0: usize = 0x8026_0000; // sender 0: test conductor
 const VA_CLIENT8: usize = 0x8027_0000; // sender 8: application
 const VA_SHELL: usize = 0x8028_0000; // sender SHELL_SENDER: the shell
 /// Pages for programs with file-system access: session k of the kernel's pool is VFS capability slot 16 + k.
-const VA_PROG0: usize = 0x8029_0000;
+/// (in the big window: the sessions of programs take `FS_SESSION_PAGES` pages each, more than the small one holds for the most sessions there can be)
+const VA_PROG0: usize = 0xA000_0000;
+/// Pages of one program's file session (the kernel says).
+static SESSION_PAGES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
 static PROG_SESSIONS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static SHELL_TASK: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(20);
 
@@ -115,16 +118,22 @@ fn find_shell() {
 /// A session page shared with another task (a client, or a backend). The peer writes it at any time it runs, so the page is never
 /// turned into a Rust reference: everything goes through copies in and out (`put`, `get`, `vec`, `snap`), each a bounded raw copy.
 #[derive(Clone, Copy)]
-struct Pg(usize);
+struct Pg(usize, usize);
 
+/// A single page (`BS` bytes).
 fn page(va: usize) -> Pg {
-    Pg(va)
+    Pg(va, BS)
+}
+
+/// A session of `bytes` bytes (the pages of a program's file session are one object, `FS_SESSION_PAGES` long).
+fn page_of(va: usize, bytes: usize) -> Pg {
+    Pg(va, bytes)
 }
 
 impl Pg {
     /// Copy `src` into the page at `off`.
     fn put(self, off: usize, src: &[u8]) {
-        assert!(off <= BS && src.len() <= BS - off);
+        assert!(off <= self.1 && src.len() <= self.1 - off);
         // SAFETY: callers pass the address of a page `vfs_server` mapped (VA_ROFS, VA_LFS, the client sessions) or a client's own
         // mapped session page of `BS` bytes; the range is inside it (asserted); `src` is a local slice, never inside the page.
         unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), (self.0 as *mut u8).add(off), src.len()) }
@@ -132,7 +141,7 @@ impl Pg {
 
     /// Copy page bytes at `off` into `dst`.
     fn get(self, off: usize, dst: &mut [u8]) {
-        assert!(off <= BS && dst.len() <= BS - off);
+        assert!(off <= self.1 && dst.len() <= self.1 - off);
         // SAFETY: as `put`; `dst` is a local slice.
         unsafe { core::ptr::copy_nonoverlapping((self.0 as *const u8).add(off), dst.as_mut_ptr(), dst.len()) }
     }
@@ -145,9 +154,9 @@ impl Pg {
 
     /// Set the bytes from `from` to the end of the page to `byte`.
     fn fill_from(self, from: usize, byte: u8) {
-        assert!(from <= BS);
-        // SAFETY: as `put`: `from..BS` is inside the page.
-        unsafe { core::ptr::write_bytes((self.0 as *mut u8).add(from), byte, BS - from) }
+        assert!(from <= self.1);
+        // SAFETY: as `put`: `from..self.1` is inside the page.
+        unsafe { core::ptr::write_bytes((self.0 as *mut u8).add(from), byte, self.1 - from) }
     }
 
     fn snap<const N: usize>(self, off: usize) -> [u8; N] {
@@ -1188,11 +1197,11 @@ const FDS: usize = 16;
 
 /// The page of `sender`'s session, whether this is a new program in that task slot (its descriptor table must
 /// start empty), and whose descriptor table it is (the program's, for a thread). Programs started with file-system access are known to the kernel, which says which page is theirs.
-fn client_page(sender: u64, gens: &mut [u64]) -> Option<(usize, bool, usize)> {
+fn client_page(sender: u64, gens: &mut [u64]) -> Option<(usize, usize, bool, usize)> {
     match sender {
-        0 => Some((va(VA_CLIENT0), false, 0)),
-        8 => Some((va(VA_CLIENT8), false, 8)),
-        s if s == SHELL_TASK.load(core::sync::atomic::Ordering::Relaxed) => Some((va(VA_SHELL), false, s as usize)),
+        0 => Some((va(VA_CLIENT0), BS, false, 0)),
+        8 => Some((va(VA_CLIENT8), BS, false, 8)),
+        s if s == SHELL_TASK.load(core::sync::atomic::Ordering::Relaxed) => Some((va(VA_SHELL), BS, false, s as usize)),
         // (a boot task below 27 that has a session page, the consoles of ttys 1..3, is served like a program: the kernel says which page is its own)
         s if s != 0 && (s as usize) < gens.len() => {
             let r = sysinfo_at(5, s);
@@ -1203,7 +1212,8 @@ fn client_page(sender: u64, gens: &mut [u64]) -> Option<(usize, bool, usize)> {
             }
             let fresh = gens[owner] != gen;
             gens[owner] = gen;
-            Some((va(VA_PROG0 + page * 0x1000), fresh, owner))
+            let pages = SESSION_PAGES.load(core::sync::atomic::Ordering::Relaxed);
+            Some((va(VA_PROG0 + page * pages * 0x1000), pages * BS, fresh, owner))
         }
         _ => None,
     }
@@ -1221,7 +1231,8 @@ pub fn vfs_server() -> ! {
     let info = sysinfo_at(18, 0);
     let (sessions, slots) = (info[1] as usize, info[2] as usize);
     PROG_SESSIONS.store(sessions, core::sync::atomic::Ordering::Relaxed);
-    // (all the session pages are one object, in slot 16: page k is at VA_PROG0 + k * 4096)
+    SESSION_PAGES.store((info[3] as usize).max(1), core::sync::atomic::Ordering::Relaxed);
+    // (all the sessions are one object, in slot 16: session k is at VA_PROG0 + k * SESSION_PAGES * 4096)
     for (slot, va) in maps.into_iter().chain([(16, VA_PROG0)]) {
         if mem_map(slot, va, true) != 0 {
             println!("[vfs] mapping failed");
@@ -1249,7 +1260,7 @@ pub fn vfs_server() -> ! {
     let mut scopes: Vec<Option<Scope>> = (0..slots).map(|_| None).collect();
     loop {
         let m = recv(0);
-        let Some((va, fresh, who)) = client_page(m.sender, &mut gens) else {
+        let Some((va, bytes, fresh, who)) = client_page(m.sender, &mut gens) else {
             reply([EINVAL, 0, 0]);
             continue;
         };
@@ -1260,7 +1271,7 @@ pub fn vfs_server() -> ! {
             reply([EINVAL, 0, 0]); // fault injection is the test conductor's tool, not every client's
             continue;
         }
-        let pg = page(va);
+        let pg = page_of(va, bytes);
         if m.w[0] == V_SCOPE {
             reply(scope_request(&ds, &mut scopes, &gens, who, pg, m.w[1], m.w[2]));
             continue;
@@ -1379,7 +1390,7 @@ fn handle(ds: &mut Datafs, table: &mut [Fd], pg: Pg, w: [u64; 3], scope: Option<
         }
         V_READ => {
             let Some(i) = fd_slot(table, w[1]) else { return err(EBADF) };
-            let len = (w[2] as usize).min(MAXIO);
+            let len = (w[2] as usize).min(pg.1 - DATA);
             let mut buf = vec![0u8; len];
             let res = match &mut table[i] {
                 Fd::Rofs { path, off } => rofs_read_cached(path, *off, &mut buf).map(|n| {
@@ -1411,7 +1422,7 @@ fn handle(ds: &mut Datafs, table: &mut [Fd], pg: Pg, w: [u64; 3], scope: Option<
         }
         V_WRITE => {
             let Some(i) = fd_slot(table, w[1]) else { return err(EBADF) };
-            let len = (w[2] as usize).min(MAXIO);
+            let len = (w[2] as usize).min(pg.1 - DATA);
             match &mut table[i] {
                 Fd::Data { slot, ino, off, flags, gen } if *flags & O_WRITE != 0 && ds.ents[*slot].ino == *ino && ds.wgen[*slot] == *gen => {
                     match ds.write(*slot, *off, &pg.vec(DATA, len)) {

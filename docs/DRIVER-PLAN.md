@@ -187,6 +187,16 @@ the run by path. Result (single QEMU runs, busy host): rofs calls per program im
 file 64 → 19; time per program image 3.4 → 2.6 ms, per big file 9.6 → 6.6 ms. The client-to-VFS calls are unchanged (24 and 65 per read), because the
 client still moves 3,840 bytes per call: that is the remaining cost, and the next place to look.
 
+## Stage 5d: a bigger file session for programs (2026-12-11)
+
+The 3,840-byte limit of one client-to-VFS call came from the session being one page. A program's session is now one object of `FS_SESSION_PAGES` = 5
+pages (`obj.rs`; `make_sessions` takes a stride), mapped as one block, so data simply carries on past the first page: no new operation. The VFS keeps
+the region of all sessions in the big window (`0xA000_0000`: 255 sessions of 5 pages do not fit the small one) and clamps each request to the size of the
+caller's own session (the console and the conductor stay at one page). The program library asks `SYSINFO` 18 how many pages it has, and falls back to
+one on a kernel that says nothing. Cost: 4 more pages per session, so 20 KiB each (about 5 MiB at the most, 255 sessions). The session pages are zeroed
+whole when a program takes one. Tests: `fsprog` (bit 9: a 30,000-byte file written and read back whole, a system file over 40,000 bytes read whole),
+inside the program manager scenario; the whole `qemu-test`, `session-test`, `volume-test`, `tty-test`, `chaos`, `fuzz`, `greeter-test` and `scale` pass.
+
 ## Block caches (2026-12-09)
 
 The cheap win from finding 1, before any ring work.

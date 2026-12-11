@@ -291,7 +291,7 @@ program!("progctl", |c| {
     let sb = ask(OP_START, 0, "fsb");
     let answered = until(300, || saved("fsa", 0).1 == 0xFEED && saved("fsb", 0).1 == 0xFEED);
     let (aa, ab) = (saved("fsa", 0).0, saved("fsb", 0).0);
-    check("a program's storage is private: /data is its own directory, nothing outside it can be named, and it has a quota", sa[0] == 0 && sb[0] == 0 && answered && aa == 0x1FF && ab == 0x1FF, &alloc::format!("(answers {aa:#x} and {ab:#x} of 0x1ff)"));
+    check("a program's storage is private: /data is its own directory, nothing outside it can be named, and it has a quota", sa[0] == 0 && sb[0] == 0 && answered && aa == 0x3FF && ab == 0x3FF, &alloc::format!("(answers {aa:#x} and {ab:#x} of 0x3ff)"));
     let (na, nb) = (fs::read("/data/programdata/fsa/note.txt").unwrap_or_default(), fs::read("/data/programdata/fsb/note.txt").unwrap_or_default());
     check("each program's files are where the manager put them and hold only that program's data", na == b"secret-of-fsa" && nb == b"secret-of-fsb" && fs::read("/data/programdata/fsa/f0").is_ok(), "");
     let fsb_files = fs::read_dir("/data/programdata/fsb").map(|l| l.len()).unwrap_or(0);
@@ -300,7 +300,7 @@ program!("progctl", |c| {
     let answered_q = until(300, || saved("fsq", 0).1 == 0xFEED);
     let aq = saved("fsq", 0).0;
     let fsq_files = fs::read_dir("/data/programdata/fsq").map(|l| l.len()).unwrap_or(0);
-    check("a manifest's `quota` raises the entry limit of the program's directory (all 40 files fit where the default holds 12)", sq[0] == 0 && answered_q && aq == 0x1FF && fsq_files >= 41, &alloc::format!("(answer {aq:#x}, {fsq_files} entries)"));
+    check("a manifest's `quota` raises the entry limit of the program's directory (all 40 files fit where the default holds 12)", sq[0] == 0 && answered_q && aq == 0x3FF && fsq_files >= 41, &alloc::format!("(answer {aq:#x}, {fsq_files} entries)"));
     check("uninstalling a program removes its data", ask(OP_UNINSTALL, 0, "fsa")[0] == 0 && fs::read_dir("/data/programdata/fsa").is_err() && fs::read("/data/programdata/fsb/note.txt").is_ok(), "");
 
     // ---- stopping ----

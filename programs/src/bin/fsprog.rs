@@ -13,6 +13,7 @@ use metallium_programs::*;
 //   2 cannot read the manager's packages (/data/programs) 3 `..` is refused
 //   4 listing /data shows only its own file           5 at most 12 files can be made, not 40
 //   6 /system is readable                             7 /system is not writable
+//   9 a 30,000-byte file (more than one call moves) comes back as written, and a system file of more than 40,000 bytes reads whole
 //   8 it cannot confine other programs (scope on any task but its own children is refused)
 struct Probe {
     id: String,
@@ -25,6 +26,15 @@ impl Ability for Probe {
         if fs::write("/data/note.txt", note.as_bytes()).is_ok() && fs::read("/data/note.txt").map_or(false, |b| b == note.as_bytes()) {
             code |= 1;
         }
+        // bigger than one call moves even with the whole session (it is a few pages long): the pieces must join without a seam
+        let big: alloc::vec::Vec<u8> = (0..30_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        if fs::write("/data/note.txt", &big).is_ok()
+            && fs::read("/data/note.txt").map_or(false, |b| b == big)
+            && fs::read("/system/bin/hello").map_or(false, |b| b.len() > 40_000)
+        {
+            code |= 512;
+        }
+        let _ = fs::write("/data/note.txt", note.as_bytes());
         let other = if self.id == "fsa" { "fsb" } else { "fsa" };
         if fs::read(&format!("/data/programdata/{other}/note.txt")).is_err() && fs::read(&format!("/data/programdata/{other}")).is_err() {
             code |= 2;

@@ -239,7 +239,10 @@ The VFS is a service: send `IPC_CALL` to its endpoint with the session page mapp
 (`programs/src/fs.rs` is a client). Operations: open 50, read 51, write 52, seek 53, close 54 (a close commits written
 data), stat 55, list 56, unlink 57, mkdir 58, sync 59. `/system` (EROFS, read-only) and `/data` (log-structured, crash
 safe). Status in reply word 0: 0 ok, ENOENT 1, EISDIR 2, EBADF 3, EROFS 4, ENOSPC 5, EINVAL 6, EIO 7, EEXIST 8,
-ENOTEMPTY 9, EPERM 10. A program's descriptors belong to it and vanish with it (a new program in the same slot starts clean).
+ENOTEMPTY 9, EPERM 10. A program's file session is `FS_SESSION_PAGES` (5) pages in one object (`SYSINFO` 18, `x3`, says how many; a kernel that has
+only the first page reports 0 or 1): names and data share the one mapping, data from offset 256, so a read or write moves up to `pages * 4096 - 256`
+bytes (20,224) in a call instead of 3,840. The other clients of the VFS (the console, the test conductor) have one page and the old limit; the server
+clamps every request to the size of the caller's own session. A program's descriptors belong to it and vanish with it (a new program in the same slot starts clean).
 
 **Confined programs (`SCOPE` 62).** A parent can confine a program it started to one directory of `/data`: path in the page, `w1` = the
 child's task id. Afterwards the child's `/data` *is* that directory (a path is rewritten after `..` has been refused, so nothing

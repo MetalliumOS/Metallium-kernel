@@ -754,6 +754,7 @@ fn sysinfo(cur: usize, page: u64, arg: u64) -> Out {
             // how many file sessions and network sessions there are (x1), and task slots (x2): the servers size their tables to them
             f.x[1] = crate::obj::sessions() as u64;
             f.x[2] = task::limit() as u64;
+            f.x[3] = crate::obj::FS_SESSION_PAGES as u64; // pages of one file session (the VFS finds session k at k * this)
             Out::Ret(0)
         }
         19 => {

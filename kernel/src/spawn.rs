@@ -429,7 +429,9 @@ pub fn boot_fs_page(tid: usize) -> Option<u8> {
 /// paths or network data, and the new program maps it.
 fn clear_session_page(obj: u16) {
     if let Some(o) = crate::obj::get(obj) {
-        crate::frame::phys::zero_page(o.pa);
+        for k in 0..o.pages {
+            crate::frame::phys::zero_page(o.pa + k * crate::mem::PAGE);
+        }
     }
 }
 
