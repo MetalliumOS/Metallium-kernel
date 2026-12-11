@@ -53,6 +53,7 @@ mod diskbench;
 pub use metallium_driver_rt::{dma, proto, virtio};
 // the network service, its driver and the HTTP client live in the networking repository (see its README.md)
 pub use metallium_net_services::{httpc, netd, netdrv, netring};
+mod gfxbench;
 mod heap;
 mod ring;
 mod sched;
@@ -110,6 +111,10 @@ fn client() -> ! {
         }
         9 => {
             programs::scale_tests(); // make scale: every slot of a table of 1024 tasks
+            exit(0)
+        }
+        18 => {
+            gfxbench::run(); // make gfx-bench: the 2D canvas's primitives, timed (Metallium-graphics, docs/DESIGN.md step 4)
             exit(0)
         }
         17 => {

@@ -219,8 +219,49 @@ pub fn blend(dst: u32, src: u32, alpha: u32) -> u32 {
     if a == 0 {
         return dst & 0xFF_FFFF;
     }
-    let ch = |s: u32| div255(((src >> s) & 0xFF) * a + ((dst >> s) & 0xFF) * (255 - a)) << s;
-    ch(16) | ch(8) | ch(0)
+    blend_mid(dst, src, a)
+}
+
+/// `blend` for `a` in 1..=254: red and blue are computed together in the two 16-bit lanes of one word (each lane holds at most 255 * 255 + 128 + 255, so
+/// nothing carries into the next), green on its own. The rounding is `div255`'s, channel for channel.
+#[inline(always)]
+fn blend_mid(dst: u32, src: u32, a: u32) -> u32 {
+    const M: u32 = 0x00FF_00FF;
+    let rb = (src & M) * a + (dst & M) * (255 - a) + 0x0080_0080;
+    let rb = ((rb + ((rb >> 8) & M)) >> 8) & M;
+    let g = div255(((src >> 8) & 0xFF) * a + ((dst >> 8) & 0xFF) * (255 - a));
+    rb | g << 8
+}
+
+/// `color` blended over every pixel of `row` with opacity `alpha`.
+fn blend_row(row: &mut [u32], color: u32, alpha: u32) {
+    match alpha.min(255) {
+        0 => {}
+        255 => row.fill(color & 0xFF_FFFF),
+        a => {
+            // two pixels at a time in one 64-bit word: red and blue of both in its four 16-bit lanes, green of both in two more
+            const M: u64 = 0x00FF_00FF_00FF_00FF;
+            const MG: u64 = 0x0000_00FF_0000_00FF;
+            let (a64, ia64) = (a as u64, 255 - a as u64);
+            let src_rb = (color as u64 & 0x00FF_00FF) * 0x1_0000_0001 & M;
+            let src_g = (color as u64 >> 8 & 0xFF) * 0x1_0000_0001 & MG;
+            let (srb, sg) = (src_rb * a64 + 0x0080_0080_0080_0080, src_g * a64 + 0x0000_0080_0000_0080);
+            let mut pairs = row.chunks_exact_mut(2);
+            for p in &mut pairs {
+                let x = p[0] as u64 | (p[1] as u64) << 32;
+                let rb = srb + (x & M) * ia64;
+                let g = sg + (x >> 8 & MG) * ia64;
+                let rb = ((rb + ((rb >> 8) & M)) >> 8) & M;
+                let g = ((g + ((g >> 8) & MG)) >> 8) & MG;
+                let out = rb | g << 8;
+                p[0] = out as u32;
+                p[1] = (out >> 32) as u32;
+            }
+            for p in pairs.into_remainder() {
+                *p = blend_mid(*p, color, a);
+            }
+        }
+    }
 }
 
 /// A colour between `a` and `b`, `t` of 256 of the way.
@@ -347,9 +388,7 @@ impl<'a> Canvas<'a> {
         let r = r.intersect(&self.clip);
         for y in r.y..r.bottom() {
             let o = (y * self.stride + r.x) as usize;
-            for p in &mut self.px[o..o + r.w as usize] {
-                *p = blend(*p, color, alpha);
-            }
+            blend_row(&mut self.px[o..o + r.w as usize], color, alpha);
         }
     }
 
@@ -385,14 +424,23 @@ impl<'a> Canvas<'a> {
                 self.fill_blend(Rect::new(vis.x, y, vis.w, 1), color, alpha);
                 continue;
             }
-            // the row inside the band: `band` counts rows from the nearest edge, and the corner circle is mirrored
-            let cy = band;
-            for x in vis.x..vis.right() {
-                let from_left = x - r.x;
-                let from_right = r.right() - 1 - x;
-                let edge = from_left.min(from_right);
-                let cov = if edge >= radius { 255 } else { corner_cov(radius, edge, cy) };
-                self.plot(x, y, color, cov * alpha.min(255) / 255);
+            // the row inside the band: `band` counts rows from the nearest edge, and the corner circle is mirrored. Only the pixels within `radius` of the
+            // left or right edge have a coverage to work out; what lies between is the plain translucent span.
+            let alpha = alpha.min(255);
+            let (left_end, right_start) = ((r.x + radius).clamp(vis.x, vis.right()), (r.right() - radius).clamp(vis.x, vis.right()));
+            let (left_end, right_start) = (left_end.min(right_start.max(left_end)), right_start.max(left_end));
+            for x in (vis.x..left_end).chain(right_start..vis.right()) {
+                let edge = (x - r.x).min(r.right() - 1 - x);
+                let cov = corner_cov(radius, edge, band);
+                if cov != 0 {
+                    let a = cov * alpha / 255;
+                    let p = self.at(x, y);
+                    *p = blend(*p, color, a);
+                }
+            }
+            if left_end < right_start {
+                let o = (y * self.stride + left_end) as usize;
+                blend_row(&mut self.px[o..o + (right_start - left_end) as usize], color, alpha);
             }
         }
     }
@@ -401,21 +449,102 @@ impl<'a> Canvas<'a> {
     /// next. `offset_y` moves it down (a window looks lifted).
     pub fn shadow(&mut self, r: Rect, radius: i32, layers: i32, strength: u32, offset_y: i32) {
         let r = r.translate(0, offset_y);
-        for i in (1..=layers).rev() {
-            // the outermost layers are the faintest: the shadow fades out
-            let a = strength * (layers - i + 1) as u32 / (layers as u32 * 3).max(1);
-            self.fill_round(r.inflate(i), radius + i, 0x000000, a);
-        }
+        let list: alloc::vec::Vec<(Rect, i32, u32)> = (1..=layers)
+            .rev()
+            .map(|i| {
+                // the outermost layers are the faintest: the shadow fades out
+                let a = strength * (layers - i + 1) as u32 / (layers as u32 * 3).max(1);
+                (r.inflate(i), radius + i, a)
+            })
+            .collect();
+        self.shadow_layers(&list, 0x000000);
     }
 
     /// A soft shadow of a given colour (cool shadows suit light backdrops): `blur` pixels of falloff, `strength` 0..=255.
     pub fn shadow_color(&mut self, r: Rect, radius: i32, blur: i32, strength: u32, offset_y: i32, color: u32) {
         let r = r.translate(0, offset_y);
-        for i in (1..=blur).rev() {
-            // a smooth falloff: the layers' opacity follows the square of the distance to the edge
-            let t = (blur - i + 1) as u32;
-            let a = strength * t * t / (blur as u32 * blur as u32 * 4).max(1);
-            self.fill_round(r.inflate(i), radius + i, color, a);
+        let list: alloc::vec::Vec<(Rect, i32, u32)> = (1..=blur)
+            .rev()
+            .map(|i| {
+                // a smooth falloff: the layers' opacity follows the square of the distance to the edge
+                let t = (blur - i + 1) as u32;
+                let a = strength * t * t / (blur as u32 * blur as u32 * 4).max(1);
+                (r.inflate(i), radius + i, a)
+            })
+            .collect();
+        self.shadow_layers(&list, color);
+    }
+
+    /// Draw translucent rounded rectangles of one colour, one over the other, outermost first: `(rect, radius, alpha)` each, as `fill_round` takes them. The
+    /// rectangles must lie one inside the next (a shadow's layers do), which lets a row whose layers all run straight across be done in one pass: where the
+    /// layers 0..=m cover a pixel, what they do to a channel is a function of its old value alone, so it is looked up in a table made by composing the layers'
+    /// steps (each exactly the rounding of `blend`) instead of blending once a layer. Rows that cross a layer's corner are drawn layer by layer.
+    fn shadow_layers(&mut self, layers: &[(Rect, i32, u32)], color: u32) {
+        let n = layers.len();
+        let Some(outer) = layers.first() else { return };
+        let vis = outer.0.intersect(&self.clip);
+        if vis.is_empty() {
+            return;
+        }
+        // lut[m][c][v]: channel c (0 = red) with value v after layers 0..=m
+        let mut lut: alloc::vec::Vec<[[u8; 256]; 3]> = alloc::vec::Vec::with_capacity(n);
+        for (j, &(_, _, alpha)) in layers.iter().enumerate() {
+            let a = alpha.min(255);
+            let mut t = if j == 0 { [[0u8; 256]; 3] } else { lut[j - 1] };
+            for (c, tc) in t.iter_mut().enumerate() {
+                let src = (color >> (16 - 8 * c as u32)) & 0xFF;
+                for v in 0..256usize {
+                    let before = if j == 0 { v as u32 } else { tc[v] as u32 };
+                    tc[v] = match a {
+                        0 => before,
+                        255 => src,
+                        _ => div255(src * a + before * (255 - a)),
+                    } as u8;
+                }
+            }
+            lut.push(t);
+        }
+        let saved = self.clip;
+        for y in vis.y..vis.bottom() {
+            // the layers that reach this row, and whether every one of them runs straight across it
+            let mut last = None;
+            let mut straight = true;
+            for (j, &(r, radius, _)) in layers.iter().enumerate() {
+                if r.is_empty() || y < r.y || y >= r.bottom() {
+                    continue;
+                }
+                last = Some(j);
+                let band = (y - r.y).min(r.bottom() - 1 - y);
+                straight &= band >= radius.clamp(0, r.w.min(r.h) / 2);
+            }
+            let Some(last) = last else { continue };
+            if !straight {
+                self.clip = Rect::new(vis.x, y, vis.w, 1);
+                for &(r, radius, alpha) in layers {
+                    self.fill_round(r, radius, color, alpha);
+                }
+                self.clip = saved;
+                continue;
+            }
+            let o = (y * self.stride) as usize;
+            let apply = |px: &mut [u32], m: usize| {
+                let t = &lut[m];
+                for p in px {
+                    *p = (t[0][(*p >> 16 & 0xFF) as usize] as u32) << 16 | (t[1][(*p >> 8 & 0xFF) as usize] as u32) << 8 | t[2][(*p & 0xFF) as usize] as u32;
+                }
+            };
+            // the layers that are in this row, outermost first, are 0..=last (nested rows); their spans are nested too: the innermost one covers the middle
+            let (cl, cr) = (layers[last].0.x.max(vis.x), layers[last].0.right().min(vis.right()));
+            if cl < cr {
+                apply(&mut self.px[o + cl as usize..o + cr as usize], last);
+            }
+            // left and right of it, the pixels the outer layers cover alone
+            for x in (vis.x..cl.min(vis.right())).chain(cr.max(vis.x)..vis.right()) {
+                let m = (0..=last).rev().find(|&j| x >= layers[j].0.x && x < layers[j].0.right());
+                if let Some(m) = m {
+                    apply(&mut self.px[o + x as usize..o + x as usize + 1], m);
+                }
+            }
         }
     }
 
@@ -461,20 +590,43 @@ impl<'a> Canvas<'a> {
             return;
         }
         let vis = dst.intersect(&self.clip);
+        if vis.is_empty() {
+            return;
+        }
         let radius = radius.clamp(0, dst.w.min(dst.h) / 2);
+        let alpha = alpha.min(255);
+        // which source column each visible destination column reads (the same for every row)
+        let xs: alloc::vec::Vec<u32> = (vis.x..vis.right()).map(|x| (((x - dst.x) as i64 * sw as i64) / dst.w as i64).clamp(0, sw as i64 - 1) as u32).collect();
         for y in vis.y..vis.bottom() {
             let dy = y - dst.y;
             let sy = ((dy as i64 * sh as i64) / dst.h as i64).clamp(0, sh as i64 - 1) as i32;
             let band = dy.min(dst.h - 1 - dy);
             let so = (sy * ss) as usize;
-            for x in vis.x..vis.right() {
-                let dx = x - dst.x;
-                let sx = ((dx as i64 * sw as i64) / dst.w as i64).clamp(0, sw as i64 - 1) as i32;
+            let o = (y * self.stride + vis.x) as usize;
+            let row = &mut self.px[o..o + vis.w as usize];
+            if band >= radius {
+                // no corner on this row: every pixel has full coverage
+                if alpha == 255 {
+                    if dst.w == sw {
+                        row.copy_from_slice(&src[so + (vis.x - dst.x) as usize..so + (vis.x - dst.x) as usize + vis.w as usize]);
+                    } else {
+                        for (p, &sx) in row.iter_mut().zip(&xs) {
+                            *p = src[so + sx as usize];
+                        }
+                    }
+                } else if alpha > 0 {
+                    for (p, &sx) in row.iter_mut().zip(&xs) {
+                        *p = blend_mid(*p, src[so + sx as usize], alpha);
+                    }
+                }
+                continue;
+            }
+            for (i, (p, &sx)) in row.iter_mut().zip(&xs).enumerate() {
+                let dx = vis.x + i as i32 - dst.x;
                 let edge = dx.min(dst.w - 1 - dx);
-                let cov = if edge >= radius || band >= radius { 255 } else { corner_cov(radius, edge, band) };
+                let cov = if edge >= radius { 255 } else { corner_cov(radius, edge, band) };
                 if cov > 0 {
-                    let p = self.at(x, y);
-                    *p = blend(*p, src[so + sx as usize], cov * alpha.min(255) / 255);
+                    *p = blend(*p, src[so + sx as usize], cov * alpha / 255);
                 }
             }
         }
@@ -653,6 +805,7 @@ fn isqrt64(v: i64) -> i64 {
 /// A point in sixteenths of a pixel.
 pub type Pt = (i32, i32);
 
+#[cfg(test)]
 fn inside_poly(poly: &[Pt], x: i32, y: i32) -> bool {
     // even-odd rule: count the edges a ray to the right crosses
     let mut c = false;
@@ -684,18 +837,43 @@ impl Canvas<'_> {
             y1 = y1.max(y);
         }
         let bb = Rect::new(x0.div_euclid(16), y0.div_euclid(16), (x1 - x0) / 16 + 2, (y1 - y0) / 16 + 2).intersect(&self.clip);
+        if bb.is_empty() {
+            return;
+        }
+        // 4 x 4 samples a pixel, the even-odd rule at each: for a sample row, the edges it crosses (sorted) cut it into inside and outside spans, and the
+        // samples of a span are counted into their pixels, so a pixel costs a few additions instead of 16 walks round the polygon.
+        let mut count = alloc::vec![0u8; bb.w as usize];
+        let mut ts: alloc::vec::Vec<i64> = alloc::vec::Vec::new();
         for py in bb.y..bb.bottom() {
-            for px in bb.x..bb.right() {
-                let mut n = 0u32;
-                for sy in 0..4 {
-                    for sx in 0..4 {
-                        if inside_poly(poly, px * 16 + sx * 4 + 2, py * 16 + sy * 4 + 2) {
-                            n += 1;
-                        }
+            count.fill(0);
+            for sy in 0..4 {
+                let y = py * 16 + sy * 4 + 2;
+                ts.clear();
+                let mut j = poly.len() - 1;
+                for i in 0..poly.len() {
+                    let ((xi, yi), (xj, yj)) = (poly[i], poly[j]);
+                    if (yi > y) != (yj > y) {
+                        ts.push((y - yi) as i64 * (xj - xi) as i64 / (yj - yi) as i64 + xi as i64);
+                    }
+                    j = i;
+                }
+                ts.sort_unstable();
+                for pair in ts.chunks_exact(2) {
+                    // samples m (x = 4m + 2) with pair[0] <= x < pair[1]
+                    let (m0, m1) = ((pair[0] - 2 + 3).div_euclid(4), (pair[1] - 2 + 3).div_euclid(4));
+                    let (m0, m1) = (m0.max(bb.x as i64 * 4), m1.min(bb.right() as i64 * 4));
+                    let mut m = m0;
+                    while m < m1 {
+                        let px = m.div_euclid(4);
+                        let end = ((px + 1) * 4).min(m1);
+                        count[(px - bb.x as i64) as usize] += (end - m) as u8;
+                        m = end;
                     }
                 }
+            }
+            for (i, &n) in count.iter().enumerate() {
                 if n > 0 {
-                    self.plot(px, py, color, n * 255 / 16 * alpha.min(255) / 255);
+                    self.plot(bb.x + i as i32, py, color, n as u32 * 255 / 16 * alpha.min(255) / 255);
                 }
             }
         }

@@ -457,3 +457,269 @@ fn a_sub_canvas_draws_in_a_part_of_the_parent_with_its_own_origin() {
     let mut e = c.sub(Rect::new(50, 50, 5, 5));
     e.fill(Rect::new(0, 0, 5, 5), 1);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// the fast paths give exactly what the plain per-pixel definitions give (the definitions are kept here as the reference)
+// ---------------------------------------------------------------------------------------------------------------
+fn ref_blend(dst: u32, src: u32, alpha: u32) -> u32 {
+    let a = alpha.min(255);
+    if a == 255 {
+        return src & 0xFF_FFFF;
+    }
+    if a == 0 {
+        return dst & 0xFF_FFFF;
+    }
+    let ch = |s: u32| div255(((src >> s) & 0xFF) * a + ((dst >> s) & 0xFF) * (255 - a)) << s;
+    ch(16) | ch(8) | ch(0)
+}
+
+/// A small deterministic generator (xorshift): the tests need varied inputs, not randomness.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as u32
+    }
+    fn range(&mut self, lo: i32, hi: i32) -> i32 {
+        lo + (self.next() % (hi - lo) as u32) as i32
+    }
+}
+
+fn picture(w: i32, h: i32, seed: u64) -> Vec<u32> {
+    let mut r = Rng(seed);
+    (0..w * h).map(|_| r.next() & 0xFF_FFFF).collect()
+}
+
+#[test]
+fn blend_matches_the_per_channel_definition_for_every_alpha() {
+    let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+    for a in 0..=300u32 {
+        for _ in 0..400 {
+            let (d, s) = (r.next(), r.next());
+            assert_eq!(blend(d, s, a), ref_blend(d, s, a), "dst {d:#x} src {s:#x} alpha {a}");
+        }
+    }
+    // the extremes of every channel
+    for &d in &[0u32, 0xFF_FFFF, 0xFF_0000, 0x00_FF00, 0x00_00FF, 0xFF_00FF] {
+        for &s in &[0u32, 0xFF_FFFF, 0xFF_0000, 0x00_FF00, 0x00_00FF, 0x00_FFFF] {
+            for a in 0..=255 {
+                assert_eq!(blend(d, s, a), ref_blend(d, s, a));
+            }
+        }
+    }
+}
+
+fn ref_fill_round(c: &mut Canvas, r: Rect, radius: i32, color: u32, alpha: u32) {
+    if r.is_empty() {
+        return;
+    }
+    let radius = radius.clamp(0, r.w.min(r.h) / 2);
+    let vis = r.intersect(&c.clip());
+    if vis.is_empty() {
+        return;
+    }
+    for y in vis.y..vis.bottom() {
+        let band = (y - r.y).min(r.bottom() - 1 - y);
+        for x in vis.x..vis.right() {
+            let edge = (x - r.x).min(r.right() - 1 - x);
+            let cov = if band >= radius || edge >= radius { 255 } else { corner_cov(radius, edge.min(edge), band) };
+            c.plot(x, y, color, cov * alpha.min(255) / 255);
+        }
+    }
+}
+
+#[test]
+fn fill_round_and_fill_blend_match_the_per_pixel_definition() {
+    let (w, h) = (97, 83);
+    let mut rng = Rng(12345);
+    for case in 0..300 {
+        let base = picture(w, h, 1000 + case);
+        let r = Rect::new(rng.range(-20, 80), rng.range(-20, 70), rng.range(-3, 90), rng.range(-3, 80));
+        let radius = rng.range(-2, 45);
+        let (color, alpha) = (rng.next() & 0xFF_FFFF, [0u32, 1, 77, 128, 254, 255, 300][case as usize % 7]);
+        let clip = Rect::new(rng.range(0, 30), rng.range(0, 30), rng.range(1, 90), rng.range(1, 80));
+        let (mut a, mut b) = (base.clone(), base.clone());
+        {
+            let mut ca = Canvas::new(&mut a, w, h, w);
+            ca.set_clip(clip);
+            ca.fill_round(r, radius, color, alpha);
+            ca.fill_blend(r.translate(3, -2), color ^ 0x55AA55, alpha);
+        }
+        {
+            let mut cb = Canvas::new(&mut b, w, h, w);
+            cb.set_clip(clip);
+            ref_fill_round(&mut cb, r, radius, color, alpha);
+            // (fill_blend, per pixel)
+            let v = r.translate(3, -2).intersect(&cb.clip());
+            for y in v.y..v.bottom() {
+                for x in v.x..v.right() {
+                    cb.plot(x, y, color ^ 0x55AA55, if alpha >= 255 { 255 } else { alpha });
+                }
+            }
+        }
+        assert_eq!(a, b, "case {case}: rect {r:?} radius {radius} alpha {alpha} clip {clip:?}");
+    }
+}
+
+fn ref_blit_scaled(c: &mut Canvas, src: &[u32], sw: i32, sh: i32, ss: i32, dst: Rect, radius: i32, alpha: u32) {
+    let ss = ss.max(1);
+    let sh = sh.clamp(0, (src.len() as i64 / ss as i64) as i32);
+    let sw = sw.clamp(0, ss);
+    if sw == 0 || sh == 0 || dst.is_empty() {
+        return;
+    }
+    let vis = dst.intersect(&c.clip());
+    let radius = radius.clamp(0, dst.w.min(dst.h) / 2);
+    for y in vis.y..vis.bottom() {
+        let dy = y - dst.y;
+        let sy = ((dy as i64 * sh as i64) / dst.h as i64).clamp(0, sh as i64 - 1) as i32;
+        let band = dy.min(dst.h - 1 - dy);
+        let so = (sy * ss) as usize;
+        for x in vis.x..vis.right() {
+            let dx = x - dst.x;
+            let sx = ((dx as i64 * sw as i64) / dst.w as i64).clamp(0, sw as i64 - 1) as i32;
+            let edge = dx.min(dst.w - 1 - dx);
+            let cov = if edge >= radius || band >= radius { 255 } else { corner_cov(radius, edge, band) };
+            if cov > 0 {
+                let p = c.at(x, y);
+                *p = blend(*p, src[so + sx as usize], cov * alpha.min(255) / 255);
+            }
+        }
+    }
+}
+
+#[test]
+fn blit_scaled_matches_the_per_pixel_definition() {
+    let (w, h) = (90, 70);
+    let (sw, sh) = (40, 30);
+    let src = picture(sw, sh, 77);
+    let mut rng = Rng(999);
+    for case in 0..300 {
+        let base = picture(w, h, 5 + case);
+        // identity scale, up, down, and odd ratios, with and without corners and alpha
+        let dst = match case % 4 {
+            0 => Rect::new(rng.range(-10, 60), rng.range(-10, 50), sw, sh),
+            1 => Rect::new(rng.range(-10, 60), rng.range(-10, 50), rng.range(1, 80), rng.range(1, 60)),
+            2 => Rect::new(rng.range(-10, 60), rng.range(-10, 50), rng.range(1, 20), rng.range(1, 15)),
+            _ => Rect::new(rng.range(-30, 60), rng.range(-30, 50), sw * 2, sh * 2),
+        };
+        let radius = [0, 0, 5, 20][case as usize % 4] + rng.range(0, 3);
+        let alpha = [255u32, 255, 200, 0, 90][case as usize % 5];
+        let clip = Rect::new(rng.range(0, 20), rng.range(0, 20), rng.range(1, 80), rng.range(1, 60));
+        let (mut a, mut b) = (base.clone(), base.clone());
+        {
+            let mut ca = Canvas::new(&mut a, w, h, w);
+            ca.set_clip(clip);
+            ca.blit_scaled(&src, sw, sh, sw, dst, radius, alpha);
+        }
+        {
+            let mut cb = Canvas::new(&mut b, w, h, w);
+            cb.set_clip(clip);
+            ref_blit_scaled(&mut cb, &src, sw, sh, sw, dst, radius, alpha);
+        }
+        assert_eq!(a, b, "case {case}: dst {dst:?} radius {radius} alpha {alpha} clip {clip:?}");
+    }
+}
+
+fn ref_fill_poly(c: &mut Canvas, poly: &[Pt], color: u32, alpha: u32) {
+    if poly.len() < 3 {
+        return;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for &(x, y) in poly {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    let bb = Rect::new(x0.div_euclid(16), y0.div_euclid(16), (x1 - x0) / 16 + 2, (y1 - y0) / 16 + 2).intersect(&c.clip());
+    for py in bb.y..bb.bottom() {
+        for px in bb.x..bb.right() {
+            let mut n = 0u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    if inside_poly(poly, px * 16 + sx * 4 + 2, py * 16 + sy * 4 + 2) {
+                        n += 1;
+                    }
+                }
+            }
+            if n > 0 {
+                c.plot(px, py, color, n * 255 / 16 * alpha.min(255) / 255);
+            }
+        }
+    }
+}
+
+#[test]
+fn fill_poly_matches_the_sampled_definition() {
+    let (w, h) = (80, 60);
+    let mut rng = Rng(4242);
+    for case in 0..200 {
+        let base = picture(w, h, 300 + case);
+        let n = 3 + (case % 5) as usize;
+        let poly: Vec<Pt> = (0..n).map(|_| (rng.range(-200, 1400), rng.range(-200, 1100))).collect();
+        let clip = Rect::new(rng.range(0, 20), rng.range(0, 20), rng.range(1, 70), rng.range(1, 50));
+        let (color, alpha) = (rng.next() & 0xFF_FFFF, [255u32, 128, 40][case as usize % 3]);
+        let (mut a, mut b) = (base.clone(), base.clone());
+        {
+            let mut ca = Canvas::new(&mut a, w, h, w);
+            ca.set_clip(clip);
+            ca.fill_poly(&poly, color, alpha);
+        }
+        {
+            let mut cb = Canvas::new(&mut b, w, h, w);
+            cb.set_clip(clip);
+            ref_fill_poly(&mut cb, &poly, color, alpha);
+        }
+        assert_eq!(a, b, "case {case}: {poly:?}");
+    }
+}
+
+fn ref_shadow_layers(c: &mut Canvas, layers: &[(Rect, i32, u32)], color: u32) {
+    for &(r, radius, alpha) in layers {
+        ref_fill_round(c, r, radius, color, alpha);
+    }
+}
+
+#[test]
+fn shadows_match_drawing_the_layers_one_after_the_other() {
+    let (w, h) = (110, 90);
+    let mut rng = Rng(31337);
+    for case in 0..400 {
+        let base = picture(w, h, 700 + case);
+        let r = Rect::new(rng.range(-10, 70), rng.range(-10, 50), rng.range(-2, 70), rng.range(-2, 60));
+        let (radius, layers) = (rng.range(-3, 30), rng.range(1, 10));
+        let (strength, off, color) = (rng.next() % 300, rng.range(-6, 9), rng.next() & 0xFF_FFFF);
+        let clip = Rect::new(rng.range(0, 30), rng.range(0, 30), rng.range(1, 100), rng.range(1, 80));
+        let rr = r.translate(0, off);
+        let list: Vec<(Rect, i32, u32)> = (1..=layers)
+            .rev()
+            .map(|i| {
+                if case % 2 == 0 {
+                    (rr.inflate(i), radius + i, strength * (layers - i + 1) as u32 / (layers as u32 * 3).max(1))
+                } else {
+                    let t = (layers - i + 1) as u32;
+                    (rr.inflate(i), radius + i, strength * t * t / (layers as u32 * layers as u32 * 4).max(1))
+                }
+            })
+            .collect();
+        let (mut a, mut b) = (base.clone(), base.clone());
+        {
+            let mut ca = Canvas::new(&mut a, w, h, w);
+            ca.set_clip(clip);
+            if case % 2 == 0 {
+                ca.shadow(r, radius, layers, strength, off);
+            } else {
+                ca.shadow_color(r, radius, layers, strength, off, color);
+            }
+        }
+        {
+            let mut cb = Canvas::new(&mut b, w, h, w);
+            cb.set_clip(clip);
+            ref_shadow_layers(&mut cb, &list, if case % 2 == 0 { 0 } else { color });
+        }
+        assert_eq!(a, b, "case {case}: rect {r:?} radius {radius} layers {layers} strength {strength} offset {off} clip {clip:?}");
+    }
+}
