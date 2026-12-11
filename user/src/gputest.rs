@@ -55,6 +55,35 @@ pub fn gpu_tests() {
     println!("[gpu] frame presented");
     sleep(40);
 
+    // an asynchronous present: the driver answers at once and raises a fence when the host has the frame (docs/DRIVER-PLAN.md, stage 7b)
+    {
+        let full = (W as u64) << 32 | (H as u64) << 48;
+        let find_gpu = || (0..64u64).find(|&t| { let r = sysinfo_at(3, t); r[0] as i64 == 0 && r[3] != 0 && r[5] == 12 });
+        let async_flag = crate::proto::gpu::PRESENT_ASYNC;
+        let no_fence = call(21, [GPU_FLUSH2 | async_flag, full, 0]); // (the flag is ignored without a fence: answered when done, number 0)
+        let f = fence_create(12, 0);
+        let slot = find_gpu().map_or(-1, |gpu| svc(CAP_GRANT, f as u64, gpu, 1, 0, 0)[0] as i64); // (only the right to raise it)
+        let not_a_fence = call(21, [GPU_FENCE, 1, 0]);
+        let set = call(21, [GPU_FENCE, slot as u64, 0]);
+        let first = call(21, [GPU_FLUSH2 | async_flag, full, 0]);
+        let w1 = fence_wait(f as u64, 1, 100);
+        let second = call(21, [GPU_FLUSH2 | async_flag, full, 0]);
+        let refused = call(21, [GPU_FLUSH2 | async_flag, (W as u64 + 5) << 32 | (H as u64) << 48, 0]); // (a rectangle off the screen: refused like any present, no frame number used)
+        let third = call(21, [GPU_FLUSH2 | async_flag, full, 0]);
+        let w3 = fence_wait(f as u64, 3, 100);
+        let value = fence_poll(f as u64);
+        println!("[client] TEST display: without a fence the async flag is ignored (reply {:?}); a slot that is not a fence is refused ({}), a fence is taken ({}): {}",
+            no_fence.1, not_a_fence.1[0], set.1[0], verdict(no_fence.0 == 0 && no_fence.1 == [0, 0, 0] && not_a_fence.1[0] == 1 && slot >= 0 && set.1[0] == 0));
+        println!("[client] TEST display: an async present is answered with its frame number and the fence reaches it (frames {} {} {}, waits {w1} {w3}, fence {value}, off-screen reply {}): {}",
+            first.1[1], second.1[1], third.1[1], refused.1[0],
+            verdict(first.1 == [0, 1, 0] && second.1 == [0, 2, 0] && third.1 == [0, 3, 0] && refused.1[0] == 1 && w1 == 0 && w3 == 0 && value >= 3));
+        let _ = svc(CAP_REVOKE, f as u64, 1, 0, 0, 0); // (the driver's copy dies with it; the driver then answers presents when done, as before)
+        let after = call(21, [GPU_FLUSH2 | async_flag, full, 0]);
+        let after2 = call(21, [GPU_FLUSH2 | async_flag, full, 0]);
+        println!("[client] TEST display: when the fence is gone the driver goes back to answering presents when done (replies {:?} then {:?}): {}", after.1, after2.1,
+            verdict(after2.0 == 0 && after2.1 == [0, 0, 0]));
+    }
+
     // a driver whose device is made to read outside its grant: the IOMMU stops it, it is restarted
     let (st, _) = call(21, [GPU_EVIL, 0, 0]);
     println!("[client] TEST IOMMU stops the display driver's device from reading outside its grant, driver restarted (status={st}): {}", verdict(st == E_DEAD));

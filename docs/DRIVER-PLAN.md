@@ -240,6 +240,27 @@ Expected gain on this host: block writes about 5x, and the 160 KiB file write fr
   and 11), `fuzz` (seed 3), `greeter-test` and the host tests pass.
 - Not done: the one-request-at-a-time call (`BLK_WRITE`) has no flush (only the test conductor uses it); the ROCK 3C block driver is not on rings at all.
 
+## Stage 7b: the compositor uses the fence (2026-12-11)
+
+Stage 7 built the fence and left the display alone. This is the first user, and it is an *asynchronous present*, not double buffering: Eclipse still draws into the one
+scanout buffer, so the overlap is only what it can do without drawing: serving its programs' requests, input and timers while the host copies the frame.
+
+- Display protocol (additions, `GPU_VERSION` stays 1: an older driver answers an unknown op with an error and ignores the flag, which is how a client finds out):
+  `GPU_FENCE` (39) tells the driver which slot of its table holds a fence it may raise (the caller first gives it a copy with only the signal right); only the test
+  conductor and consoles (roles 13, 22) may. `PRESENT_ASYNC` (bit 16 of w0 of `GPU_FLUSH2`): with a fence the driver checks the rectangles, answers `[0, n, 0]` with the
+  frame's number and then copies and flushes, and raises the fence to `n`; without a fence the flag is ignored and the reply is `[status, 0, 0]` as always. A fence that
+  cannot be raised (revoked) is dropped by the driver; a restarted driver has none. Both ends fall back to the old, synchronous present by themselves.
+- Eclipse (`eclipse-os`): at start it makes a fence from the console's factory (slot 9), gives the display driver a signal-only copy, and says on the console
+  `presents are asynchronous` (or `synchronous: <why>`). It waits for the last frame's number (at most 200 ms) *before drawing* the next frame, and if the fence does not come it revokes it,
+  says so, and presents synchronously from then on.
+- Tests: the conductor's display test: without a fence the flag is ignored; a slot that is not a fence is refused; a fence is taken; three async presents come back
+  numbered 1, 2, 3 (an off-screen rectangle is refused and uses no number) and the fence reaches 3; after the fence is revoked the driver answers when done. In the
+  interactive boot of `GREETER_MANAGER=1 make greeter-test GREETER=../Metallium-greeter DESKTOP=../Eclipse-shell` Eclipse really starts, takes the fence
+  (`presents are asynchronous`) and shows no fallback message. Not measured: no frame time was timed (the host decides when it scans out, and nothing in the test
+  drives continuous animation); the claim is only that the compositor no longer waits for the copy while it has other work, and that nothing got slower or broke.
+- Board: the ROCK 3C display driver (`overlay/user/gpu.rs`) ignores the flag and has no `GPU_FENCE` (it answers an unknown op with an error), so Eclipse there says
+  `synchronous` and presents as before.
+
 ## Block caches (2026-12-09)
 
 The cheap win from finding 1, before any ring work.

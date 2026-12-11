@@ -76,7 +76,17 @@ pub mod gpu {
     /// A call: "I speak version `w1` of the display protocol." Reply: 0, the driver's version, 0; or `HELLO_VERSION`, the driver's version, 0 for another (a client that
     /// gets it must not use the driver). Answered whoever asks, on any tty.
     pub const GPU_HELLO: u64 = 38;
-    /// The version of this module's protocol: bumped when an op or a field changes meaning in a way an older client or driver would misread.
+    /// Give the driver a fence to signal when a presented frame has reached the host (docs/DRIVER-PLAN.md, stage 7b): the caller first puts a copy of the fence
+    /// with only the signal right in the driver's table (`CAP_GRANT`, first free slot) and passes that slot as w1. Replies 0, 1 for a slot that is not a fence it may
+    /// raise, 2 for a caller that is not the test conductor or a console (roles 13 and 22). One fence at a time: asking again replaces it. A driver that is restarted has none.
+    pub const GPU_FENCE: u64 = 39;
+    /// In w0 of `GPU_FLUSH2`: the driver answers as soon as it has checked the rectangles and then does the copying, and raises the fence to the frame's number when done.
+    /// Reply `[0, n, 0]`, `n` >= 1 the frame's number (the fence reaches `n` when this present is on the host; frames are numbered 1, 2, ... by this driver, one per async present
+    /// whatever its caller). Without a fence the flag is ignored: the call is answered when the work is done, with `n` = 0, so a caller can tell. The caller must not draw
+    /// into the buffer until the fence has reached `n`: the driver is still reading it.
+    pub const PRESENT_ASYNC: u64 = 1 << 16;
+    /// The version of this module's protocol: bumped when an op or a field changes meaning in a way an older client or driver would misread. (`GPU_FENCE` and `PRESENT_ASYNC` are
+    /// additions that an older driver answers as an unknown op or ignores: a client finds out from the reply, so the version did not change.)
     pub const VERSION: u32 = 1;
     pub const BIND_NONE: u64 = 0xFF;
 }

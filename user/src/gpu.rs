@@ -262,6 +262,8 @@ pub fn gpu_driver() -> ! {
     };
     // which buffer a task is bound to (`GPU_BIND`): its presents go to that buffer whatever they name; a task that is not here may name any
     let mut bound = [(u16::MAX, 0u8); 16];
+    // the fence the presenting task asked for (`GPU_FENCE`, slot of this task's table; 0: none) and how many async presents have been taken
+    let (mut fence, mut frames) = (0u64, 0u64);
     loop {
         let m = recv(0);
         let (op, mut buffer) = (m.w[0] & 0xFF, (m.w[0] >> BUFFER_SHIFT) as usize & 0xFF);
@@ -284,6 +286,20 @@ pub fn gpu_driver() -> ! {
                 let ok = if shown { g.present(res, x, y, w, h) } else { g.transfer(res, x, y, w, h) };
                 reply([!ok as u64, 0, 0]);
             }
+            GPU_FENCE => {
+                let role = sysinfo_at(3, m.sender)[5];
+                if m.sender != 0 && role != 13 && role != 22 {
+                    reply([2, 0, 0]);
+                    continue;
+                }
+                // (a raise to 0 changes nothing: it only finds out that the slot is a fence this task may signal)
+                if m.w[1] != 0 && fence_signal(m.w[1], 0) >= 0 {
+                    fence = m.w[1];
+                    reply([0, 0, 0]);
+                } else {
+                    reply([1, 0, 0]);
+                }
+            }
             GPU_FLUSH2 => {
                 let unpack = |v: u64| (v as usize & 0xffff, (v >> 16) as usize & 0xffff, (v >> 32) as usize & 0xffff, (v >> 48) as usize);
                 let rects = [unpack(m.w[1]), unpack(m.w[2])];
@@ -293,6 +309,14 @@ pub fn gpu_driver() -> ! {
                     reply([1, 0, 0]);
                     continue;
                 }
+                // an async present is answered now and the fence says when the copying is done (without a fence: as always, after it)
+                let n = if m.w[0] & crate::proto::gpu::PRESENT_ASYNC != 0 && fence != 0 {
+                    frames += 1;
+                    reply([0, frames, 0]);
+                    frames
+                } else {
+                    0
+                };
                 let mut ok = true;
                 let (mut x0, mut y0, mut x1, mut y1, mut any) = (W, H, 0, 0, false);
                 for r in rects.iter().filter(|r| valid(r)) {
@@ -302,7 +326,11 @@ pub fn gpu_driver() -> ! {
                 if ok && any && shown {
                     ok = g.flush(res, x0, y0, x1 - x0, y1 - y0);
                 }
-                reply([!ok as u64, 0, 0]);
+                if n == 0 {
+                    reply([!ok as u64, 0, 0]);
+                } else if fence_signal(fence, n) < 0 {
+                    fence = 0; // (the fence is gone, or was never ours to raise: from now on presents are answered when done)
+                }
             }
             GPU_HELLO => {
                 reply(if m.w[1] == crate::proto::gpu::VERSION as u64 { [0, crate::proto::gpu::VERSION as u64, 0] } else { [crate::proto::HELLO_VERSION, crate::proto::gpu::VERSION as u64, 0] });
