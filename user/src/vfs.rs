@@ -76,6 +76,7 @@ const BS: usize = 4096;
 const ROFS_READ: u64 = 30;
 const ROFS_LIST: u64 = 31;
 const ROFS_STAT: u64 = 32;
+const ROFS_READ_RUN: u64 = 33;
 const LFS_PUT: u64 = 40;
 const LFS_GET: u64 = 41;
 const LFS_READ: u64 = 50; // (see storage.rs)
@@ -260,6 +261,70 @@ fn rofs_read(p: &str, off: u64, out: &mut [u8]) -> Result<usize, u64> {
         3 => Err(EISDIR),
         _ => Err(EIO),
     }
+}
+
+/// The bytes of one system-image file the store handed over in one call. The image is read-only, so a run is good for as long as the path is: nothing
+/// invalidates it. As with `Run`, only a read that continues the one before it asks for a run.
+struct RofsRun {
+    path: String,
+    start: u64,
+    data: Vec<u8>,
+    /// the run ends at the end of the file, so a read that reaches past it is still answered from it
+    eof: bool,
+    last_path: String,
+    last_end: u64,
+}
+static ROFS_RUN: Single<RofsRun> =
+    Single(core::cell::RefCell::new(RofsRun { path: String::new(), start: 0, data: Vec::new(), eof: false, last_path: String::new(), last_end: 0 }));
+
+/// `rofs_read`, serving from the run when the read falls inside it, and fetching a run (up to `BULK_BYTES`) when the read continues the previous one.
+fn rofs_read_cached(p: &str, off: u64, out: &mut [u8]) -> Result<usize, u64> {
+    let mut run = ROFS_RUN.0.borrow_mut();
+    let want = out.len() as u64;
+    let end = run.start + run.data.len() as u64;
+    if run.path == p && run.start <= off && off <= end && (off + want <= end || run.eof) {
+        let at = (off - run.start) as usize;
+        let m = out.len().min(run.data.len() - at);
+        out[..m].copy_from_slice(&run.data[at..at + m]);
+        run.last_path.clear();
+        run.last_path.push_str(p);
+        run.last_end = off + m as u64;
+        return Ok(m);
+    }
+    let sequential = run.last_path == p && run.last_end == off;
+    if sequential && out.len() > 0 {
+        rofs_path(p);
+        let r = backend(SL_ROFS_EP, [ROFS_READ_RUN, off, BULK_BYTES as u64]).ok_or(EIO)?;
+        match r[0] {
+            0 => {
+                let n = (r[1] as usize).min(BULK_BYTES);
+                run.data.clear();
+                run.data.resize(n, 0);
+                // SAFETY: the bulk pages are `BULK_BYTES` long at VA_ROFS + 4096 (the link object, mapped by `vfs_server`); `n` is at most that; the destination is a local buffer.
+                unsafe { core::ptr::copy_nonoverlapping(va(VA_ROFS + 4096) as *const u8, run.data.as_mut_ptr(), n) };
+                run.path.clear();
+                run.path.push_str(p);
+                run.start = off;
+                run.eof = n < BULK_BYTES;
+                let m = n.min(out.len());
+                out[..m].copy_from_slice(&run.data[..m]);
+                run.last_path.clear();
+                run.last_path.push_str(p);
+                run.last_end = off + m as u64;
+                return Ok(m);
+            }
+            1 => return Err(ENOENT),
+            3 => return Err(EISDIR),
+            _ => return Err(EIO),
+        }
+    }
+    drop(run);
+    let n = rofs_read(p, off, out)?;
+    let mut run = ROFS_RUN.0.borrow_mut();
+    run.last_path.clear();
+    run.last_path.push_str(p);
+    run.last_end = off + n as u64;
+    Ok(n)
 }
 
 fn rofs_list(p: &str) -> Result<Vec<u8>, u64> {
@@ -1317,7 +1382,7 @@ fn handle(ds: &mut Datafs, table: &mut [Fd], pg: Pg, w: [u64; 3], scope: Option<
             let len = (w[2] as usize).min(MAXIO);
             let mut buf = vec![0u8; len];
             let res = match &mut table[i] {
-                Fd::Rofs { path, off } => rofs_read(path, *off, &mut buf).map(|n| {
+                Fd::Rofs { path, off } => rofs_read_cached(path, *off, &mut buf).map(|n| {
                     *off += n as u64;
                     n
                 }),
@@ -1666,6 +1731,33 @@ pub fn program() -> ! {
         r
     });
     println!("[program] TEST file size is bounded (seek past the limit {big:?}, write past it {wr:?}): {}", verdict(big == Err(EINVAL as i64) && wr == Err(ENOSPC as i64)));
+
+    // system-image runs: a sequential read is served from runs, and must give the same bytes as reads that start anywhere, in any order, over two files
+    let (a, b) = (v.read_file("/system/usr/share/lorem.txt"), v.read_file("/system/bin/hello"));
+    let ok = match (&a, &b) {
+        (Ok(a), Ok(b)) if a.len() > 40_000 && b.len() > 8_000 => {
+            let mut good = true;
+            // out of order, one chunk at a time, alternating between the two files (each chunk a different size, some across a run's end)
+            let (fa, fb) = (v.open("/system/usr/share/lorem.txt", O_READ), v.open("/system/bin/hello", O_READ));
+            if let (Ok(fa), Ok(fb)) = (fa, fb) {
+                let mut buf = vec![0u8; 5000];
+                for (i, &at) in [100_007usize, 3, 3_840, 20_000, 19_000, 8_000, 40_000 - 11].iter().enumerate() {
+                    let n = 700 + i * 650;
+                    let (f, data) = if i % 2 == 0 { (fa, a) } else { (fb, b) };
+                    let at = at.min(data.len().saturating_sub(n));
+                    good &= v.seek(f, at as u64).is_ok();
+                    good &= matches!(v.read(f, &mut buf[..n]), Ok(m) if m == n && buf[..n] == data[at..at + n]);
+                }
+                let _ = (v.close(fa), v.close(fb));
+            } else {
+                good = false;
+            }
+            // and again whole, which now finds runs left over from the loop above
+            good && v.read_file("/system/usr/share/lorem.txt").as_ref() == Ok(a) && v.read_file("/system/bin/hello").as_ref() == Ok(b)
+        }
+        _ => false,
+    };
+    println!("[program] TEST system-image runs give the same bytes as plain reads (lorem {} bytes, hello {} bytes): {}", a.as_ref().map_or(0, |x| x.len()), b.as_ref().map_or(0, |x| x.len()), verdict(ok));
 
     let r = v.write_file("/system/hack.txt", b"x");
     println!("[program] TEST /system rejects writes ({r:?}): {}", verdict(r == Err(EROFS as i64)));

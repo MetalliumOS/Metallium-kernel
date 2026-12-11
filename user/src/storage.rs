@@ -20,6 +20,7 @@ const LFS_BASE: u64 = 13312;
 const LFS_SECTORS: u64 = 11264; // (what the data store gets when the block driver cannot say how big the disk is: the small test disk)
 
 // protocols
+const ROFS_READ_RUN: u64 = 33; // like ROFS_READ for the VFS only: up to BULK_BYTES, put in the bulk pages of the VFS link (page 1 on)
 const ROFS_READ: u64 = 30; // path in shm[0..256) -> data in shm[256..)
 const ROFS_STAT: u64 = 32; // -> reply [0, size, kind(1 file / 2 dir)]
 const ROFS_LIST: u64 = 31; // path in shm[0..256) -> '\n'-separated names in shm[256..)
@@ -537,6 +538,13 @@ pub fn rofs_server() -> ! {
             ROFS_READ if ino.is_file() => {
                 let len = (m.w[2] as usize).min(4096 - DATA_OFF);
                 match fs.read(&ino, m.w[1], &mut page[DATA_OFF..DATA_OFF + len]) {
+                    Ok(n) => reply([0, n as u64, ino.size]),
+                    Err(_) => reply([2, 0, 0]),
+                };
+            }
+            ROFS_READ_RUN if ino.is_file() && m.sender == 7 => {
+                let len = (m.w[2] as usize).min(BULK_BYTES);
+                match fs.read(&ino, m.w[1], &mut bulk_area()[..len]) {
                     Ok(n) => reply([0, n as u64, ino.size]),
                     Err(_) => reply([2, 0, 0]),
                 };

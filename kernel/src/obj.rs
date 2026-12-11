@@ -48,6 +48,8 @@ pub const OBJ_SHM_LFS_VFS: u16 = 9;
 /// longer run of file bytes, then one page whose first word is the store's *generation* (it changes at every request that is not a read).
 pub const LFS_BULK_PAGES: usize = 4;
 pub const LFS_VFS_PAGES: usize = 1 + LFS_BULK_PAGES + 1;
+/// The VFS-to-system-image object has the same bulk pages (page 0, then `LFS_BULK_PAGES`), without a generation page: the image never changes.
+pub const ROFS_VFS_PAGES: usize = 1 + LFS_BULK_PAGES;
 pub const OBJ_SHM_VFS_CLIENT: u16 = 10;
 pub const OBJ_SHM_VFS_PROGRAM: u16 = 11;
 /// Result page shared by the benchmark clients and the conductor.

@@ -179,6 +179,14 @@ The gain is smaller than the 3.7 ms the call count predicts: the bytes are now c
 
 **What uses it:** nothing yet. It is the primitive a GPU path or an asynchronous present would build on (a frame number, signalled by the display driver when the host has it); no such code exists, and adding one without a consumer that needs it was left out.
 
+## Stage 5c: runs from the system image to the VFS (2026-12-11)
+
+Stage 5b's runs, for `/system`. The VFS-to-rofs object now has the same bulk pages (page 0 plus four, no generation page: the image is read-only, so a run
+never goes stale). `ROFS_READ_RUN` (33, VFS only) returns up to 16 KiB at once; the VFS asks for one only when a read continues the one before it, and keeps
+the run by path. Result (single QEMU runs, busy host): rofs calls per program image (77 KiB) 23 → 8, per cold file 25 → 8.9, for the 230 KiB compressed
+file 64 → 19; time per program image 3.4 → 2.6 ms, per big file 9.6 → 6.6 ms. The client-to-VFS calls are unchanged (24 and 65 per read), because the
+client still moves 3,840 bytes per call: that is the remaining cost, and the next place to look.
+
 ## Block caches (2026-12-09)
 
 The cheap win from finding 1, before any ring work.
