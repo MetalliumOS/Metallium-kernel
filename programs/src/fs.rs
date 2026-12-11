@@ -15,7 +15,12 @@ const MAXIO: usize = 4096 - DATA;
 /// Pages of the session (the kernel says, `SYSINFO` 18: one on a kernel that has only the first page); a read or write moves up to this much less `DATA` per call.
 static PAGES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
 fn bulk_io() -> usize {
-    PAGES.load(core::sync::atomic::Ordering::Relaxed) * 4096 - DATA
+    (PAGES.load(core::sync::atomic::Ordering::Relaxed) * 4096 - DATA).min(LIMIT.load(core::sync::atomic::Ordering::Relaxed))
+}
+static LIMIT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(usize::MAX);
+/// Move at most `bytes` per call to the VFS, whatever the session holds (the benchmark compares the old 3,840 with the session's size; 0 lifts the limit).
+pub fn set_io_limit(bytes: usize) {
+    LIMIT.store(if bytes == 0 { usize::MAX } else { bytes.clamp(1, MAXIO) }, core::sync::atomic::Ordering::Relaxed);
 }
 
 const V_OPEN: u64 = 50;

@@ -641,6 +641,44 @@ pub fn start_bench(freq: u64) {
         img.len() / 1024, us(read), us(spawn) / n, us(run) / n, us(spawn + run) / n);
 }
 
+/// `make disk-bench`: reading and writing through a program's own file session (docs/DRIVER-PLAN.md, stage 5d), with the old 3,840 bytes per call and with
+/// what the session holds. The program times itself and says the microseconds in its exit code.
+pub fn fs_bench() {
+    let _ = mem_map(10, 0x8034_0000, true);
+    let v = Vfs::new(9, 0x8034_0000);
+    let img = v.read_file("/system/bin/fsbench").unwrap_or_default();
+    if img.len() < 32 || img[..4] != [0x7F, b'E', b'L', b'F'] {
+        println!("[client] BENCH program file session: /system/bin/fsbench is not in the image");
+        return;
+    }
+    let run = |args: &[u8]| -> u64 {
+        let t = Req::new().fs().heap(128).args(args).go(&img);
+        if t > 0 { wait(t, false) as u64 } else { u64::MAX }
+    };
+    for (what, mode, path, times, kib) in [
+        ("read /system/usr/share/lorem.txt (230 KiB)", "r", "/system/usr/share/lorem.txt", 10u64, 230u64),
+        ("read /data/benchfile (160 KiB, written first)", "r", "/data/benchfile", 10, 160),
+        ("write 160 KiB to /data/benchfile", "w", "/data/benchfile", 3, 160),
+    ] {
+        if mode == "r" && path == "/data/benchfile" {
+            let _ = run(b"fsbench\0k\0/data/benchfile\00\01\0".as_slice());
+        }
+        let mut out = [0u64; 2];
+        for (k, limit) in ["3840", "0"].iter().enumerate() {
+            let mut a = Vec::new();
+            for part in ["fsbench", mode, path, limit, &alloc::format!("{times}")] {
+                a.extend_from_slice(part.as_bytes());
+                a.push(0);
+            }
+            out[k] = run(&a);
+        }
+        let per = |us: u64| us / times;
+        let rate = |us: u64| if us == 0 || us == u64::MAX { 0 } else { kib * times * 1_000_000 / us };
+        println!("[client] BENCH program file session, {what}: 3840 bytes per call {} us each, {} KiB/s; whole session {} us each, {} KiB/s",
+            per(out[0]), rate(out[0]), per(out[1]), rate(out[1]));
+    }
+}
+
 pub fn tests() {
     let _ = mem_map(10, 0x8034_0000, true); // (already mapped when the VFS tests ran first)
     let v = Vfs::new(9, 0x8034_0000);

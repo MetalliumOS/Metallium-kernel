@@ -197,6 +197,18 @@ one on a kernel that says nothing. Cost: 4 more pages per session, so 20 KiB eac
 whole when a program takes one. Tests: `fsprog` (bit 9: a 30,000-byte file written and read back whole, a system file over 40,000 bytes read whole),
 inside the program manager scenario; the whole `qemu-test`, `session-test`, `volume-test`, `tty-test`, `chaos`, `fuzz`, `greeter-test` and `scale` pass.
 
+**Measured** (`make disk-bench`, new program `fsbench`: it reads or writes through its own file session and times itself; `set_io_limit` in the program
+library gives the old 3,840 bytes per call for comparison; two QEMU runs on a busy host, each a single reading per phase):
+
+| through a program's session | 3,840 bytes per call | whole session (20,224) |
+|---|---|---|
+| read the 230 KiB compressed system file | 6.8 / 7.1 ms | 3.4 / 3.7 ms |
+| read a 160 KiB file of `/data` | 6.4 / 8.8 ms | 3.1 / 5.9 ms |
+| write 160 KiB to `/data` | 71.5 / 73.4 ms | 63.3 / 65.8 ms |
+
+Reads take about half the time. Writes gain about a tenth: the 2.2 to 2.5 MiB/s is the store's block writes (the unexplained slowness noted since stage 0),
+not the calls, so the write path is the next thing to look at, not the session.
+
 ## Block caches (2026-12-09)
 
 The cheap win from finding 1, before any ring work.

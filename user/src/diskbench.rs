@@ -233,5 +233,6 @@ pub fn run() {
     files(freq);
     micro(freq);
     programs::start_bench(freq);
+    programs::fs_bench();
     println!("[client] BENCH done");
 }
