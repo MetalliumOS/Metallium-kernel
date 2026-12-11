@@ -350,8 +350,8 @@ fn blk_ring_tests(buf: *mut u8) {
     use metallium_driver_rt::dring::status;
     // SAFETY: `buf` is the client's 17-page block-driver buffer mapped read-write at BLK_BUF_VA (`blk_tests`); nothing else of this task uses its last page.
     let mut ring = unsafe { BlkRing::new(buf, 3) };
-    let rd = |sector, offset, len| Req { write: false, sector, offset, len, flags: 0 };
-    let wr = |sector, offset, len| Req { write: true, sector, offset, len, flags: 0 };
+    let rd = |sector, offset, len| Req { write: false, flush: false, sector, offset, len, flags: 0 };
+    let wr = |sector, offset, len| Req { write: true, flush: false, sector, offset, len, flags: 0 };
     let at = |off: usize, i: usize| {
         // SAFETY: tests only read inside the 64 KiB data area (offsets below 65536).
         unsafe { read_volatile(buf.add(off + i)) }
@@ -377,6 +377,12 @@ fn blk_ring_tests(buf: *mut u8) {
     let (st, d) = blk_call(BLK_READ, 100, 8);
     let ok = (0..8u64).all(|s| (0..512u64).all(|i| at(0, (s * 512 + i) as usize) == ((100 + s) * 17 + i) as u8));
     println!("[client] TEST blk rings: a write through the ring is on the disk for the one-request call ({r:?} {st}/{d}): {}", verdict(r.is_ok() && st == 0 && d == 0 && ok));
+    // a flush: answered when the disk has it (at once when the disk has no write cache); its other fields must be 0
+    let r = ring.run(&[Req::FLUSH]);
+    let after_write = ring.run(&[wr(100, 0x8000, 4096), Req::FLUSH]);
+    let odd = ring.run(&[Req { sector: 8, len: 512, ..Req::FLUSH }]);
+    println!("[client] TEST blk rings: a flush is answered, alone and after a write; a flush that names a sector is refused ({r:?} {after_write:?} {odd:?}): {}",
+        verdict(r.is_ok() && after_write.is_ok() && odd == Err(Error::Status(status::BAD_RANGE))));
     // (put the usual pattern back for the tests that follow)
     for s in 0..8u64 {
         for i in 0..512u64 {

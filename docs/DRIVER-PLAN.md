@@ -211,7 +211,7 @@ not the calls, so the write path is the next thing to look at, not the session.
 
 ## Why block writes are slow (2026-12-11)
 
-Found, not yet changed. A 4 KiB write took about 820 us and a read about 140 us. The same benchmark on a host disk that is RAM (`/tmp`) gives 156 us for
+Found, and fixed below. A 4 KiB write took about 820 us and a read about 140 us. The same benchmark on a host disk that is RAM (`/tmp`) gives 156 us for
 both, and on the project's ext4 disk a plain `pwrite` costs 2 us while a `pwrite` opened `O_DSYNC` costs 823 us: the same as the guest's write. The
 cause is the device's feature negotiation: the block driver accepts neither `VIRTIO_BLK_F_FLUSH` nor `CONFIG_WCE`, so QEMU treats the disk as having no
 write cache and makes every write durable on the host before it answers (a flush to the NVMe each time). Real hardware that has a volatile write cache
@@ -220,6 +220,25 @@ negotiate FLUSH, add a flush request to the ring protocol (and the one-at-a-time
 `commit`: data and index blocks, flush, checkpoint, flush). Until it does, every write is as safe as the host's disk makes it, which is why nothing has
 been lost; the crash tests cannot show a missing flush (killing QEMU does not lose the host's cache), so that change needs care in review more than in tests.
 Expected gain on this host: block writes about 5x, and the 160 KiB file write from about 65 ms towards 15 ms.
+
+### Flush (done, 2026-12-11)
+
+- The block driver asks for `VIRTIO_BLK_F_FLUSH` and says so at start (`write cache with flush` or `no write cache`). The ring protocol has `OP_FLUSH` (3); the
+  block protocol version is 2, so a driver or client that does not know the operation is refused at attach, loudly, and not by a request that fails later.
+  A flush must be sent when the writes before it have been *answered*: the driver does not order a flush against requests still in flight. On a disk with
+  no write cache the driver answers at once.
+- `metallium-lfs`: `BlockDev::flush` (default: nothing, for a disk that is durable at every write). `write_checkpoint` flushes before the checkpoint (the blocks
+  it names are on the disk first) and after it (a block the commit freed may be written over only once the new checkpoint is). The encrypted volume's header
+  and a new passphrase are flushed too.
+- Tests: a RAM disk with a volatile cache (`CacheDisk`) keeps the flushed blocks and any subset of the unflushed ones; the store is made to mount at every
+  write of a commit under ten such subsets and must show all of the commit or none. The control run, where the disk ignores flushes, does fail, so the
+  test would notice a missing flush. Another test counts two flushes per commit and none when nothing is staged. In QEMU: the ring flush is answered
+  alone and after a write, and a flush that names a sector is refused. What no test can show is the second flush (the block reuse one): it is there by the
+  reasoning above.
+- Measured (single runs): block write 4 KiB 818 → 162 us (reads 150 us); a 160 KiB write through a program's session 65 → 19 ms (whole session) and 71 →
+  27 ms (3,840 per call). `session-test` (plain and encrypted), `volume-test`, `table-test`, `qemu-test` (plain and encrypted), `tty-test`, `chaos` (seeds 3
+  and 11), `fuzz` (seed 3), `greeter-test` and the host tests pass.
+- Not done: the one-request-at-a-time call (`BLK_WRITE`) has no flush (only the test conductor uses it); the ROCK 3C block driver is not on rings at all.
 
 ## Block caches (2026-12-09)
 

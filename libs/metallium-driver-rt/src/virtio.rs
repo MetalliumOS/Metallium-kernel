@@ -195,6 +195,11 @@ impl Pci {
 
     /// `start`, also accepting the device-specific feature bits `extra` (bits 0..31) the device offers.
     pub fn start_with(&self, extra: u32) -> Result<(), &'static str> {
+        self.start_opt(extra, 0).map(|_| ())
+    }
+
+    /// `start_with`, also accepting those of the device-specific bits `optional` (bits 0..31) that the device offers; the bits that were taken come back.
+    pub fn start_opt(&self, extra: u32, optional: u32) -> Result<u32, &'static str> {
         self.set_status(0);
         self.set_status(ST_ACK);
         self.set_status(ST_ACK | ST_DRIVER);
@@ -211,15 +216,16 @@ impl Pci {
         if low & extra != extra {
             return Err("device lacks a feature the driver needs");
         }
+        let take = extra | (low & optional);
         self.cw32(C_DRVFEAT_SEL, 0);
-        self.cw32(C_DRVFEAT, extra);
+        self.cw32(C_DRVFEAT, take);
         self.cw32(C_DRVFEAT_SEL, 1);
         self.cw32(C_DRVFEAT, 0b11);
         self.set_status(ST_ACK | ST_DRIVER | ST_FEATURES_OK);
         if self.status() & ST_FEATURES_OK == 0 {
             return Err("device rejected features");
         }
-        Ok(())
+        Ok(take)
     }
 
     /// Set up virtqueue `index` of `size` entries in the page at `va` / `pa` (layout above).

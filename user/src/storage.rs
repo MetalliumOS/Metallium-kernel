@@ -97,7 +97,9 @@ impl BlkDev {
         if op == BLK_WRITE {
             self.win.borrow_mut().n = 0; // (before the write, so that a failed one cannot leave an old window behind)
         }
-        let req = Req { write: op == BLK_WRITE, sector: self.base + sector, offset: 0, len: count as u32 * 512, flags: 0 };
+        self.run_req(Req { write: op == BLK_WRITE, flush: false, sector: self.base + sector, offset: 0, len: count as u32 * 512, flags: 0 })
+    }
+    fn run_req(&self, req: Req) -> Result<(), ()> {
         // (the ring client already asks again once after the driver was restarted; a request can be repeated, so a second try is safe)
         for _ in 0..2 {
             match self.ring.borrow_mut().run(&[req]) {
@@ -107,6 +109,10 @@ impl BlkDev {
             }
         }
         Err(())
+    }
+    /// Everything written so far is on the disk when this returns (a flush request; the driver answers at once if the disk has no write cache).
+    fn flush_disk(&self) -> Result<(), ()> {
+        self.run_req(Req::FLUSH)
     }
     /// `nblk` whole blocks from block `blk` of this partition, in one request (at most 16: the driver's data area is 64 KiB).
     fn read_run(&self, blk: u64, nblk: u64, out: &mut [[u8; 4096]]) -> Result<(), ()> {
@@ -173,6 +179,9 @@ impl metallium_lfs::BlockDev for BlkDev {
     }
     fn write(&mut self, blk: u64, buf: &[u8; 4096]) -> Result<(), metallium_lfs::Error> {
         self.write_block(blk, buf).map_err(|_| metallium_lfs::Error::Io)
+    }
+    fn flush(&mut self) -> Result<(), metallium_lfs::Error> {
+        self.flush_disk().map_err(|_| metallium_lfs::Error::Io)
     }
 }
 
@@ -274,6 +283,9 @@ impl metallium_lfs::BlockDev for EncDev {
         }
         self.raw.xfer_at(BLK_WRITE, at, 9).map_err(|_| Error::Io)
     }
+    fn flush(&mut self) -> Result<(), metallium_lfs::Error> {
+        self.raw.flush_disk().map_err(|_| metallium_lfs::Error::Io)
+    }
 }
 
 /// The store's device: the partition as it is, or the encrypted view of it.
@@ -300,6 +312,12 @@ impl metallium_lfs::BlockDev for VolDev {
         match self {
             VolDev::Plain(d) => d.write(blk, buf),
             VolDev::Enc(d) => d.write(blk, buf),
+        }
+    }
+    fn flush(&mut self) -> Result<(), metallium_lfs::Error> {
+        match self {
+            VolDev::Plain(d) => d.flush(),
+            VolDev::Enc(d) => d.flush(),
         }
     }
 }
@@ -369,6 +387,7 @@ fn create_encrypted(raw: BlkDev, secret: &[u8; 32]) -> Option<Vol> {
     let dev = VolDev::Enc(EncDev { raw, key, id });
     let fs = metallium_lfs::Lfs::format(dev).ok()?;
     raw.write_block(0, &header).ok()?;
+    raw.flush_disk().ok()?; // (the header is what makes the volume exist: it must not be lost with the cache)
     Some(Vol::Open { fs, header, key })
 }
 
@@ -1002,7 +1021,7 @@ fn volume_call(vol: &mut Vol, raw: BlkDev, op: u64, m: &Msg, pass: &mut [u8; 128
         match slot {
             Some(i) => {
                 metallium_crypt::set_slot(header, i, metallium_crypt::Kind::Passphrase, &word, PBKDF2_ITERATIONS, salt, nonce, key);
-                if raw.write_block(0, header).is_ok() { 0 } else { 5 }
+                if raw.write_block(0, header).is_ok() && raw.flush_disk().is_ok() { 0 } else { 5 } // (a new passphrase must not be lost with the cache)
             }
             None => 5,
         }

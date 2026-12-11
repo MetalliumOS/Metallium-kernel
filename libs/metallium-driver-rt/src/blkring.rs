@@ -11,13 +11,15 @@
 //! again exactly those requests. Reads and writes of whole sectors can be repeated: the data they carry is still in the area, which the client does not
 //! touch until the batch is over. The rings are never reset, so no index can disagree about where the other side stands.
 use crate::dring::{self, status, Client, Entry, Pop, Push};
-use crate::proto::blk::{ATTACH_VERSION, BLK_ATTACH, BLK_KICK, VERSION, DATA_BYTES, OP_READ, OP_WRITE, RING_CLASS};
+use crate::proto::blk::{ATTACH_VERSION, BLK_ATTACH, BLK_KICK, VERSION, DATA_BYTES, OP_FLUSH, OP_READ, OP_WRITE, RING_CLASS};
 use crate::{call, send, sleep, wait_word, E_DEAD};
 
 /// One request of a batch.
 #[derive(Clone, Copy, Debug)]
 pub struct Req {
     pub write: bool,
+    /// A flush (`OP_FLUSH`): the other fields are 0 and `write` is false.
+    pub flush: bool,
     /// The first sector, absolute (as in `BLK_READ`).
     pub sector: u64,
     /// Where in the data area, and how many bytes (a multiple of 512).
@@ -65,6 +67,11 @@ pub struct BlkRing {
     version: u32,
     /// Which chunk of requests this is: in the high bits of every cookie, so that an answer that comes late, to a chunk that is over, is never taken for an answer to this one.
     seq: u64,
+}
+
+impl Req {
+    /// Everything written so far (and answered) is on the disk when this completes.
+    pub const FLUSH: Req = Req { write: false, flush: true, sector: 0, offset: 0, len: 0, flags: 0 };
 }
 
 impl BlkRing {
@@ -142,7 +149,7 @@ impl BlkRing {
     }
 
     fn entry(r: &Req, cookie: u64, again: bool) -> Entry {
-        Entry { cookie, arg: r.sector, offset: r.offset, len: r.len, op: if r.write { OP_WRITE } else { OP_READ }, flags: if again { 0 } else { r.flags }, buf: 0, status: 0 }
+        Entry { cookie, arg: r.sector, offset: r.offset, len: r.len, op: if r.flush { OP_FLUSH } else if r.write { OP_WRITE } else { OP_READ }, flags: if again { 0 } else { r.flags }, buf: 0, status: 0 }
     }
 
     fn run_chunk(&mut self, chunk: &[Req], base: usize) -> Result<(), Error> {

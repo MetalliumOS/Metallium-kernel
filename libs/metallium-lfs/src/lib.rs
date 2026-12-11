@@ -46,6 +46,12 @@ pub trait BlockDev {
     fn blocks(&self) -> u64;
     fn read(&self, blk: u64, buf: &mut [u8; BS]) -> Result<(), Error>;
     fn write(&mut self, blk: u64, buf: &[u8; BS]) -> Result<(), Error>;
+    /// Make every write that has returned durable before this returns. A device that is durable at every write (no volatile write cache) has nothing to do,
+    /// which is the default. The store calls it twice per commit: before the checkpoint (the blocks it names must be on the disk first) and after it
+    /// (the blocks the commit freed may be written over only once the new checkpoint is).
+    fn flush(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -418,6 +424,8 @@ impl<D: BlockDev> Lfs<D> {
     }
 
     fn write_checkpoint(&mut self, last_delta: u64) -> Result<(), Error> {
+        // the data and index blocks the checkpoint names must be on the disk before it is, or a power failure could leave a checkpoint that points at nothing
+        self.dev.flush()?;
         self.seq += 1;
         let mut b = [0u8; BS];
         b[0..4].copy_from_slice(&CP_MAGIC.to_le_bytes());
@@ -427,7 +435,9 @@ impl<D: BlockDev> Lfs<D> {
         b[20..28].copy_from_slice(&last_delta.to_le_bytes());
         b[28..32].copy_from_slice(&(self.chain.len() as u32).to_le_bytes());
         seal(&mut b);
-        self.dev_write(self.seq % 2, &b)
+        self.dev_write(self.seq % 2, &b)?;
+        // and the checkpoint must be there before anything it freed is written over (the next commit may reuse those blocks)
+        self.dev.flush()
     }
 }
 
@@ -751,5 +761,142 @@ mod tests {
             assert_eq!(o, blk(0x80 | i as u8));
         }
         check(&fs2, &model, 10);
+    }
+
+    /// A disk with a volatile write cache: a write is only in the cache until `flush`, and a power failure keeps the flushed blocks and any subset of the
+    /// unflushed ones, in whatever order the disk chose. `honour_flush: false` is a disk (or a driver) that ignores the flush request.
+    #[derive(Clone)]
+    struct CacheDisk {
+        durable: Rc<RefCell<Vec<[u8; BS]>>>,
+        pending: Rc<RefCell<Vec<(u64, [u8; BS])>>>,
+        honour_flush: bool,
+        flushes: Rc<Cell<u32>>,
+        /// (durable, pending) just after each write of the recorded run: the moments a power failure could come.
+        moments: Rc<RefCell<Vec<(Vec<[u8; BS]>, Vec<(u64, [u8; BS])>)>>>,
+        recording: Rc<Cell<bool>>,
+    }
+
+    impl CacheDisk {
+        fn new(blocks: usize, honour_flush: bool) -> Self {
+            CacheDisk {
+                durable: Rc::new(RefCell::new(vec![[0u8; BS]; blocks])),
+                pending: Rc::new(RefCell::new(Vec::new())),
+                honour_flush,
+                flushes: Rc::new(Cell::new(0)),
+                moments: Rc::new(RefCell::new(Vec::new())),
+                recording: Rc::new(Cell::new(false)),
+            }
+        }
+        /// The disk as the power failure leaves it: the durable blocks, and the pending ones whose bit is set in `mask` (bit `n % 64` for the n-th), later ones over earlier.
+        fn image(durable: &[[u8; BS]], pending: &[(u64, [u8; BS])], mask: u64) -> Vec<[u8; BS]> {
+            let mut d = durable.to_vec();
+            for (n, (b, data)) in pending.iter().enumerate() {
+                if mask >> (n % 64) & 1 == 1 {
+                    d[*b as usize] = *data;
+                }
+            }
+            d
+        }
+    }
+
+    impl BlockDev for CacheDisk {
+        fn blocks(&self) -> u64 {
+            self.durable.borrow().len() as u64
+        }
+        fn read(&self, b: u64, out: &mut [u8; BS]) -> Result<(), Error> {
+            // (the running system sees its own writes: the newest pending one, else the durable block)
+            let p = self.pending.borrow();
+            *out = match p.iter().rev().find(|(x, _)| *x == b) {
+                Some((_, d)) => *d,
+                None => self.durable.borrow().get(b as usize).copied().ok_or(Error::Io)?,
+            };
+            Ok(())
+        }
+        fn write(&mut self, b: u64, buf: &[u8; BS]) -> Result<(), Error> {
+            self.pending.borrow_mut().push((b, *buf));
+            if self.recording.get() {
+                self.moments.borrow_mut().push((self.durable.borrow().clone(), self.pending.borrow().clone()));
+            }
+            Ok(())
+        }
+        fn flush(&mut self) -> Result<(), Error> {
+            self.flushes.set(self.flushes.get() + 1);
+            if self.honour_flush {
+                for (b, d) in self.pending.borrow_mut().drain(..) {
+                    self.durable.borrow_mut()[b as usize] = d;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Power fails at every point of a commit, with any subset of the unflushed blocks reaching the disk: the store must mount and show either everything the
+    /// commit did or nothing of it. Returns how many (moment, subset) pairs failed to.
+    fn power_failures_during_a_commit(honour_flush: bool) -> (usize, usize) {
+        let disk = CacheDisk::new(256, honour_flush);
+        let mut fs = Lfs::format(disk.clone()).unwrap();
+        for k in 0..6u64 {
+            fs.write_block(k, &blk(10 + k as u8));
+        }
+        fs.sync().unwrap();
+        // (what a flushing disk has by now is durable; one that ignores flushes still has it all pending, which a power failure may also drop)
+        let before: Vec<[u8; BS]> = (0..6u64).map(|k| blk(10 + k as u8)).collect();
+        for k in 0..6u64 {
+            fs.write_block(k, &blk(50 + k as u8)); // (a second sync only if the first one finished: it did)
+        }
+        fs.delete_block(3);
+        fs.write_block(100, &blk(77));
+        disk.recording.set(true);
+        fs.sync().unwrap();
+        disk.recording.set(false);
+        let (mut tried, mut bad) = (0, 0);
+        let moments = disk.moments.borrow().clone();
+        for (durable, pending) in moments.iter() {
+            for mask in [0u64, !0, 0x5555_5555_5555_5555, 0xAAAA_AAAA_AAAA_AAAA, 1, 2, 4, 0xF0F0, 0x0F0F, 0xDEAD_BEEF_1234_5678] {
+                tried += 1;
+                let img = CacheDisk::image(durable, pending, mask);
+                let probe = CacheDisk { durable: Rc::new(RefCell::new(img)), pending: Rc::new(RefCell::new(Vec::new())), ..disk.clone() };
+                let Ok(m) = Lfs::mount(probe) else {
+                    bad += 1;
+                    continue;
+                };
+                let read = |k: u64| {
+                    let mut o = [0u8; BS];
+                    m.read_block(k, &mut o).ok().map(|_| o)
+                };
+                let old = (0..6u64).all(|k| read(k) == Some(before[k as usize])) && read(100).is_none();
+                let new = (0..6u64).all(|k| if k == 3 { read(k).is_none() } else { read(k) == Some(blk(50 + k as u8)) }) && read(100) == Some(blk(77));
+                if !(old || new) {
+                    bad += 1;
+                }
+            }
+        }
+        (tried, bad)
+    }
+
+    #[test]
+    fn a_commit_survives_a_power_failure_at_any_point_when_the_disk_flushes() {
+        let (tried, bad) = power_failures_during_a_commit(true);
+        assert!(tried > 20, "the recorded commit has writes");
+        assert_eq!(bad, 0, "{bad} of {tried} power failures left a store that was neither before nor after the commit");
+    }
+
+    #[test]
+    fn the_test_can_fail_a_disk_that_ignores_the_flush() {
+        // the control: if the disk keeps everything in its cache and the store's flushes do nothing, some power failure does lose the commit's atomicity
+        let (tried, bad) = power_failures_during_a_commit(false);
+        assert!(bad > 0, "no failure found in {tried}: the test would not notice a missing flush");
+    }
+
+    #[test]
+    fn a_commit_flushes_before_and_after_its_checkpoint() {
+        let disk = CacheDisk::new(256, true);
+        let mut fs = Lfs::format(disk.clone()).unwrap();
+        let base = disk.flushes.get();
+        fs.write_block(1, &blk(1));
+        fs.sync().unwrap();
+        assert_eq!(disk.flushes.get() - base, 2, "one flush before the checkpoint, one after");
+        fs.sync().unwrap(); // (nothing staged: no commit, no flush)
+        assert_eq!(disk.flushes.get() - base, 2);
     }
 }

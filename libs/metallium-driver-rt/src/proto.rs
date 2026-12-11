@@ -22,7 +22,7 @@ pub mod blk {
     pub const BLK_ATTACH: u64 = 27;
     /// The version of the block protocol (the calls and ring ops of this module, the entry fields' meaning, the 17-page client buffer): bumped when any of them
     /// changes in a way an older client or driver would misread. The ring format has a version of its own in the ring's header (`dring::VERSION`).
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
     /// The status of a `BLK_ATTACH` refused for a different protocol version.
     pub const ATTACH_VERSION: u64 = 2;
     /// Test only, from the test conductor: the driver crashes as soon as it has requests from a ring in flight.
@@ -36,6 +36,9 @@ pub mod blk {
     pub const FLAG_TEST_STALL: u16 = 0x7E57;
     pub const OP_READ: u16 = 1;
     pub const OP_WRITE: u16 = 2;
+    /// Make every write that has been *completed* durable before this one completes (version 2; docs/DRIVER-PLAN.md, "Flush"). `arg`, `offset` and `len` are 0. A disk that has no
+    /// write cache (the driver did not get `VIRTIO_BLK_F_FLUSH`) is durable at every write, and answers at once.
+    pub const OP_FLUSH: u16 = 3;
     /// The client's data area: 16 pages, then the ring's page.
     pub const DATA_BYTES: u32 = 16 * 4096;
 

@@ -105,7 +105,7 @@ fn ring_block(freq: u64) {
         for b in 0..batches {
             reqs.clear();
             for k in 0..per as u64 {
-                reqs.push(Req { write: false, sector: 1024 + (b * per as u64 + k) * nsec as u64 % 4096, offset: (k as u32 * nsec * 512) % 65536, len: nsec * 512, flags: 0 });
+                reqs.push(Req { write: false, flush: false, sector: 1024 + (b * per as u64 + k) * nsec as u64 % 4096, offset: (k as u32 * nsec * 512) % 65536, len: nsec * 512, flags: 0 });
             }
             if ring.run(&reqs).is_err() {
                 errors += 1;

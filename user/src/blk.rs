@@ -17,6 +17,9 @@ const OFF_SLOT_HDR: usize = 0x440;
 const BUF_STRIDE: usize = 17 * 0x1000;
 
 // request header + status byte live in the queue page, after the rings
+/// `VIRTIO_BLK_F_FLUSH` (feature bit 9): the device has a write cache that `VIRTIO_BLK_T_FLUSH` empties.
+const F_FLUSH: u32 = 1 << 9;
+const T_FLUSH: u32 = 4;
 const OFF_HDR: usize = 0x400;
 const OFF_STATUS: usize = 0x410;
 
@@ -37,6 +40,8 @@ struct Blk {
     q: virtio::Queue,
     buf_pa: [u64; 3],
     sectors: u64,
+    /// The device has a volatile write cache and takes flush requests (`VIRTIO_BLK_F_FLUSH` was negotiated). Without it the device is durable at every write and `OP_FLUSH` has nothing to do.
+    flush_ok: bool,
     /// The rings of each client, once the client has sent its first `BLK_KICK` (or after the driver restarted).
     srv: [Option<Server>; 3],
     slots: [Option<Slot>; SLOTS],
@@ -181,10 +186,13 @@ impl Blk {
     /// Check one request (it came from a page the client can write) and start it in slot `s`.
     fn start(&mut self, s: usize, client: usize, e: dring::Entry) {
         let write = e.op == proto::blk::OP_WRITE;
-        let bad = if e.op != proto::blk::OP_READ && !write {
+        let flush = e.op == proto::blk::OP_FLUSH;
+        let bad = if e.op != proto::blk::OP_READ && !write && !flush {
             Some(status::BAD_OP)
         } else if e.buf != 0 {
             Some(status::BAD_BUF)
+        } else if flush {
+            (e.arg != 0 || e.offset != 0 || e.len != 0).then_some(status::BAD_RANGE)
         } else if e.len == 0 || e.len % 512 != 0 || e.span(proto::blk::DATA_BYTES).is_none() || e.arg.saturating_add(e.len as u64 / 512) > self.sectors {
             Some(status::BAD_RANGE)
         } else {
@@ -193,16 +201,21 @@ impl Blk {
         let dva = va(BUF_VA + client * BUF_STRIDE) + e.offset as usize;
         // (the test conductor can ask for a request the device is never told about, with a short deadline: the watchdog's own test)
         let stall = e.flags == proto::blk::FLAG_TEST_STALL && client == 2;
-        let mut slot = Slot { client, e, va: dva, write, deadline: ticks() + if stall { 100 } else { BLK_WATCHDOG_TICKS }, finished: None };
+        let mut slot = Slot { client, e, va: dva, write: write || flush, deadline: ticks() + if stall { 100 } else { BLK_WATCHDOG_TICKS }, finished: None };
         if let Some(st) = bad {
             slot.finished = Some((st, 0));
+            self.slots[s] = Some(slot);
+            return;
+        }
+        if flush && !self.flush_ok {
+            slot.finished = Some((status::OK, 0)); // (a disk with no write cache: everything that was answered is already on it)
             self.slots[s] = Some(slot);
             return;
         }
         let hdr = va(RING_VA) + OFF_SLOT_HDR + 32 * s;
         // SAFETY: slot `s < SLOTS`, so the 32 bytes at `OFF_SLOT_HDR + 32 * s` are inside the queue page (0x440 + 9 * 32 < 0x1000), above the rings and the one-request header.
         unsafe {
-            write_volatile(hdr as *mut u32, write as u32);
+            write_volatile(hdr as *mut u32, if flush { T_FLUSH } else { write as u32 });
             write_volatile((hdr + 4) as *mut u32, 0);
             write_volatile((hdr + 8) as *mut u64, e.arg);
             write_volatile((hdr + 16) as *mut u8, 0xFF);
@@ -210,15 +223,14 @@ impl Blk {
         let ring_pa = self.q.pa();
         let (hpa, spa) = (ring_pa + (OFF_SLOT_HDR + 32 * s) as u64, ring_pa + (OFF_SLOT_HDR + 32 * s + 16) as u64);
         self.slots[s] = Some(slot);
-        self.q.submit_at(
-            3 + 3 * s as u16,
-            &[
-                virtio::Buf { pa: hpa, va: hdr, len: 16, dev_writes: false },
-                virtio::Buf { pa: self.buf_pa[client] + e.offset as u64, va: dva, len: e.len, dev_writes: !write },
-                virtio::Buf { pa: spa, va: hdr + 16, len: 1, dev_writes: true },
-            ],
-            !stall,
-        );
+        let (header, status_buf) = (virtio::Buf { pa: hpa, va: hdr, len: 16, dev_writes: false }, virtio::Buf { pa: spa, va: hdr + 16, len: 1, dev_writes: true });
+        if flush {
+            // (no data: a flush is the header and the status)
+            self.q.submit_at(3 + 3 * s as u16, &[header, status_buf], !stall);
+        } else {
+            let data = virtio::Buf { pa: self.buf_pa[client] + e.offset as u64, va: dva, len: e.len, dev_writes: !write };
+            self.q.submit_at(3 + 3 * s as u16, &[header, data, status_buf], !stall);
+        }
     }
 
     /// Before sleeping in `recv`: tell every client's ring so, and look once more. `false`: a request arrived, do not sleep.
@@ -288,7 +300,7 @@ fn blk_init() -> Result<Blk, &'static str> {
     }
     // SAFETY: the BAR and config-space mappings the kernel gave this driver (`bar_pages` pages at MMIO_VA / CFG_VA, per its facts).
     let pci = unsafe { virtio::Pci::open(va(MMIO_VA), bar_pages as usize * 4096, va(CFG_VA), 0x1042) }?;
-    pci.start()?; // resets the device: also discards any state a crashed predecessor left behind
+    let taken = pci.start_opt(0, F_FLUSH)?; // resets the device: also discards any state a crashed predecessor left behind
     // The DMA page outlives a crashed driver: wipe stale avail/used indices so the
     // device cannot replay the previous instance's requests.
     // SAFETY: RING_VA is the 4096-byte queue page mapped read-write just above; nothing (device included) uses it yet because `pci.queue` has not run.
@@ -296,7 +308,7 @@ fn blk_init() -> Result<Blk, &'static str> {
     let q = pci.queue_sized(0, QN, va(RING_VA), ring_pa)?;
     pci.driver_ok();
     let sectors = pci.config32(0) as u64 | (pci.config32(4) as u64) << 32;
-    Ok(Blk { pci, q, buf_pa, sectors, srv: [None, None, None], slots: [const { None }; SLOTS], rr: 0, instance: fresh_instance(), crash_armed: false })
+    Ok(Blk { pci, q, buf_pa, sectors, flush_ok: taken & F_FLUSH != 0, srv: [None, None, None], slots: [const { None }; SLOTS], rr: 0, instance: fresh_instance(), crash_armed: false })
 }
 
 /// A number that differs between one start of the driver and the next: the tick, and the hardware counter (which ticks a million times faster).
@@ -325,7 +337,7 @@ pub fn blk_driver() -> ! {
             exit(1)
         }
     };
-    println!("[blk] virtio-blk ready: {} sectors", blk.sectors);
+    println!("[blk] virtio-blk ready: {} sectors{}", blk.sectors, if blk.flush_ok { ", write cache with flush" } else { ", no write cache" });
     loop {
         blk.reap();
         blk.feed();
