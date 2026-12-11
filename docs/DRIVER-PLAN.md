@@ -209,6 +209,18 @@ library gives the old 3,840 bytes per call for comparison; two QEMU runs on a bu
 Reads take about half the time. Writes gain about a tenth: the 2.2 to 2.5 MiB/s is the store's block writes (the unexplained slowness noted since stage 0),
 not the calls, so the write path is the next thing to look at, not the session.
 
+## Why block writes are slow (2026-12-11)
+
+Found, not yet changed. A 4 KiB write took about 820 us and a read about 140 us. The same benchmark on a host disk that is RAM (`/tmp`) gives 156 us for
+both, and on the project's ext4 disk a plain `pwrite` costs 2 us while a `pwrite` opened `O_DSYNC` costs 823 us: the same as the guest's write. The
+cause is the device's feature negotiation: the block driver accepts neither `VIRTIO_BLK_F_FLUSH` nor `CONFIG_WCE`, so QEMU treats the disk as having no
+write cache and makes every write durable on the host before it answers (a flush to the NVMe each time). Real hardware that has a volatile write cache
+behaves the opposite way (a write is fast and lost on power failure unless flushed), so the fix has to be the proper one and not only a faster setting:
+negotiate FLUSH, add a flush request to the ring protocol (and the one-at-a-time call), and make the log-structured store order its commits (`metallium-lfs`
+`commit`: data and index blocks, flush, checkpoint, flush). Until it does, every write is as safe as the host's disk makes it, which is why nothing has
+been lost; the crash tests cannot show a missing flush (killing QEMU does not lose the host's cache), so that change needs care in review more than in tests.
+Expected gain on this host: block writes about 5x, and the 160 KiB file write from about 65 ms towards 15 ms.
+
 ## Block caches (2026-12-09)
 
 The cheap win from finding 1, before any ring work.
