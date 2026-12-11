@@ -1719,7 +1719,9 @@ pub fn tty_test() {
     use crate::proto::gpu::*;
     sleep(30);
     let (w, h) = (crate::gpu::W, crate::gpu::H);
-    let (a, b) = (mem_map(16, 0xBC00_0000, true), mem_map(17, 0xBC40_0000, true));
+    // (the second buffer lies one framebuffer further, in whole 4 MiB: 0xBC40_0000 for QEMU's 1024 x 768, past the 1080 x 2340 of a phone's)
+    let second = 0xBC00_0000 + (w * h * 4).next_multiple_of(0x40_0000);
+    let (a, b) = (mem_map(16, 0xBC00_0000, true), mem_map(17, second, true));
     let info = call(21, [GPU_INFO, 0, 0]);
     println!("[tty] TEST the display driver has a buffer for each of four ttys and the conductor holds two of them (maps {a} {b}, buffers {}): {}", info.1[2], verdict(a == 0 && b == 0 && info.1[2] == 4));
     let paint = |va: usize, color: u32| {
@@ -1727,7 +1729,7 @@ pub fn tty_test() {
         unsafe { core::slice::from_raw_parts_mut(va as *mut u32, w * h) }.fill(color);
     };
     paint(0xBC00_0000, 0x00FF_0000);
-    paint(0xBC40_0000, 0x0000_00FF);
+    paint(second, 0x0000_00FF);
     let full = (w as u64) << 32 | (h as u64) << 48;
     let (s1, s2) = (call(21, [GPU_FLUSH2 | 1 << BUFFER_SHIFT, full, 0]), call(21, [GPU_FLUSH2 | 2 << BUFFER_SHIFT, full, 0]));
     println!("[tty] TEST drawing into the buffers of ttys that are not in front is accepted (status {} {}): {}", s1.1[0], s2.1[0], verdict(s1.0 == 0 && s1.1[0] == 0 && s2.0 == 0 && s2.1[0] == 0));
