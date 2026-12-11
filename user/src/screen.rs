@@ -2,7 +2,6 @@
 //! 2026-11-16; a new one is designed in `docs/`). The command shell draws into a buffer this task owns; this file copies the changed rows to the
 //! scanout buffer and asks the display driver to flush them.
 use crate::gpu::{H, W};
-use crate::proto::gpu::GPU_FLUSH2;
 use crate::proto::input::KBD_POLL;
 use crate::shell::{Host, Shell as Terminal};
 use crate::*;
@@ -44,8 +43,7 @@ fn present(fb: *mut u32, term: &[u32], ox: usize, oy: usize) -> bool {
         // SAFETY: the row lies inside the `W` x `H` scanout buffer (the terminal is centred and smaller than the screen).
         unsafe { core::ptr::copy_nonoverlapping(term.as_ptr().add(y * tw), fb.add((oy + y) * W + ox), tw) };
     }
-    let r = (ox as u64) | ((oy + y0) as u64) << 16 | (tw as u64) << 32 | ((y1 - y0) as u64) << 48;
-    let _ = call(1, [GPU_FLUSH2, r, 0]);
+    crate::present::flush(metallium_surface::Rect::new(ox as i32, (oy + y0) as i32, tw as i32, (y1 - y0) as i32));
     true
 }
 
@@ -108,7 +106,7 @@ pub fn run(facts: crate::info::Facts, ctl: u64, w2: u64) {
     let (ox, oy) = (W.saturating_sub(tw) / 2, H.saturating_sub(th) / 2);
     // SAFETY: the scanout buffer is `W * H` words.
     unsafe { core::slice::from_raw_parts_mut(fb, W * H) }.fill(BACKDROP);
-    let _ = call(1, [GPU_FLUSH2, (W as u64) << 32 | (H as u64) << 48, 0]);
+    crate::present::flush_all();
     // SAFETY: `term_buf` is leaked, so it lives for ever; it holds `tw * th` (WIDTH * HEIGHT) words and nothing else uses it.
     let mut shell = unsafe { Terminal::new(term_buf.as_mut_ptr(), facts, Host { keys: take_keys, idle: || sleep(1) }) };
     shell.progmgr = (ctl != 0).then_some(ctl);

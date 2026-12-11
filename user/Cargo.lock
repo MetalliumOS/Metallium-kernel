@@ -90,6 +90,17 @@ name = "metallium-rand"
 version = "0.1.0"
 
 [[package]]
+name = "metallium-surface"
+version = "0.1.0"
+dependencies = [
+ "metallium-swapchain",
+]
+
+[[package]]
+name = "metallium-swapchain"
+version = "0.1.0"
+
+[[package]]
 name = "metallium-usb"
 version = "0.1.0"
 
@@ -109,6 +120,7 @@ dependencies = [
  "metallium-loader",
  "metallium-lz4",
  "metallium-net-services",
+ "metallium-surface",
  "metallium-usb",
 ]
 

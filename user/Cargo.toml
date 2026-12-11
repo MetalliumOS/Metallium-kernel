@@ -16,6 +16,8 @@ metallium-loader = { path = "../libs/metallium-loader" }
 # the entropy driver (virtio-rng): its own repository, checked out next to this one
 metallium-entropy = { path = "../../Metallium-entropy" }
 metallium-net-services = { path = "../../Metallium-networking/services" }
+# the graphics repository (the presenter the console and the greeter show their screens with): checked out next to this one
+metallium-surface = { path = "../../Metallium-graphics/crates/metallium-surface" }
 metallium-gfx = { path = "../libs/metallium-gfx" }
 metallium-input = { path = "../libs/metallium-input" }
 metallium-edit = { path = "../libs/metallium-edit" }

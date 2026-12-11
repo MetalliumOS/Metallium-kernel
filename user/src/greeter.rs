@@ -3,7 +3,6 @@
 //! with `GREETER=<path>`, docs/GREETER-INTERFACE.md) takes the place of this one; this is what a machine without one shows.
 use crate::font::{draw_text, fill_rect};
 use crate::gpu::{H, W};
-use crate::proto::gpu::GPU_FLUSH2;
 use crate::proto::input::{K_BACKSPACE, KBD_POLL};
 use crate::proto::volume::{state, LFS_STATUS, LFS_UNLOCK, MORE};
 use crate::*;
@@ -97,7 +96,7 @@ fn draw(fb: &mut [u32], typed: usize, message: &str) {
 }
 
 fn present() {
-    let _ = call(SL_GPU, [GPU_FLUSH2, (W as u64) << 32 | (H as u64) << 48, 0]);
+    crate::present::flush_all();
 }
 
 /// The session service's slot, or 0 where none runs. (A session service is started in the interactive boot and in the test mode `only=14`: a call on an endpoint

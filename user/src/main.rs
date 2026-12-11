@@ -45,6 +45,7 @@ mod info;
 mod kbd;
 mod xhci;
 mod greeter;
+mod present;
 mod logo;
 mod shell;
 mod termedit;
