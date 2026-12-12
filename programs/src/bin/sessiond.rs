@@ -36,6 +36,10 @@ use metallium_programs::*;
 //          (`name word` a line), outside the user's sealed files on purpose: the login screen is drawn with it before anyone has logged in. Nothing else is kept there.
 //   LOOK_OF w0 = 9, w1 w2 = a user name -> [OK, look, 0], or [E_BAD, 0, 0] if that user never sent one: the greeter draws itself with the last user's look
 //          (ACTIVE: the screen task asks it after the greeter returns, to learn whose session has the screen (until each session has its own screen, the newest login has it)
+//   ADMIN  w0 = 10 | task id << 8 -> [OK, 1 if the task belongs to the session of an administrator (it is the screen task that logged the session in, or a program started by that session's program manager), else 0, 0]: the compositor and the network service ask it before they let Settings change the clock or the address
+//   NETCONF_GET w0 = 11 -> [OK | static << 8, w1 w2 = the address and mask, the gateway and name server (four IPv4 addresses as 32-bit words)]: the network address an administrator set by hand,
+//          kept in /data/netconf; static 0 when it comes from DHCP. The network service asks once, when the first program uses it
+//   NETCONF_SET w0 = 12, w1 w2 as above (both 0: DHCP) -> [OK, 0, 0]; only the network service (role 19) may, and only after it has checked an administrator asked
 // Actions: CREATE (secret: the passphrase; reply w0 = status | uid << 8, w1 w2 = the recovery key: show it once), LOGIN (the passphrase; reply w1 = the session id),
 // RESET (the 16 recovery-key bytes: opens the account's domain for a following SETPASS), SETPASS (the new passphrase: after a RESET, or by the user's own session `acting`),
 // CHANGE (the user's own screen task, the task that logged the session in: the secret is the length of the current passphrase in one byte, the current passphrase, then the new one; the
@@ -49,6 +53,10 @@ const OP_FROM: u64 = 6;
 const OP_LAST: u64 = 7;
 const OP_LOOK: u64 = 8;
 const OP_LOOK_OF: u64 = 9;
+const OP_ADMIN: u64 = 10;
+const OP_NETCONF_GET: u64 = 11;
+const OP_NETCONF_SET: u64 = 12;
+const NETD_ROLE: u64 = 19;
 const ACT_CREATE: u64 = 1;
 const ACT_LOGIN: u64 = 2;
 const ACT_RESET: u64 = 3;
@@ -147,6 +155,8 @@ struct Svc {
     last: String,
     /// Each user's look for the login screen (`LOOK`), by name.
     looks: Vec<(String, u64)>,
+    /// The address set by hand (two words: address and mask, gateway and name server), if any.
+    netconf: Option<(u64, u64)>,
 }
 
 impl Svc {
@@ -163,6 +173,28 @@ impl Svc {
             }
         }
         v
+    }
+
+    fn load_netconf() -> Option<(u64, u64)> {
+        let t = fs::read_to_string("/data/netconf").ok()?;
+        let mut it = t.split_whitespace().map(|w| w.parse::<u64>().ok());
+        Some((it.next()??, it.next()??)).filter(|&(a, _)| a != 0)
+    }
+
+    fn set_netconf(&mut self, sender: u64, a: u64, b: u64) -> [u64; 3] {
+        if svc(SYSINFO, 3, sender, 0, 0, 0)[5] != NETD_ROLE {
+            return [E_DENIED, 0, 0];
+        }
+        self.netconf = (a != 0).then_some((a, b));
+        match self.netconf {
+            Some((a, b)) => {
+                let _ = fs::write("/data/netconf", alloc::format!("{a} {b}\n").as_bytes());
+            }
+            None => {
+                let _ = fs::remove_file("/data/netconf");
+            }
+        }
+        [OK, 0, 0]
     }
 
     fn load_looks() -> Vec<(String, u64)> {
@@ -333,6 +365,22 @@ impl Svc {
     }
 
     /// CHANGE: a new passphrase for the account of the session `sender` logged in, if the current passphrase (the secret's first byte is its length, then it, then the new one) is right.
+    /// Whether `task` belongs to the session of an administrator: it is the screen task that logged the session in, or a program the session's program manager started. SYSINFO page 5 gives a task's program and the program that started it.
+    fn task_is_admin(&self, task: u64) -> bool {
+        let admin_sessions: Vec<&Session> = self.sessions.iter().filter(|s| self.accounts.iter().any(|a| a.uid == s.uid && a.admin)).collect();
+        if admin_sessions.iter().any(|s| s.by == task) {
+            return true;
+        }
+        let page5 = |t: u64| svc(SYSINFO, 5, t, 0, 0, 0);
+        let managers: Vec<u64> = admin_sessions.iter().map(|s| page5(s.child.id() as u64)).filter(|r| r[0] as i64 == 0).map(|r| r[3]).collect();
+        let r = page5(task);
+        if r[0] as i64 != 0 {
+            return false;
+        }
+        // (the program itself, or one the manager started: the programs the shell starts for the user are the manager's children)
+        managers.contains(&r[3]) || managers.contains(&r[4])
+    }
+
     fn change(&mut self, sender: u64, secret: &[u8]) -> [u64; 3] {
         let Some(uid) = self.sessions.iter().rev().find(|s| s.by == sender).map(|s| s.uid) else { return [E_DENIED, 0, 0] };
         let old_len = secret.first().copied().unwrap_or(0) as usize;
@@ -411,6 +459,9 @@ impl Svc {
                 secret.iter_mut().for_each(|b| *b = 0);
                 r
             }
+            OP_NETCONF_GET => self.netconf.map_or([OK, 0, 0], |(a, b)| [OK | 1 << 8, a, b]),
+            OP_NETCONF_SET => self.set_netconf(sender, w[1], w[2]),
+            OP_ADMIN => [OK, self.task_is_admin((w[0] >> 8) & 0xFFFF_FFFF) as u64, 0],
             OP_LOGOUT => self.logout(w[1]),
             OP_STATUS => [self.accounts.len() as u64, self.sessions.len() as u64, 0],
             OP_ACTIVE => self.sessions.last().map_or([E_BAD, 0, 0], Self::describe),
@@ -439,7 +490,7 @@ impl Svc {
 
 program!("sessiond", |_c| {
     process::set_capabilities(SPAWN as u64, FACTORY as u64);
-    let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last(), looks: Svc::load_looks() };
+    let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last(), looks: Svc::load_looks(), netconf: Svc::load_netconf() };
     println!("[sessiond] up: {} account(s)", svc.accounts.len());
     let ctl = Endpoint(0);
     loop {

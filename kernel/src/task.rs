@@ -505,6 +505,10 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
             install(t, tid, 2, Kind::Memory, obj::OBJ_NET_RING, R_MAP | R_WRITE);
             install(t, tid, 3, Kind::Irq, obj::IRQ_NET, R_SEND);
             install(t, tid, 16, Kind::Memory, obj::OBJ_SHM_NET_REGION, R_MAP | R_WRITE);
+            if sessions_in_boot() {
+                // the session service tells it whether a program is an administrator's (before it lets Settings change the address)
+                install(t, tid, 4, Kind::Endpoint, ipc::EP_SESSIONS, R_SEND);
+            }
         }
         5 => {
             // read-only system filesystem server (EROFS)

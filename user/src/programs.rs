@@ -1711,6 +1711,9 @@ pub fn session_test() {
     let c_old = act(2, false, 0, "carol", b"carols-passphrase");
     let c_took = act(2, false, 0, "carol", b"carols-taken-over");
     let c_new = act(2, false, 0, "carol", b"carols-second-passphrase");
+    let r = call(ctl, [10 | 100 << 8, 0, 0]).1; // (task slots nobody holds)
+    let r2 = call(ctl, [10 | 101 << 8, 0, 0]).1;
+    println!("[session] TEST the session service says a task of no session is not an administrator's: {}", verdict(r[0] == 0 && r[1] == 0 && r2[0] == 0 && r2[1] == 0));
     println!("[session] TEST a passphrase is changed only with the current one: {}", verdict(carol[0] & 0xFF == 0 && carol_in[0] == 0 && wrong[0] == 7 && empty[0] == 1 && right[0] == 0 && c_old[0] == 7 && c_took[0] == 7 && c_new[0] == 0));
     println!("[session] done");
 }
