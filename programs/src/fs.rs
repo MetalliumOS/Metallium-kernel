@@ -32,6 +32,7 @@ const V_LIST: u64 = 56;
 const V_UNLINK: u64 = 57;
 const V_MKDIR: u64 = 58;
 const V_SYNC: u64 = 59;
+const V_SPACE: u64 = 65;
 const V_SCOPE: u64 = 62;
 const V_MKDIR_DOMAIN: u64 = 64;
 const V_RENAME: u64 = 63;
@@ -117,6 +118,11 @@ impl Fs {
     /// Move a file, or a directory with everything in it, to a new path on the same disk (one commit: all or nothing).
     pub fn rename(&self, from: &str, to: &str) -> Result<(), Error> {
         self.with(|s| s.rename(from, to))
+    }
+
+    /// (free bytes, total bytes) of the data partition: what the log can still take without cleaning, and its size.
+    pub fn space(&self) -> Result<(u64, u64), Error> {
+        self.with(|s| s.space())
     }
 
     /// Have everything written so far put on the disk (a checkpoint of the whole data partition).
@@ -243,6 +249,11 @@ impl Sess {
         self.put(from.len() + 1, to.as_bytes());
         self.put_byte(from.len() + 1 + to.len(), 0);
         self.rpc(V_RENAME, 0, 0).map(|_| ())
+    }
+
+    /// (free bytes, total bytes) of the data partition.
+    fn space(&self) -> Result<(u64, u64), Error> {
+        self.rpc(V_SPACE, 0, 0)
     }
 
     /// Have everything written so far put on the disk (a checkpoint of the whole data partition).
@@ -469,6 +480,11 @@ pub fn create_dir(path: &str) -> io::Result<()> {
 /// Move or rename a file or a directory (with everything in it) on the data disk.
 pub fn rename(from: &str, to: &str) -> io::Result<()> {
     session(|fs| fs.rename(from, to))
+}
+
+/// (free bytes, total bytes) of the data partition.
+pub fn space() -> io::Result<(u64, u64)> {
+    session(|fs| fs.space())
 }
 
 /// Have every file written so far reach the disk (before the machine is switched off or restarted).

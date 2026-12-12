@@ -43,6 +43,7 @@ const LFS_FAIL_GET: u64 = 46; // test hook: the next LFS_GET reports an I/O erro
 /// nothing synced) if this is not that instance: a client that staged blocks with a predecessor must not be told
 /// they are durable because the successor had nothing to sync.
 const LFS_EPOCH: u64 = 47;
+const LFS_SPACE: u64 = 48; // reply: free blocks, total blocks (4 KiB each)
 use metallium_driver_rt::proto::volume::{state, LFS_DOMAIN_CREATE, LFS_DOMAIN_LOCK, LFS_DOMAIN_SET_PASSPHRASE, LFS_DOMAIN_STATUS, LFS_DOMAIN_UNLOCK, LFS_SET_PASSPHRASE, LFS_STATUS, LFS_UNLOCK, LOCKED, MORE};
 const DATA_OFF: usize = 256;
 
@@ -753,6 +754,9 @@ pub fn lfs_server() -> ! {
             LFS_FAIL_GET => {
                 fail_get = true;
                 reply([0, 0, 0]);
+            }
+            LFS_SPACE => {
+                reply([0, fs.free_blocks(), fs.total_blocks()]);
             }
             LFS_STAT => {
                 reply([fs.stats.gc_runs, fs.stats.gc_moved, fs.free_blocks()]);

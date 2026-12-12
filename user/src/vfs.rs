@@ -33,6 +33,7 @@ const V_CRASH: u64 = 60; // fault injection for tests
 const V_FAIL_SYNC: u64 = 61; // fault injection: the next checkpoint request fails (conductor only)
 const V_RENAME: u64 = 63; // "from\0to\0" in page: move a file, or a directory with everything in it, inside /data (one commit)
 const V_MKDIR_DOMAIN: u64 = 64; // path in page, w1 = a domain 1..=63: make a directory whose files are sealed under that encryption domain (unconfined callers only)
+const V_SPACE: u64 = 65; // -> [0, free bytes, total bytes] of the data partition (what the log can still take without cleaning, and its size)
 const V_SCOPE: u64 = 62; // path in page, w1 = a program's task id: confine that program (started by the caller, not yet running) to the directory
 
 // status codes (reply[0])
@@ -83,6 +84,7 @@ const LFS_READ: u64 = 50; // (see storage.rs)
 const LFS_SYNC: u64 = 42;
 const LFS_DEL: u64 = 44;
 const LFS_EPOCH: u64 = 47;
+const LFS_SPACE: u64 = 48;
 const LFS_READ_RUN: u64 = 52; // (see storage.rs) w1 = key, w2 = inb | len << 16, len up to 16 KiB -> bulk pages; reply [0, epoch, generation]
 const BULK_BYTES: usize = 16384;
 
@@ -1560,6 +1562,10 @@ fn handle(ds: &mut Datafs, table: &mut [Fd], pg: Pg, w: [u64; 3], scope: Option<
                 _ => err(EINVAL),
             }
         }
+        V_SPACE => match backend(SL_LFS_EP, [LFS_SPACE, 0, 0]) {
+            Some(r) if r[0] == 0 => [0, r[1] * 4096, r[2] * 4096],
+            _ => err(EIO),
+        },
         V_SYNC => ds.flush().map_or_else(err, |_| [0, 0, 0]),
         V_FAIL_SYNC => {
             FAIL_NEXT_SYNC.store(true, core::sync::atomic::Ordering::Relaxed);

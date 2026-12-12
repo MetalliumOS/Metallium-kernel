@@ -260,6 +260,11 @@ impl<D: BlockDev> Lfs<D> {
         self.index.len()
     }
 
+    /// Blocks of the log in all (what `free_blocks` counts from).
+    pub fn total_blocks(&self) -> u64 {
+        self.nsegs as u64 * self.seg_blocks
+    }
+
     /// Blocks that can still be written without cleaning (free segments plus
     /// the unused tail of the current one).
     pub fn free_blocks(&self) -> u64 {
