@@ -70,6 +70,7 @@ const HOME_QUOTA: u64 = 64;
 const R_GRANT: u16 = 4;
 const R_SPAWN: u16 = 1 << 12;
 const R_SPAWN_FS: u16 = 1 << 13;
+const R_SPAWN_NET: u16 = 1 << 15;
 const R_EP_CREATE: u16 = 1 << 14;
 const FACTORY: u8 = 5;
 const SPAWN: u8 = 6;
@@ -265,7 +266,8 @@ impl Svc {
             cmd.give(ep.0 as u8, 0, 0b111);
             // (no display endpoint here: the console of the tty the user logged in on makes its own and grants a send copy straight to this manager, slot 3 --
             // the conductor's capability table has no room for one more slot per session, see docs/MULTIUSER-PLAN.md)
-            cmd.give(FACTORY, 5, R_EP_CREATE | R_GRANT).give(SPAWN, 6, R_SPAWN | R_SPAWN_FS | R_GRANT);
+            // (network too: a program whose manifest says `permission = network` gets a network session from the manager, which can only hand out what it holds)
+            cmd.give(FACTORY, 5, R_EP_CREATE | R_GRANT).give(SPAWN, 6, R_SPAWN | R_SPAWN_FS | R_SPAWN_NET | R_GRANT);
             ctl = Some(ep);
         } else {
             cmd.arg(&name).arg("probe").files(true).scope(&home).quota(HOME_QUOTA);
