@@ -93,6 +93,11 @@ pub mod gpu {
     /// screen. Another client's `GPU_FLUSH`/`GPU_FLUSH2` of buffer 0 takes the screen back to buffer 0 first (a greeter after the desktop ended).
     pub const GPU_FLIP: u64 = 40;
     pub const BACK_BUFFER: u64 = 12;
+    /// Fill a rectangle of a buffer with one colour, drawn by the GPU where the machine has one: w0 = op | buffer << 8 (0, or `BACK_BUFFER`'s number 4 for tty 0's twin), w1 = the rectangle as in
+    /// `GPU_FLUSH2`, w2 = the colour 0xAARRGGBB. Replies 0 when it is filled (the buffer holds the colour and the CPU may read or draw on it at once), 1 when the driver cannot (no GPU, a buffer the GPU
+    /// does not reach, a rectangle outside the screen, or the GPU did not finish): the client then fills it itself. Like every present it affects the buffer only; `GPU_FLUSH` shows it. An older driver
+    /// answers an unknown op with 1 too.
+    pub const GPU_FILL: u64 = 41;
     /// The version of this module's protocol: bumped when an op or a field changes meaning in a way an older client or driver would misread. (`GPU_FENCE` and `PRESENT_ASYNC` are
     /// additions that an older driver answers as an unknown op or ignores: a client finds out from the reply, so the version did not change.)
     pub const VERSION: u32 = 1;
