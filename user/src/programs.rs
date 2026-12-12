@@ -1694,6 +1694,24 @@ pub fn session_test() {
     let bob_old = act(2, false, 0, "bob", b"bobs-passphrase");
     let bob_new = act(2, false, 0, "bob", b"bobs-changed-passphrase");
     println!("[session] TEST a user changes the passphrase from the user's own session: {}", verdict(own[0] == 0 && bob_out[0] == 0 && bob_old[0] == 7 && bob_new[0] == 0));
+    // the user changes it with the current one (the screen task that logged the session in asks: here, this task)
+    let change = |name: &str, old: &[u8], new: &[u8]| {
+        let mut secret = alloc::vec![old.len() as u8];
+        secret.extend_from_slice(old);
+        secret.extend_from_slice(new);
+        act(5, false, 0, name, &secret)
+    };
+    let carol = act(1, false, admin_session, "carol", b"carols-passphrase");
+    let carol_in = act(2, false, 0, "carol", b"carols-passphrase");
+    let wrong = change("carol", b"not carols", b"carols-taken-over");
+    let empty = change("carol", b"carols-passphrase", b"");
+    let right = change("carol", b"carols-passphrase", b"carols-second-passphrase");
+    let _ = call(ctl, [3, carol_in[1], 0]);
+    sleep(50);
+    let c_old = act(2, false, 0, "carol", b"carols-passphrase");
+    let c_took = act(2, false, 0, "carol", b"carols-taken-over");
+    let c_new = act(2, false, 0, "carol", b"carols-second-passphrase");
+    println!("[session] TEST a passphrase is changed only with the current one: {}", verdict(carol[0] & 0xFF == 0 && carol_in[0] == 0 && wrong[0] == 7 && empty[0] == 1 && right[0] == 0 && c_old[0] == 7 && c_took[0] == 7 && c_new[0] == 0));
     println!("[session] done");
 }
 

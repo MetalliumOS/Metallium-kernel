@@ -47,7 +47,7 @@ for user in ("alice", "bob"):
           f"[homeprobe {user}/child] sees the account store: no" in text and f"[homeprobe {user}/child] sees the parent's note: yes" in text and f"[homeprobe {user}] child ended (yes), its file is in my home: yes" in text)
 check("the administrator is made by the first CREATE", "account admin created (uid 1, the administrator)" in text)
 disk = open(DISK, "rb").read()
-check("no passphrase is on the disk in the clear", all(w not in disk for w in (b"admin-passphrase-1", b"alices-passphrase", b"alices-new-passphrase", b"bobs-passphrase", b"bobs-changed-passphrase")))
+check("no passphrase is on the disk in the clear", all(w not in disk for w in (b"admin-passphrase-1", b"alices-passphrase", b"alices-new-passphrase", b"bobs-passphrase", b"bobs-changed-passphrase", b"carols-passphrase", b"carols-second-passphrase", b"carols-taken-over")))
 # the volume here is plain (no machine secret), so what is encrypted on this disk is encrypted by the *users' domains*: the system's marker is readable, the users' files are not
 if encrypted:
     check("the machine volume is encrypted: not even the system's marker is readable from the disk", b"SYSTEM-MARKER" not in disk and b"MTLMVOL1" in disk[13312 * 512:13312 * 512 + 8])

@@ -37,7 +37,9 @@ use metallium_programs::*;
 //   LOOK_OF w0 = 9, w1 w2 = a user name -> [OK, look, 0], or [E_BAD, 0, 0] if that user never sent one: the greeter draws itself with the last user's look
 //          (ACTIVE: the screen task asks it after the greeter returns, to learn whose session has the screen (until each session has its own screen, the newest login has it)
 // Actions: CREATE (secret: the passphrase; reply w0 = status | uid << 8, w1 w2 = the recovery key: show it once), LOGIN (the passphrase; reply w1 = the session id),
-// RESET (the 16 recovery-key bytes: opens the account's domain for a following SETPASS), SETPASS (the new passphrase: after a RESET, or by the user's own session `acting`).
+// RESET (the 16 recovery-key bytes: opens the account's domain for a following SETPASS), SETPASS (the new passphrase: after a RESET, or by the user's own session `acting`),
+// CHANGE (the user's own screen task, the task that logged the session in: the secret is the length of the current passphrase in one byte, the current passphrase, then the new one; the
+// current one is checked against the domain's key slot first, so a session that is left open cannot have its passphrase taken over; the user name in BEGIN is not used).
 const OP_BEGIN: u64 = 1;
 const OP_SECRET: u64 = 2;
 const OP_LOGOUT: u64 = 3;
@@ -51,6 +53,7 @@ const ACT_CREATE: u64 = 1;
 const ACT_LOGIN: u64 = 2;
 const ACT_RESET: u64 = 3;
 const ACT_SETPASS: u64 = 4;
+const ACT_CHANGE: u64 = 5;
 
 const OK: u64 = 0;
 const E_BAD: u64 = 1; // malformed request, or a name that is not allowed
@@ -327,6 +330,22 @@ impl Svc {
         [if r[0] == 0 { OK } else { E_FAILED }, 0, 0]
     }
 
+    /// CHANGE: a new passphrase for the account of the session `sender` logged in, if the current passphrase (the secret's first byte is its length, then it, then the new one) is right.
+    fn change(&mut self, sender: u64, secret: &[u8]) -> [u64; 3] {
+        let Some(uid) = self.sessions.iter().rev().find(|s| s.by == sender).map(|s| s.uid) else { return [E_DENIED, 0, 0] };
+        let old_len = secret.first().copied().unwrap_or(0) as usize;
+        if old_len == 0 || old_len + 1 >= secret.len() {
+            return [E_BAD, 0, 0];
+        }
+        let (old, new) = (&secret[1..1 + old_len], &secret[1 + old_len..]);
+        // (the domain is open already: unlocking it again with the passphrase only proves the passphrase, and costs the same time as a login)
+        if store_call(LFS_DOMAIN_UNLOCK, uid, 1, old)[0] != 0 {
+            return [E_LOGIN, 0, 0];
+        }
+        let r = store_call(LFS_DOMAIN_SET_PASSPHRASE, uid, 1, new);
+        [if r[0] == 0 { OK } else { E_FAILED }, 0, 0]
+    }
+
     fn logout(&mut self, id: u64) -> [u64; 3] {
         let Some(i) = self.sessions.iter().position(|s| s.id == id) else { return [E_BAD, 0, 0] };
         let s = self.sessions.remove(i);
@@ -356,7 +375,7 @@ impl Svc {
                 let n = raw.iter().position(|&c| c == 0).unwrap_or(16);
                 let Ok(name) = core::str::from_utf8(&raw[..n]) else { return [E_BAD, 0, 0] };
                 let action = (w[0] >> 8) & 0xFF;
-                if !matches!(action, ACT_CREATE | ACT_LOGIN | ACT_RESET | ACT_SETPASS) {
+                if !matches!(action, ACT_CREATE | ACT_LOGIN | ACT_RESET | ACT_SETPASS | ACT_CHANGE) {
                     return [E_BAD, 0, 0];
                 }
                 self.pending = Some((sender, action, (w[0] >> 16) & 0xFF == 1, (w[0] >> 32) & 0xFFFF_FFFF, String::from(name), Vec::new()));
@@ -384,6 +403,7 @@ impl Svc {
                     ACT_CREATE => self.create(&name, admin, acting, &secret),
                     ACT_LOGIN => self.login(sender, &name, &secret),
                     ACT_RESET => self.reset(&name, &secret),
+                    ACT_CHANGE => self.change(sender, &secret),
                     _ => self.setpass(acting, &secret),
                 };
                 secret.iter_mut().for_each(|b| *b = 0);
