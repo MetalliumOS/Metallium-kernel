@@ -88,7 +88,7 @@ pub const GETRANDOM: u64 = 43;
 /// Sleep for `a1` microseconds (not rounded up to the 10 ms scheduler tick): the wake-up is an exact counter deadline.
 pub const SLEEP_US: u64 = 44;
 /// SETTIME(unix_ns): set the wall clock (a machine without a battery-backed clock: the network service sets it from NTP). Only the network service
-/// (role 19) may; the value must lie between 2024 and 2100.
+/// (role 19) may, or a task that passes an `Admin` capability with `R_POWER` in `a2` (the desktop's screen task, for a date and time the user typed); the value must lie between 2024 and 2100.
 pub const SETTIME: u64 = 45;
 /// DEVICE_SECRET() -> 0 and 32 bytes in x1..x4: a secret that belongs to this machine (a chip's unique value; QEMU: the fw_cfg file `opt/metallium/device-secret`), the
 /// one thing that opens an encrypted data volume without anyone typing a passphrase. Only the data store server (role 6) may ask (`E_PERM`); `E_NOSYS` if the machine has none.
@@ -248,7 +248,7 @@ fn run(cur: usize) -> (u64, Out) {
             const NETD_ROLE: u8 = 19;
             const Y2024: u64 = 1_704_067_200;
             const Y2100: u64 = 4_102_444_800;
-            if task::info(cur).role != NETD_ROLE {
+            if task::info(cur).role != NETD_ROLE && lookup(cur, a2, Kind::Admin, R_POWER).is_err() {
                 Out::Ret(E_PERM)
             } else if !(Y2024 * 1_000_000_000..Y2100 * 1_000_000_000).contains(&a1) {
                 Out::Ret(E_INVAL)

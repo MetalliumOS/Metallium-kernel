@@ -54,7 +54,7 @@ pub const FENCE_WAIT: u64 = 52;
 pub const FENCE_POLL: u64 = 53;
 /// Sleep for a number of microseconds, not rounded up to the scheduler tick.
 pub const SLEEP_US: u64 = 44;
-/// Set the wall clock to a Unix time in nanoseconds; only netd may.
+/// Set the wall clock to a Unix time in nanoseconds (a1); only netd may, or a task that passes an admin capability with the power right in a2.
 pub const SETTIME: u64 = 45;
 
 pub const E_PERM: i64 = -1;
