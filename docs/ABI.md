@@ -12,7 +12,7 @@ or the endpoint ended, `-5` invalid argument, `-6` no reply owed, `-7` no such c
 `-10` try again (non-blocking call would block).
 
 ## Floating point
-User programs must not use floating-point or SIMD registers: `CPACR_EL1` traps them at EL0 and the program is ended (the registers are not saved between tasks). Build programs for a soft-float target (`aarch64-unknown-none-softfloat`). `TPIDR_EL0` is per task and starts at 0.
+User programs may use floating-point and SIMD registers (`V0..V31`, `FPCR`, `FPSR`). The first such instruction of a task traps; the kernel then turns the unit on for that task and from then on saves and restores its registers when it leaves and comes to a core (`kernel/src/fp.rs`), so the registers are the task's own, also across cores. A task that never uses them pays nothing. The kernel itself is soft-float. The supported build target is still `aarch64-unknown-none-softfloat`, whose compiler does not emit FP code; a program that wants hardware FP builds for a target with it (`aarch64-unknown-none`) or uses `core::arch` intrinsics. The SysV-style rule: `V8..V15` (low 64 bits) are callee-saved, as in the AAPCS64. `TPIDR_EL0` is per task and starts at 0.
 
 ## Capabilities
 Every right to do anything is a capability in one of 32 slots of the task's table (slot 15 is the console). A capability

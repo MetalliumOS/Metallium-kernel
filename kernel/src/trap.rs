@@ -47,7 +47,7 @@ fn ec_name(ec: u64) -> &'static str {
         0x24 | 0x25 => "data abort",
         0x26 => "SP alignment fault",
         0x00 => "undefined/unknown",
-        0x07 => "floating-point or SIMD instruction (not allowed in user programs: build them soft-float)",
+        0x07 => "floating-point or SIMD instruction the kernel could not enable",
         0x0e => "illegal execution state",
         _ => "synchronous exception",
     }
@@ -76,6 +76,8 @@ extern "C" fn lower_sync(tf: &mut TrapFrame) {
         let why = alloc_free_fmt(ec, esr, far(), tf.elr, tf.x[30], tf.sp);
         task::die(cur, alloc_msg(msg, why.as_str()).as_str());
         true
+    } else if ec == 0x07 && crate::fp::first_use(cur) {
+        false // the task's first FP or SIMD instruction: the unit is on for it now, run the instruction again
     } else if is_spurious(cur, ec, esr) {
         // The page was momentarily unmapped while the compactor moved it, and is valid again:
         // re-execute the faulting instruction.

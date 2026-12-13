@@ -883,11 +883,11 @@ pub fn tests() {
             wait(sib, false);
         }
         println!("[client] TEST a program cannot put capabilities into a boot-time task or an unrelated program, but can into its parent (bits of refusals that failed: {m2:#x}): {}", verdict(m2 == 0));
-        // M4: user programs cannot use FP/SIMD (the registers are not switched between tasks), and TPIDR_EL0 is per task
+        // M4: user programs may use FP/SIMD (the kernel switches the registers of a task that does), and TPIDR_EL0 is per task
         let (c10, o10, _) = run_with_console3(Req::new().arg(10).heap(32), &race, b"");
         let o10 = String::from_utf8_lossy(&o10).into_owned();
         let (c11, _, _) = run_with_console3(Req::new().arg(11).heap(64).threads(1), &race, b"");
-        println!("[client] TEST a SIMD instruction in a user program ends it ({c10:#x}, survived {}), and TPIDR_EL0 is not shared between tasks (bits {c11:#x}): {}", o10.contains("survived"), verdict(c10 as u64 == EXIT_FAULTED && !o10.contains("survived") && c11 == 0));
+        println!("[client] TEST a SIMD register keeps its value in a user program ({c10:#x} wrong reads, survived {}), and TPIDR_EL0 is not shared between tasks (bits {c11:#x}): {}", o10.contains("survived"), verdict(c10 == 0 && o10.contains("survived") && c11 == 0));
         // M7: a program's share of the global tables (memory objects, capability nodes, endpoints) is limited, however many threads it has
         let q12 = run_with_console3(Req::new().arg(12).heap(400).threads(7), &race, b"").0;
         let q13 = run_with_console3(Req::new().arg(13).heap(400).threads(7), &race, b"").0;

@@ -30,8 +30,8 @@ use metallium_programs::*;
 //      sibling not refused, 8 parent refused.
 //   9  L1: SYSINFO pages 10, 11, 13 and 14 (what other tasks hold) need an Admin capability, which this program has not: each must
 //      answer -1, while page 0 works. Exit code: one bit per page that was not refused (1, 2, 4, 8), 16 if page 0 failed.
-//   10 M4: a floating-point / SIMD instruction in a user program traps and ends it (the registers are not switched between tasks, so
-//      they must not be usable). Prints "survived" if it ran; the program is expected to fault.
+//   10 M4: a SIMD register keeps its value in a user program across preemption (the kernel switches the registers of a task that uses them).
+//      Prints "survived"; the exit code is the number of wrong reads.
 //   11 M4: TPIDR_EL0 belongs to the task: this one sets A, a thread sets B and gives up the CPU many times, and a new thread starts
 //      with 0. Exit code bits: 1 the thread did not start with 0, 2 the thread lost its own value, 4 this task's value was changed.
 //   12 M7: one program's run-time memory objects (SHM_CREATE) are limited, however many threads make them: seven threads and this one
@@ -883,10 +883,26 @@ program!("racetest", |c| {
         }
         7 => m2(c.arg >> 8, c.parent),
         10 => {
-            // SAFETY: `.inst` emits `movi v0.16b, #0`, which touches only a vector register; the kernel is expected to refuse it.
-            unsafe { core::arch::asm!(".inst 0x4f000400", out("v0") _) };
+            // A SIMD register keeps what was put in it while the task is preempted (the loop is long enough to be) and while other tasks use the unit (the other races do).
+            let pat = 0x0123_4567_89AB_CDEFu64;
+            // SAFETY: `dup` writes only V1; the kernel turns the unit on at this task's first use.
+            unsafe { core::arch::asm!(".arch armv8-a+fp+simd", "dup v1.2d, {x}", x = in(reg) pat, options(nomem, nostack)) };
+            let mut bad = 0;
+            let mut x = 1u64;
+            for _ in 0..4000 {
+                for i in 0..2000u64 {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(i);
+                }
+                core::hint::black_box(x);
+                let (a, b): (u64, u64);
+                // SAFETY: reads V1 back.
+                unsafe { core::arch::asm!(".arch armv8-a+fp+simd", "mov {a}, v1.d[0]", "mov {b}, v1.d[1]", a = out(reg) a, b = out(reg) b, options(nomem, nostack)) };
+                if a != pat || b != pat {
+                    bad += 1;
+                }
+            }
             println!("racetest: survived a SIMD instruction");
-            0
+            bad
         }
         11 => tpidr(),
         12 => m7(12, 32),

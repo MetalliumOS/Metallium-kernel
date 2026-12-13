@@ -24,7 +24,25 @@ pub fn spinner(tid: u64) -> ! {
     }
     let flag = SPIN_VA as *const u64;
     let mut x = 1u64;
+    // The vector registers hold a pattern of this task's own across everything below: preemption, sleeping and moving to another core. (The kernel gives a task
+    // the unit on its first instruction and switches its registers from then on.)
+    let pat = 0x5EED_0000_0000_0000u64 | tid << 32 | 0xA5A5;
+    // SAFETY: only writes V9 and V10, which nothing else in this program uses (it is built without FP).
+    unsafe { core::arch::asm!(".arch armv8-a+fp+simd", "dup v9.2d, {x}", "fmov d10, {y}", x = in(reg) pat, y = in(reg) !pat, options(nomem, nostack)) };
+    let (mut checks, mut bad) = (0u32, 0u32);
     loop {
+        let (a, b, c): (u64, u64, u64);
+        // SAFETY: reads V9 and V10 back into general registers.
+        unsafe { core::arch::asm!(".arch armv8-a+fp+simd", "mov {a}, v9.d[0]", "mov {b}, v9.d[1]", "fmov {c}, d10", a = out(reg) a, b = out(reg) b, c = out(reg) c, options(nomem, nostack)) };
+        checks += 1;
+        if a != pat || b != pat || c != !pat {
+            bad += 1;
+            if bad == 1 {
+                println!("[spinner {tid}] TEST vector registers survive preemption, sleeping and moving between cores: FAIL (read {a:#x} {b:#x} {c:#x}, wanted {pat:#x})");
+            }
+        } else if checks == 2000 && bad == 0 {
+            println!("[spinner {tid}] TEST vector registers survive preemption, sleeping and moving between cores (2000 checks): PASS");
+        }
         // SAFETY: SPIN_VA is the flag page mapped read-only (checked) at the top of `spinner`; volatile because the conductor changes it.
         let f = unsafe { read_volatile(flag) };
         // SAFETY: same mapped flag page; word 1 is inside it.

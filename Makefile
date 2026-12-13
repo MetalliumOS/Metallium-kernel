@@ -275,6 +275,7 @@ qemu-test: kernel disk
 	 grep -q "TEST direct compaction inside the allocator.*PASS" build.log && \
 	 grep -q $(SCHED_PAT) build.log && \
 	 { [ $(SMP) -lt 3 ] || grep -q "TEST a CPU hog that was pushed onto an efficiency core goes back to a performance core once one is idle.*PASS" build.log; } && \
+	 grep -q "TEST vector registers survive preemption, sleeping and moving between cores.*PASS" build.log && ! grep -q "TEST vector registers.*FAIL" build.log && \
 	 grep -q "TEST scheduler shares the cores fairly.*PASS" build.log && \
 	 grep -q "TEST scheduler keeps the cores busy.*PASS" build.log && \
 	 grep -q "TEST real-time task meets its deadlines.*PASS" build.log && \
@@ -329,7 +330,7 @@ qemu-test: kernel disk
 	 grep -q "TEST a thread.s copy of run-time memory cannot free it.*PASS" build.log && \
 	 grep -q "TEST MC_FREE refuses a shared-memory capability.*PASS" build.log && \
 	 grep -q "TEST a program cannot put capabilities into a boot-time task.*PASS" build.log && \
-	 grep -q "TEST a SIMD instruction in a user program ends it.*PASS" build.log && \
+	 grep -q "TEST a SIMD register keeps its value in a user program.*PASS" build.log && \
 	 grep -q "TEST SYSINFO pages that list other tasks. capabilities refuse.*PASS" build.log && \
 	 grep -q "TEST a map that races a revoke never leaves.*PASS" build.log && \
 	 grep -q "TEST pages released by HEAP_RELEASE are not reachable.*PASS" build.log && \
