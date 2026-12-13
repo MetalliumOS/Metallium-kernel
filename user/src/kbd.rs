@@ -552,7 +552,8 @@ pub fn kbd_driver() -> ! {
             }
             k.pump();
             k.release();
-            sleep(1);
+            // (a quarter of a millisecond, not a tick: a desktop's poll that arrives now is answered at once instead of up to 10 ms late, which at one call a frame was most of a frame)
+            sleep_us(250);
         };
         k.pump();
         if let Some(t) = k.switch.take() {
