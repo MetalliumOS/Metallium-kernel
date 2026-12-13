@@ -153,6 +153,7 @@ kernel: user
 # loader relocates them), packed into the system image under /bin. `sleeper` stays a flat image (the user crate embeds
 # it); the static `.elf` copies of argdump and hello exist to test the loader's fixed-address path.
 PROGRAM_BINS := racetest guardtest pager pagetest hello crash ping mem burn spawner cat fswrite ls fdprobe kv kvc blocker argdump upper threads stdtest nettest netcheck fetch quotatest shmtest pietest progmgr progctl counter crasher hog probe fsprog sessiond homeprobe fsbench
+FP_TARGET := aarch64-unknown-none
 PIE_FLAGS := -C relocation-model=pic -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=-znorelro --cfg getrandom_backend=\"custom\"
 programs:
 	rm -rf programs/build; mkdir -p programs/build
@@ -162,6 +163,9 @@ programs:
 	for a in argdump hello; do cp programs/target/$(TARGET)/release/$$a programs/build/$$a.elf; done
 	cd programs && METALLIUM_PIE=1 RUSTFLAGS="$(PIE_FLAGS)" cargo build --release --target-dir target-pie
 	for a in $(PROGRAM_BINS); do cp programs/target-pie/$(TARGET)/release/$$a programs/build/$$a.pie; done
+	# programs built for hardware floating point (aarch64-unknown-none: the compiler may use the FP and SIMD registers; the kernel switches them, kernel/src/fp.rs)
+	cd programs && METALLIUM_PIE=1 RUSTFLAGS="$(PIE_FLAGS)" cargo build --release --target $(FP_TARGET) --bin fpmath --target-dir target-pie-fp
+	cp programs/target-pie-fp/$(FP_TARGET)/release/fpmath programs/build/fpmath.pie
 
 disk: programs
 	python3 tools/mkdisk.py $(DISK)
@@ -331,6 +335,7 @@ qemu-test: kernel disk
 	 grep -q "TEST MC_FREE refuses a shared-memory capability.*PASS" build.log && \
 	 grep -q "TEST a program cannot put capabilities into a boot-time task.*PASS" build.log && \
 	 grep -q "TEST a SIMD register keeps its value in a user program.*PASS" build.log && \
+	 grep -q "TEST a program built for hardware floating point computes exactly in two tasks.*PASS" build.log && \
 	 grep -q "TEST SYSINFO pages that list other tasks. capabilities refuse.*PASS" build.log && \
 	 grep -q "TEST a map that races a revoke never leaves.*PASS" build.log && \
 	 grep -q "TEST pages released by HEAP_RELEASE are not reachable.*PASS" build.log && \

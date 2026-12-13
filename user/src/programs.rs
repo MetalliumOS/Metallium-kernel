@@ -888,6 +888,13 @@ pub fn tests() {
         let o10 = String::from_utf8_lossy(&o10).into_owned();
         let (c11, _, _) = run_with_console3(Req::new().arg(11).heap(64).threads(1), &race, b"");
         println!("[client] TEST a SIMD register keeps its value in a user program ({c10:#x} wrong reads, survived {}), and TPIDR_EL0 is not shared between tasks (bits {c11:#x}): {}", o10.contains("survived"), verdict(c10 == 0 && o10.contains("survived") && c11 == 0));
+        // hardware floating point and SIMD (the program is built for aarch64-unknown-none): two tasks of it, exact arithmetic, yielding and preempted
+        let fpm = load("fpmath");
+        if fpm.len() >= 32 {
+            let (cf, of, _) = run_with_console3(Req::new().arg(0).heap(128).threads(1), &fpm, b"");
+            let of = String::from_utf8_lossy(&of).into_owned();
+            println!("[client] TEST a program built for hardware floating point computes exactly in two tasks ({cf} wrong, {}): {}", of.trim(), verdict(cf == 0 && of.contains("hardware FP yes")));
+        }
         // M7: a program's share of the global tables (memory objects, capability nodes, endpoints) is limited, however many threads it has
         let q12 = run_with_console3(Req::new().arg(12).heap(400).threads(7), &race, b"").0;
         let q13 = run_with_console3(Req::new().arg(13).heap(400).threads(7), &race, b"").0;
