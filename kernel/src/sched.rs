@@ -1369,6 +1369,11 @@ fn quiet_until(online: u32) -> Option<u64> {
     if ready_waiting {
         return None;
     }
+    Some(earliest_deadline())
+}
+
+/// The earliest instant any task waits for (a sleep, or a timed wait), `u64::MAX` if none.
+fn earliest_deadline() -> u64 {
     let mut at = u64::MAX;
     for i in timed_mask().iter() {
         match state(i) {
@@ -1383,7 +1388,7 @@ fn quiet_until(online: u32) -> Option<u64> {
             _ => {}
         }
     }
-    Some(at)
+    at
 }
 
 /// The sleeping core that is watching the clock for the earliest time any task waits for, and the
@@ -1398,20 +1403,27 @@ static WATCH_AT: AtomicU64 = AtomicU64::new(0);
 /// and the next core to go to sleep takes over.)
 fn idle_timer(core: usize, now: u64) {
     let rt = rt_event(core, usize::MAX, now);
-    match quiet_until(smp::online_mask()) {
-        None => timer::arm(core, if rt == u64::MAX { 0 } else { rt }),
-        Some(deadline) => {
-            let w = WATCHER.load(Ordering::SeqCst);
-            let covered = w != usize::MAX && w != core && smp::is_idle(w) && WATCH_AT.load(Ordering::SeqCst) <= deadline;
-            let at = if covered || deadline == u64::MAX {
-                rt
-            } else {
-                WATCH_AT.store(deadline, Ordering::SeqCst);
-                WATCHER.store(core, Ordering::SeqCst);
-                rt.min(deadline)
-            };
-            timer::arm_idle(core, if at == u64::MAX { 0 } else { at });
-        }
+    // With a task waiting for a core (or timeouts to expire) the system cannot do without its tick: the core then also keeps the jiffy, but a sleeper's deadline
+    // is still woken for exactly (a sleep of a quarter of a millisecond must not last until the next jiffy because some other task is queued).
+    let quiet = quiet_until(smp::online_mask());
+    let (deadline, ticking) = match quiet {
+        Some(d) => (d, false),
+        None => (earliest_deadline(), true),
+    };
+    let w = WATCHER.load(Ordering::SeqCst);
+    let covered = deadline != u64::MAX && w != usize::MAX && w != core && smp::is_idle(w) && WATCH_AT.load(Ordering::SeqCst) <= deadline;
+    let at = if covered || deadline == u64::MAX {
+        rt
+    } else {
+        WATCH_AT.store(deadline, Ordering::SeqCst);
+        WATCHER.store(core, Ordering::SeqCst);
+        rt.min(deadline)
+    };
+    let at = if at == u64::MAX { 0 } else { at };
+    if ticking {
+        timer::arm(core, at);
+    } else {
+        timer::arm_idle(core, at);
     }
 }
 
