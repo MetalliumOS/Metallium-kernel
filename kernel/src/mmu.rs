@@ -53,8 +53,10 @@ static KERNEL_L2: Global<Table> = Global::new(Table([0; 512]));
 /// 2 MiB blocks of `KERNEL_L2_HI`. The same for every task; the user windows live in TTBR0.
 static KERNEL_L1_HI: Global<Table> = Global::new(Table([0; 512]));
 static KERNEL_L2_HI: Global<Table> = Global::new(Table([0; 512]));
-/// 4 KiB tables for the 2 MiB blocks the kernel image lies in (about 4.5 MiB with the boot core's stack, at any page: at most three blocks, 6 here for headroom; `init` checks).
-const KERNEL_L3_N: usize = 6;
+/// 4 KiB tables for the 2 MiB blocks the kernel image lies in: an image of `S` bytes (with its stacks) at any page lies in at most `S / 2 MiB + 2` blocks.
+/// 8 holds up to 12 MiB (the phone's image is about 10.6 MiB: 7 blocks where it starts late in a block); `init` checks, and `kaslr` only picks
+/// addresses where the image fits (a panic this early prints nothing: the phone just restarts).
+pub const KERNEL_L3_N: usize = 8;
 static KERNEL_L3: Global<[Table; KERNEL_L3_N]> = Global::new([const { Table([0; 512]) }; KERNEL_L3_N]);
 
 /// Per core: 64 KiB of kernel stack and an unmapped guard below it, and 16 KiB for the emergency stack (a stack overflow is reported on it). The boot core's
