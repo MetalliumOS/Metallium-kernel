@@ -94,8 +94,18 @@ desktop-programs:
 	  --config 'patch.$(DESKTOP_REPO).metallium-gfx.path="$(CURDIR)/libs/metallium-gfx"' \
 	  --config 'patch.$(DESKTOP_REPO).metallium-programs.path="$(CURDIR)/programs"'; rc=$$?; \
 	  if [ -f $(DESKTOP_DIR)/os/Cargo.lock.metallium-os-bak ]; then mv $(DESKTOP_DIR)/os/Cargo.lock.metallium-os-bak $(DESKTOP_DIR)/os/Cargo.lock; fi; test $$rc = 0
+	# the programs of the desktop that are built for hardware floating point (FP_DESKTOP_PROGRAMS, bin names): built again for FP_TARGET, and their files replace the soft-float ones
+	if [ -n "$(FP_DESKTOP_PROGRAMS)" ]; then \
+	  cp $(DESKTOP_DIR)/os/Cargo.lock $(DESKTOP_DIR)/os/Cargo.lock.metallium-os-bak 2>/dev/null || true; \
+	  cd $(DESKTOP_DIR)/os && METALLIUM_OS_DIR=$(CURDIR) RUSTFLAGS='$(DESKTOP_PIE) -Zembed-metadata=yes' cargo build --release --target $(FP_TARGET) $(foreach p,$(FP_DESKTOP_PROGRAMS),--bin $(p)) --target-dir ../target-metallium-os-programs-fp \
+	    --config 'patch.$(DESKTOP_REPO).metallium-driver-rt.path="$(CURDIR)/libs/metallium-driver-rt"' \
+	    --config 'patch.$(DESKTOP_REPO).metallium-gfx.path="$(CURDIR)/libs/metallium-gfx"' \
+	    --config 'patch.$(DESKTOP_REPO).metallium-programs.path="$(CURDIR)/programs"'; rc=$$?; \
+	  if [ -f $(DESKTOP_DIR)/os/Cargo.lock.metallium-os-bak ]; then mv $(DESKTOP_DIR)/os/Cargo.lock.metallium-os-bak $(DESKTOP_DIR)/os/Cargo.lock; fi; test $$rc = 0; \
+	fi
 	rm -rf $(DESKTOP_PKG); mkdir -p $(DESKTOP_PKG)/bin $(DESKTOP_PKG)/packages
 	for f in $(DESKTOP_DIR)/os/src/bin/*.rs; do n=$$(basename $$f .rs); cp $(DESKTOP_DIR)/target-metallium-os-programs/$(TARGET)/release/$$n $(DESKTOP_PKG)/bin/$$n.pie; done
+	for n in $(FP_DESKTOP_PROGRAMS); do cp $(DESKTOP_DIR)/target-metallium-os-programs-fp/$(FP_TARGET)/release/$$n $(DESKTOP_PKG)/bin/$$n.pie; done
 	cp $(DESKTOP_DIR)/os/packages/*.manifest $(DESKTOP_PKG)/packages/
 	cp $(DESKTOP_DIR)/os/defaults $(DESKTOP_PKG)/defaults
 disk: desktop-programs
@@ -154,6 +164,8 @@ kernel: user
 # it); the static `.elf` copies of argdump and hello exist to test the loader's fixed-address path.
 PROGRAM_BINS := racetest guardtest pager pagetest hello crash ping mem burn spawner cat fswrite ls fdprobe kv kvc blocker argdump upper threads stdtest nettest netcheck fetch quotatest shmtest pietest progmgr progctl counter crasher hog probe fsprog sessiond homeprobe fsbench
 FP_TARGET := aarch64-unknown-none
+# the desktop's programs (bin names in its `os/` workspace) built for hardware floating point; the others stay soft-float
+FP_DESKTOP_PROGRAMS ?= triangle
 PIE_FLAGS := -C relocation-model=pic -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=-znorelro --cfg getrandom_backend=\"custom\"
 programs:
 	rm -rf programs/build; mkdir -p programs/build
