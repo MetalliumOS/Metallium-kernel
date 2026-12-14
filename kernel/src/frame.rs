@@ -352,6 +352,11 @@ pub mod cpu {
         crate::platform::reboot_bootloader();
     }
 
+    /// Set the screen's backlight to `percent` (0..=100) where the machine has one the kernel can set; false where it has none.
+    pub fn set_backlight(percent: u32) -> bool {
+        crate::platform::set_backlight(percent)
+    }
+
     /// Sleep until an event or interrupt.
     pub fn wait_for_event() {
         // SAFETY: WFE only pauses the core until an event or interrupt; it changes no state the compiler tracks.

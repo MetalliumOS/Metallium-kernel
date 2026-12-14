@@ -497,6 +497,11 @@ pub fn reboot_bootloader() {
     psci_power(true);
 }
 
+/// The emulated machine has no backlight.
+pub fn set_backlight(_percent: u32) -> bool {
+    false
+}
+
 /// PSCI CPU_ON for `core`: it starts at `entry` with `context` as its context id. Returns the PSCI status.
 ///
 /// # Safety
