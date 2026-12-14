@@ -112,7 +112,7 @@ pub const FENCE_SIGNAL: u64 = 51;
 pub const FENCE_WAIT: u64 = 52;
 pub const FENCE_POLL: u64 = 53;
 /// COPROC_START(id) -> 0 once the coprocessor runs: load the firmware the platform holds for coprocessor `id` and have the secure monitor release it (the audio DSP of a phone is
-/// `id` 1, the GPU's zap shader `id` 2). The platform decides which roles may start which (`E_PERM`): the audio service (role 20) and the display driver (role 12) are asked about;
+/// `id` 1, the GPU's zap shader `id` 2). The platform decides which roles may start which (`E_PERM`): the audio service (role 20), the display driver (role 12) and the modem task (role 25) are asked about;
 /// `E_NOSYS` where the machine has none or the platform has no firmware for it; a negative platform error otherwise.
 /// This is the part of a remote-processor driver that needs the highest privilege level (the secure-monitor calls); everything else is the service's.
 pub const COPROC_START: u64 = 54;
@@ -242,8 +242,9 @@ fn run(cur: usize) -> (u64, Out) {
         COPROC_START => {
             const AUDIO_ROLE: u8 = 20;
             const GPU_ROLE: u8 = 12;
+            const MODEM_ROLE: u8 = 25;
             let role = task::info(cur).role;
-            if role != AUDIO_ROLE && role != GPU_ROLE {
+            if role != AUDIO_ROLE && role != GPU_ROLE && role != MODEM_ROLE {
                 Out::Ret(E_PERM)
             } else {
                 Out::Ret(crate::frame::cpu::coproc_start(role, a1))
