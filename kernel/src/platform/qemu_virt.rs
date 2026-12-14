@@ -503,7 +503,7 @@ pub fn coproc_start(_role: u8, _id: u64) -> i64 {
 }
 
 /// Nor a secure side to hand memory to.
-pub fn mem_assign(_pa: u64, _len: u64, _src: u32, _dest: u32, _perm: u32) -> i64 {
+pub fn mem_assign(_pa: u64, _len: u64, _srcs: [u32; 2], _dests: [(u32, u32); 2]) -> i64 {
     crate::syscall::E_NOSYS
 }
 

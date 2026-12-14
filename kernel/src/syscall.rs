@@ -121,7 +121,8 @@ pub const COPROC_START: u64 = 54;
 /// `E_NOSYS` where the platform has no such device.
 pub const IOMMU_SETUP: u64 = 55;
 /// `MEM_ASSIGN` (secure-monitor memory ownership): hand `len` bytes at `offset` of the memory object the capability in slot `a1` names (the caller needs map and write rights on it) to another
-/// execution environment of the machine's secure side (a coprocessor), or back: `a4` = source id | destination id << 8 | permissions << 16. The kernel checks the range against the capability
+/// execution environment of the machine's secure side (a coprocessor), or back: `a4` = one byte each of first source id, second source id (0 = none), first destination id, its permissions, second destination id (0 = none), its permissions
+/// (a range can be shared between two environments while one fills it and the other checks it). The kernel checks the range against the capability
 /// (page aligned, inside the object, real device or reserved memory, not the task's own RAM) and the platform decides which ids it allows and makes the call; the task keeps the knowledge of
 /// which memory and which ids. 0 when done; `E_NOSYS` where the machine has no secure side to ask; `E_INVAL` for a bad range; `E_PERM` when the platform refuses the ids; the secure monitor's
 /// own refusal comes back as `E_FULL`.
@@ -1254,8 +1255,8 @@ fn mem_assign(cur: usize, slot: u64, offset: u64, len: u64, ids: u64) -> Out {
     if offset % 4096 != 0 || len == 0 || len % 4096 != 0 || offset >= size || len > size - offset {
         return Out::Ret(E_INVAL);
     }
-    let (src, dest, perm) = ((ids & 0xFF) as u32, ((ids >> 8) & 0xFF) as u32, ((ids >> 16) & 0xFF) as u32);
-    Out::Ret(crate::frame::cpu::mem_assign(o.pa as u64 + offset, len, src, dest, perm))
+    let b = |n: u32| ((ids >> (8 * n)) & 0xFF) as u32;
+    Out::Ret(crate::frame::cpu::mem_assign(o.pa as u64 + offset, len, [b(0), b(1)], [(b(2), b(3)), (b(4), b(5))]))
 }
 
 fn cap_info(cur: usize, slot: u64) -> Out {

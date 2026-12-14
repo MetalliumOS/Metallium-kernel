@@ -285,10 +285,18 @@ pub fn add_entropy(bytes: &[u8; 32]) -> i64 {
 pub fn coproc_start(id: u64) -> i64 {
     svc(COPROC_START, id, 0, 0, 0, 0)[0] as i64
 }
-/// `MEM_ASSIGN`: hand `len` bytes at `offset` of the memory capability in `slot` from execution environment `src` to `dest` with permissions `perm` (the ids are the secure side's,
-/// the machine's driver knows them): 0 when done, `E_NOSYS` where there is no secure side, `E_INVAL` for a range outside the object or not page aligned.
-pub fn mem_assign(slot: u64, offset: u64, len: u64, src: u64, dest: u64, perm: u64) -> i64 {
-    svc(MEM_ASSIGN, slot, offset, len, src | dest << 8 | perm << 16, 0)[0] as i64
+/// `MEM_ASSIGN`: hand `len` bytes at `offset` of the memory capability in `slot` from the execution environments `srcs` (one or two ids) to `dests` (one or two, each id and
+/// permissions; the ids are the secure side's, the machine's driver knows them): 0 when done, `E_NOSYS` where there is no secure side, `E_INVAL` for a range outside the object or
+/// not page aligned.
+pub fn mem_assign(slot: u64, offset: u64, len: u64, srcs: &[u64], dests: &[(u64, u64)]) -> i64 {
+    let mut ids = 0;
+    for (i, s) in srcs.iter().take(2).enumerate() {
+        ids |= (s & 0xFF) << (8 * i);
+    }
+    for (i, (d, p)) in dests.iter().take(2).enumerate() {
+        ids |= (d & 0xFF) << (16 + 16 * i) | (p & 0xFF) << (24 + 16 * i);
+    }
+    svc(MEM_ASSIGN, slot, offset, len, ids, 0)[0] as i64
 }
 /// `IOMMU_SETUP`: set up (op 0) or report on (op 1) the IOMMU of the platform's device `device` (the GPU's GMU is 0, the GPU itself 1 on the phone): 0 when done.
 pub fn iommu_setup(device: u64, op: u64) -> i64 {

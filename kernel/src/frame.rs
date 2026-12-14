@@ -357,9 +357,10 @@ pub mod cpu {
         crate::platform::coproc_start(role, id)
     }
 
-    /// Hand `[pa, pa + len)` from execution environment `src` to `dest` with permissions `perm` on the machine's secure side (`MEM_ASSIGN`; the range is already checked against the caller's capability).
-    pub fn mem_assign(pa: u64, len: u64, src: u32, dest: u32, perm: u32) -> i64 {
-        crate::platform::mem_assign(pa, len, src, dest, perm)
+    /// Hand `[pa, pa + len)` from the execution environments `srcs` to `dests` (id, permissions; an id of 0 is an unused entry) on the machine's secure side (`MEM_ASSIGN`; the range is
+    /// already checked against the caller's capability).
+    pub fn mem_assign(pa: u64, len: u64, srcs: [u32; 2], dests: [(u32, u32); 2]) -> i64 {
+        crate::platform::mem_assign(pa, len, srcs, dests)
     }
 
     /// Set up (op 0) or report (op 1) the translation of the IOMMU of device `device` (`IOMMU_SETUP`): `E_NOSYS` where the machine has none.
