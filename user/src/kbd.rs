@@ -597,6 +597,8 @@ pub fn kbd_driver() -> ! {
                 }
             }
             INPUT_ACTIVE => reply([k.active as u64, 0, 0]),
+            // (a machine without a battery reports none; the phone's build replaces this line with its power driver's answer)
+            POWER_STATUS => reply([0, 0, 0]),
             INPUT_SWITCH if mine => {
                 // the next tty (in order, wrapping) the display driver has a buffer for
                 let from = k.active;

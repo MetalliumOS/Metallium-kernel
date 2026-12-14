@@ -160,6 +160,22 @@ pub mod input {
     pub const INPUT_SWITCH: u64 = 75;
     /// A call: "I speak version `w1` of the input protocol." Reply as `gpu::GPU_HELLO`; answered whoever asks, on any tty.
     pub const INPUT_HELLO: u64 = 76;
+    /// The battery and the charger, as the machine's input driver knows them (the driver of a machine with a battery answers; any task on any tty may ask, the answer is the
+    /// driver's cached reading, at most a few seconds old). Reply `[w0, w1, w2]`:
+    /// * `w0`: bit 0 = a battery is reported (0: all the rest is zero), bit 1 = an external supply (USB) is plugged in, bits 4..7 = `power::*` state, bits 8..15 = charge percent
+    ///   (0..=100), bits 16..18 = the charger's own stage (0 trickle, 1 pre, 2 fast, 3 full-on, 4 taper, 5 terminated, 6 inhibited, 7 disabled);
+    /// * `w1`: bits 0..15 = battery millivolts, bits 16..31 = milliamps as a signed 16-bit number (positive: into the battery);
+    /// * `w2`: bits 0..15 = temperature in tenths of a degree Celsius (signed), bits 16..31 = the gauge's own flag word.
+    /// Added without a version change: a driver that does not know the op answers like for any unknown op.
+    pub const POWER_STATUS: u64 = 77;
+    /// Values of the state field of `POWER_STATUS`.
+    pub mod power {
+        pub const UNKNOWN: u64 = 0;
+        pub const CHARGING: u64 = 1;
+        pub const NOT_CHARGING: u64 = 2;
+        pub const FULL: u64 = 3;
+        pub const DISCHARGING: u64 = 4;
+    }
     /// The version of this module's protocol (the ops above and the event layout).
     pub const VERSION: u32 = 1;
 
