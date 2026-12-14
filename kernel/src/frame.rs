@@ -353,8 +353,13 @@ pub mod cpu {
     }
 
     /// Start coprocessor `id` (`COPROC_START`): 0 when it runs, `E_NOSYS` where the machine has none.
-    pub fn coproc_start(id: u64) -> i64 {
-        crate::platform::coproc_start(id)
+    pub fn coproc_start(role: u8, id: u64) -> i64 {
+        crate::platform::coproc_start(role, id)
+    }
+
+    /// Set up (op 0) or report (op 1) the translation of the IOMMU of device `device` (`IOMMU_SETUP`): `E_NOSYS` where the machine has none.
+    pub fn iommu_setup(device: u64, op: u64) -> i64 {
+        crate::platform::iommu_setup(device, op)
     }
 
     /// Sleep until an event or interrupt.

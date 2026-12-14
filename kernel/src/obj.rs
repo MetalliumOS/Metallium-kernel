@@ -166,7 +166,11 @@ pub const FIRST_PLATFORM_OBJ: u16 = 52;
 pub const MAX_SESSIONS: usize = 256; // (one more than can be used: the pool bits are whole words)
 pub const OBJ_SHM_VFS_PROG0: u16 = 64;
 pub const OBJ_SHM_NET_PROG0: u16 = OBJ_SHM_VFS_PROG0 + MAX_SESSIONS as u16;
-const FIRST_DYNAMIC: usize = 64 + 2 * MAX_SESSIONS + (TTY_MAX - 4); // (the extra framebuffers' ids lie between)
+/// A second range of object ids for the platform's own devices (`PLATFORM_EXT_COUNT` ids from `PLATFORM_EXT_FIRST`), for boards whose 12 ids (52..=63) are not enough: a
+/// phone has dozens of device windows. The ids of the extra framebuffers lie before it, the objects programs make after it.
+pub const PLATFORM_EXT_FIRST: u16 = (64 + 2 * MAX_SESSIONS + (TTY_MAX - 4)) as u16;
+pub const PLATFORM_EXT_COUNT: usize = 64;
+const FIRST_DYNAMIC: usize = PLATFORM_EXT_FIRST as usize + PLATFORM_EXT_COUNT;
 
 static SESSIONS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 

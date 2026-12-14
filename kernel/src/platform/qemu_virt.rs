@@ -498,7 +498,12 @@ pub fn reboot_bootloader() {
 }
 
 /// The emulated machine has no coprocessors.
-pub fn coproc_start(_id: u64) -> i64 {
+pub fn coproc_start(_role: u8, _id: u64) -> i64 {
+    crate::syscall::E_NOSYS
+}
+
+/// Nor IOMMUs a driver needs set up.
+pub fn iommu_setup(_device: u64, _op: u64) -> i64 {
     crate::syscall::E_NOSYS
 }
 

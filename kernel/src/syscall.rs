@@ -112,9 +112,14 @@ pub const FENCE_SIGNAL: u64 = 51;
 pub const FENCE_WAIT: u64 = 52;
 pub const FENCE_POLL: u64 = 53;
 /// COPROC_START(id) -> 0 once the coprocessor runs: load the firmware the platform holds for coprocessor `id` and have the secure monitor release it (the audio DSP of a phone is
-/// `id` 1). Only the audio service (role 20) may (`E_PERM`); `E_NOSYS` where the machine has none or the platform has no firmware for it; a negative platform error otherwise.
+/// `id` 1, the GPU's zap shader `id` 2). The platform decides which roles may start which (`E_PERM`): the audio service (role 20) and the display driver (role 12) are asked about;
+/// `E_NOSYS` where the machine has none or the platform has no firmware for it; a negative platform error otherwise.
 /// This is the part of a remote-processor driver that needs the highest privilege level (the secure-monitor calls); everything else is the service's.
 pub const COPROC_START: u64 = 54;
+/// IOMMU_SETUP(device, op) -> 0: the privileged half of a driver for a device behind an IOMMU. `device` is the platform's number for the device, `op` 0 sets up its translation for the
+/// memory the kernel set aside for it (a task must not program the IOMMU that confines it), 1 prints its fault state in the kernel log. Only the display driver (role 12) may (`E_PERM`);
+/// `E_NOSYS` where the platform has no such device.
+pub const IOMMU_SETUP: u64 = 55;
 pub const SC_RT_SET: u64 = 1;
 pub const SC_RT_WAIT: u64 = 2;
 pub const SC_RT_CLEAR: u64 = 3;
@@ -236,10 +241,20 @@ fn run(cur: usize) -> (u64, Out) {
         }
         COPROC_START => {
             const AUDIO_ROLE: u8 = 20;
-            if task::info(cur).role != AUDIO_ROLE {
+            const GPU_ROLE: u8 = 12;
+            let role = task::info(cur).role;
+            if role != AUDIO_ROLE && role != GPU_ROLE {
                 Out::Ret(E_PERM)
             } else {
-                Out::Ret(crate::frame::cpu::coproc_start(a1))
+                Out::Ret(crate::frame::cpu::coproc_start(role, a1))
+            }
+        }
+        IOMMU_SETUP => {
+            const GPU_ROLE: u8 = 12;
+            if task::info(cur).role != GPU_ROLE {
+                Out::Ret(E_PERM)
+            } else {
+                Out::Ret(crate::frame::cpu::iommu_setup(a1, a2))
             }
         }
         ADD_ENTROPY => {

@@ -93,7 +93,7 @@ The general tree already had newer versions of some board-copied files (e.g. `st
 ## 2026-12-14: COPROC_START (syscall 54) and `platform::coproc_start`
 
 A board whose audio (or other) coprocessor needs the secure monitor to be released gets one narrow kernel call instead of a driver in the kernel: `COPROC_START(id)` (only role 20, the
-audio service; `E_PERM` otherwise) calls the platform hook `platform::coproc_start(id) -> i64` (0 when the coprocessor runs, `E_NOSYS` where there is none). The general QEMU platform
+audio service; `E_PERM` otherwise) calls the platform hook `platform::coproc_start(id) -> i64` (changed 2026-12-14, below: it takes the caller's role too) (0 when the coprocessor runs, `E_NOSYS` where there is none). The general QEMU platform
 and the ROCK 3C board return `E_NOSYS`; the OnePlus 6T loads the audio DSP's firmware and releases it (its audio service, `user/src/audiod.rs`, does the rest). ABI.md, PORTING.md and
 `metallium-driver-rt` (`coproc_start`) carry it.
 
@@ -109,3 +109,10 @@ Clocks, pins and supplies that a device needs before its driver task can talk to
 general tree has a stub that only says there is none), starts role 24 from `platform::spawn_extra_tasks`, gives it the narrow register windows it needs (`boot_caps`, receive right on `EP_POWERD`)
 and gives each client task a send right. The protocol is the board's own (the clients are board files too). A board overlay must follow: endpoint 34 is now taken, the first dynamic
 endpoint is 35. The OnePlus 6T's first client is its audio service.
+
+## 2026-12-14: `coproc_start(role, id)`, IOMMU_SETUP (syscall 55) and the platform's extension range of object numbers
+
+Three changes a board must follow (the ROCK 3C one is done, `ec86dab`'s successor): `platform::coproc_start` takes the caller's role first (`coproc_start(role, id)`) and the syscall now lets roles 12
+(the display driver) and 20 (the audio service) ask, the platform deciding who may start which; there is a new hook `platform::iommu_setup(device, op) -> i64` for `IOMMU_SETUP` (syscall 55, role 12
+only; a board with nothing to set up returns `E_NOSYS`); and `obj::PLATFORM_EXT_FIRST` (64 ids, `PLATFORM_EXT_COUNT`) gives boards a second range of object numbers beside 52..=63.
+`FIRST_DYNAMIC` moved up by 64, so a board that named an object by a literal past 583 has to look again (none does). `metallium-driver-rt` has `iommu_setup`.
