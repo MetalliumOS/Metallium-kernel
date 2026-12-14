@@ -56,6 +56,7 @@ pub const FENCE_POLL: u64 = 53;
 pub const COPROC_START: u64 = 54;
 /// Set up (op 0) or report (op 1) the IOMMU translation of the platform's device `device`; only the display driver, role 12, may.
 pub const IOMMU_SETUP: u64 = 55;
+pub const MEM_ASSIGN: u64 = 56;
 /// Sleep for a number of microseconds, not rounded up to the scheduler tick.
 pub const SLEEP_US: u64 = 44;
 /// Set the wall clock to a Unix time in nanoseconds (a1); only netd may, or a task that passes an admin capability with the power right in a2.
@@ -283,6 +284,11 @@ pub fn add_entropy(bytes: &[u8; 32]) -> i64 {
 /// runs, `E_NOSYS` where the machine has none, `E_PERM` for any other caller.
 pub fn coproc_start(id: u64) -> i64 {
     svc(COPROC_START, id, 0, 0, 0, 0)[0] as i64
+}
+/// `MEM_ASSIGN`: hand `len` bytes at `offset` of the memory capability in `slot` from execution environment `src` to `dest` with permissions `perm` (the ids are the secure side's,
+/// the machine's driver knows them): 0 when done, `E_NOSYS` where there is no secure side, `E_INVAL` for a range outside the object or not page aligned.
+pub fn mem_assign(slot: u64, offset: u64, len: u64, src: u64, dest: u64, perm: u64) -> i64 {
+    svc(MEM_ASSIGN, slot, offset, len, src | dest << 8 | perm << 16, 0)[0] as i64
 }
 /// `IOMMU_SETUP`: set up (op 0) or report on (op 1) the IOMMU of the platform's device `device` (the GPU's GMU is 0, the GPU itself 1 on the phone): 0 when done.
 pub fn iommu_setup(device: u64, op: u64) -> i64 {

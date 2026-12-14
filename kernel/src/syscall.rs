@@ -112,7 +112,7 @@ pub const FENCE_SIGNAL: u64 = 51;
 pub const FENCE_WAIT: u64 = 52;
 pub const FENCE_POLL: u64 = 53;
 /// COPROC_START(id) -> 0 once the coprocessor runs: load the firmware the platform holds for coprocessor `id` and have the secure monitor release it (the audio DSP of a phone is
-/// `id` 1, the GPU's zap shader `id` 2). The platform decides which roles may start which (`E_PERM`): the audio service (role 20), the display driver (role 12) and the modem task (role 25) are asked about;
+/// `id` 1, the GPU's zap shader `id` 2). The platform decides which roles may start which (`E_PERM`): the audio service (role 20) and the display driver (role 12) are asked about;
 /// `E_NOSYS` where the machine has none or the platform has no firmware for it; a negative platform error otherwise.
 /// This is the part of a remote-processor driver that needs the highest privilege level (the secure-monitor calls); everything else is the service's.
 pub const COPROC_START: u64 = 54;
@@ -120,6 +120,12 @@ pub const COPROC_START: u64 = 54;
 /// memory the kernel set aside for it (a task must not program the IOMMU that confines it), 1 prints its fault state in the kernel log. Only the display driver (role 12) may (`E_PERM`);
 /// `E_NOSYS` where the platform has no such device.
 pub const IOMMU_SETUP: u64 = 55;
+/// `MEM_ASSIGN` (secure-monitor memory ownership): hand `len` bytes at `offset` of the memory object the capability in slot `a1` names (the caller needs map and write rights on it) to another
+/// execution environment of the machine's secure side (a coprocessor), or back: `a4` = source id | destination id << 8 | permissions << 16. The kernel checks the range against the capability
+/// (page aligned, inside the object, real device or reserved memory, not the task's own RAM) and the platform decides which ids it allows and makes the call; the task keeps the knowledge of
+/// which memory and which ids. 0 when done; `E_NOSYS` where the machine has no secure side to ask; `E_INVAL` for a bad range; `E_PERM` when the platform refuses the ids; the secure monitor's
+/// own refusal comes back as `E_FULL`.
+pub const MEM_ASSIGN: u64 = 56;
 pub const SC_RT_SET: u64 = 1;
 pub const SC_RT_WAIT: u64 = 2;
 pub const SC_RT_CLEAR: u64 = 3;
@@ -242,14 +248,14 @@ fn run(cur: usize) -> (u64, Out) {
         COPROC_START => {
             const AUDIO_ROLE: u8 = 20;
             const GPU_ROLE: u8 = 12;
-            const MODEM_ROLE: u8 = 25;
             let role = task::info(cur).role;
-            if role != AUDIO_ROLE && role != GPU_ROLE && role != MODEM_ROLE {
+            if role != AUDIO_ROLE && role != GPU_ROLE {
                 Out::Ret(E_PERM)
             } else {
                 Out::Ret(crate::frame::cpu::coproc_start(role, a1))
             }
         }
+        MEM_ASSIGN => mem_assign(cur, a1, a2, a3, a4),
         IOMMU_SETUP => {
             const GPU_ROLE: u8 = 12;
             if task::info(cur).role != GPU_ROLE {
@@ -1234,6 +1240,24 @@ fn restore_of(cur: usize, admin: u64, target: u64, id: u64) -> Out {
 }
 
 /// Physical address / size of a DMA or MMIO object, for drivers holding `R_INFO`.
+/// `MEM_ASSIGN`: see the constant. The range must lie inside the object and be page aligned, and the object must be device or reserved memory (never a task's own RAM or a shared buffer).
+fn mem_assign(cur: usize, slot: u64, offset: u64, len: u64, ids: u64) -> Out {
+    let c = match lookup(cur, slot, Kind::Memory, R_MAP | R_WRITE) {
+        Ok(c) => c,
+        Err(e) => return Out::Ret(e),
+    };
+    let Some(o) = obj::get(c.obj) else { return Out::Ret(E_BADCAP) };
+    if o.kind == ObjKind::Ram || o.kind == ObjKind::Shared {
+        return Out::Ret(E_PERM);
+    }
+    let size = (o.pages as u64) * 4096;
+    if offset % 4096 != 0 || len == 0 || len % 4096 != 0 || offset >= size || len > size - offset {
+        return Out::Ret(E_INVAL);
+    }
+    let (src, dest, perm) = ((ids & 0xFF) as u32, ((ids >> 8) & 0xFF) as u32, ((ids >> 16) & 0xFF) as u32);
+    Out::Ret(crate::frame::cpu::mem_assign(o.pa as u64 + offset, len, src, dest, perm))
+}
+
 fn cap_info(cur: usize, slot: u64) -> Out {
     let c = match lookup(cur, slot, Kind::Memory, R_INFO) {
         Ok(c) => c,
