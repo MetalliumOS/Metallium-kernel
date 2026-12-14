@@ -597,6 +597,7 @@ fn ep_name(e: u16) -> &'static str {
         ipc::EP_NET => "network driver",
         ipc::EP_TTY..=32 => "tty console",
         ipc::EP_TTYD => "tty dispatcher",
+        ipc::EP_POWERD => "platform power service",
         _ => "endpoint",
     }
 }

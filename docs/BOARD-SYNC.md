@@ -102,3 +102,10 @@ and the ROCK 3C board return `E_NOSYS`; the OnePlus 6T loads the audio DSP's fir
 A backlight is a display function, so it moved out of the kernel: the screen task (role 13) asks the display driver with `proto::gpu::GPU_BACKLIGHT` (w1 = percent; replies 0 done, 1 none, 2 not the
 screen task, 3 out of range). A driver without a backlight answers 1 (the general and the ROCK 3C drivers do already: an unknown op). `POWER` op 3, `cpu::set_backlight` and the platform hook are removed
 (a board that had the hook must drop it: the ROCK 3C's is removed with this change). Eclipse's `eclipse-os` host sends the new op.
+
+## 2026-12-14: the platform power service (role 24, `EP_POWERD` = 34; `EP_FIRST_DYNAMIC` moved to 35)
+
+Clocks, pins and supplies that a device needs before its driver task can talk to it are not the kernel's business either. A board that has such devices supplies `user/src/powerd.rs` (the
+general tree has a stub that only says there is none), starts role 24 from `platform::spawn_extra_tasks`, gives it the narrow register windows it needs (`boot_caps`, receive right on `EP_POWERD`)
+and gives each client task a send right. The protocol is the board's own (the clients are board files too). A board overlay must follow: endpoint 34 is now taken, the first dynamic
+endpoint is 35. The OnePlus 6T's first client is its audio service.
