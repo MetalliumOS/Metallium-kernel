@@ -52,6 +52,8 @@ pub const FENCE_CREATE: u64 = 50;
 pub const FENCE_SIGNAL: u64 = 51;
 pub const FENCE_WAIT: u64 = 52;
 pub const FENCE_POLL: u64 = 53;
+/// Start the coprocessor `id` (the audio DSP is 1); only the audio service, role 20, may.
+pub const COPROC_START: u64 = 54;
 /// Sleep for a number of microseconds, not rounded up to the scheduler tick.
 pub const SLEEP_US: u64 = 44;
 /// Set the wall clock to a Unix time in nanoseconds (a1); only netd may, or a task that passes an admin capability with the power right in a2.
@@ -274,6 +276,11 @@ pub fn reply_to(token: u64, w: [u64; 3]) -> bool {
 pub fn add_entropy(bytes: &[u8; 32]) -> i64 {
     let w = |i: usize| u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
     svc(ADD_ENTROPY, w(0), w(1), w(2), w(3), 0)[0] as i64
+}
+/// Have the platform load the firmware of coprocessor `id` and start it (`COPROC_START`; only the audio service, role 20, may): 0 when it runs, `E_NOSYS` where the machine
+/// has none, `E_PERM` for any other caller.
+pub fn coproc_start(id: u64) -> i64 {
+    svc(COPROC_START, id, 0, 0, 0, 0)[0] as i64
 }
 /// Like `irq_wait`, but gives up after `ticks` (returns E_TIMEDOUT): the driver's watchdog on a silent device.
 pub fn irq_wait_timeout(slot: u64, ticks: u64) -> i64 {

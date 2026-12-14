@@ -497,6 +497,11 @@ pub fn reboot_bootloader() {
     psci_power(true);
 }
 
+/// The emulated machine has no coprocessors.
+pub fn coproc_start(_id: u64) -> i64 {
+    crate::syscall::E_NOSYS
+}
+
 /// The emulated machine has no backlight.
 pub fn set_backlight(_percent: u32) -> bool {
     false

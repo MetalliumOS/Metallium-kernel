@@ -112,6 +112,10 @@ pub const FENCE_CREATE: u64 = 50;
 pub const FENCE_SIGNAL: u64 = 51;
 pub const FENCE_WAIT: u64 = 52;
 pub const FENCE_POLL: u64 = 53;
+/// COPROC_START(id) -> 0 once the coprocessor runs: load the firmware the platform holds for coprocessor `id` and have the secure monitor release it (the audio DSP of a phone is
+/// `id` 1). Only the audio service (role 20) may (`E_PERM`); `E_NOSYS` where the machine has none or the platform has no firmware for it; a negative platform error otherwise.
+/// This is the part of a remote-processor driver that needs the highest privilege level (the secure-monitor calls); everything else is the service's.
+pub const COPROC_START: u64 = 54;
 pub const SC_RT_SET: u64 = 1;
 pub const SC_RT_WAIT: u64 = 2;
 pub const SC_RT_CLEAR: u64 = 3;
@@ -230,6 +234,14 @@ fn run(cur: usize) -> (u64, Out) {
             let wake_at = timer::counter().saturating_add(timer::us_to_counter(a1.min(1_000_000))).min(1 << 55);
             sched::set_state(cur, State::Sleep(wake_at));
             Out::Block
+        }
+        COPROC_START => {
+            const AUDIO_ROLE: u8 = 20;
+            if task::info(cur).role != AUDIO_ROLE {
+                Out::Ret(E_PERM)
+            } else {
+                Out::Ret(crate::frame::cpu::coproc_start(a1))
+            }
         }
         ADD_ENTROPY => {
             const ENTROPY_ROLE: u8 = 21;

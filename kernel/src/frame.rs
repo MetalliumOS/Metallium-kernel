@@ -357,6 +357,11 @@ pub mod cpu {
         crate::platform::set_backlight(percent)
     }
 
+    /// Start coprocessor `id` (`COPROC_START`): 0 when it runs, `E_NOSYS` where the machine has none.
+    pub fn coproc_start(id: u64) -> i64 {
+        crate::platform::coproc_start(id)
+    }
+
     /// Sleep until an event or interrupt.
     pub fn wait_for_event() {
         // SAFETY: WFE only pauses the core until an event or interrupt; it changes no state the compiler tracks.
