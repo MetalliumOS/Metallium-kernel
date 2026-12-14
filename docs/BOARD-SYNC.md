@@ -121,3 +121,8 @@ only; a board with nothing to set up returns `E_NOSYS`); and `obj::PLATFORM_EXT_
 
 The input protocol has a vibration request: `w1` milliseconds (0 stops), `w2` strength percent; reply `[status, played_ms, 0]` (0 done, 1 no motor or no answer, 3 a bad argument). The general
 `kbd.rs` answers 1 (no motor); a board with a motor patches in its driver's answer (the OnePlus 6T: `crate::haptics::vibrate`). No version change, like `POWER_STATUS`.
+
+## 2026-12-14: role 25, the modem task
+
+`user/src/main.rs` dispatches role 25 to `modemd::modemd()` (and maps its windows automatically). A machine without a modem has the stub `modemd.rs` and never starts the role; a board that boots one supplies its own `modemd.rs` and spawns the role from `spawn_extra_tasks`.
+
