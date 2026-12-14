@@ -32,7 +32,7 @@ none of the desktop's types:
 | `input` | slot of the input driver's endpoint (`INPUT_POLL`, and `INPUT_WAIT`: the same, but the call waits up to `w[1]` ms, at most 1000, for an event instead of answering at once with none; the driver does nothing else meanwhile, so one client should use it) |
 | `framebuffer`, `fb_handle` | slot of the scanout buffer's memory capability, and the handle to map it at (`metallium_driver_rt::mem_map`, `va`) |
 | `manager` | the program manager's task id, 0 if there is none |
-| `power` | slot of the power right (`R_POWER`), 0 if there is none. `POWER(slot, op, arg)`: 0 off, 1 restart, 2 restart into the boot loader; op 3 sets the backlight to `arg` percent (returns 0, or `E_NOSYS` on a machine without a backlight the kernel can set) |
+| `power` | slot of the power right (`R_POWER`), 0 if there is none. `POWER(slot, op, arg)`: 0 off, 1 restart, 2 restart into the boot loader (the backlight is the display driver's: `GPU_BACKLIGHT`, `proto::gpu`) |
 | `control` | slot of a send capability to the program manager's control endpoint (`docs/PROGRAMS.md`: `INSTALL`, `START`, `STATE`, ...), 0 if there is none: how a desktop starts programs |
 | `sessions` | slot of the session service's endpoint (`programs/src/bin/sessiond.rs`), 0 if there is none. A desktop may send it `LOOK` (the user's accent, theme, text size and high contrast in one word, eclipse-proto `setting::pack_look`) when they change, so the login screen can be drawn the way the last user had it; nothing else is expected of it. Added 2026-12-09: a desktop built for the older contract must add the argument (it may ignore it) |
 

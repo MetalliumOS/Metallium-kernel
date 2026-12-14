@@ -96,3 +96,9 @@ A board whose audio (or other) coprocessor needs the secure monitor to be releas
 audio service; `E_PERM` otherwise) calls the platform hook `platform::coproc_start(id) -> i64` (0 when the coprocessor runs, `E_NOSYS` where there is none). The general QEMU platform
 and the ROCK 3C board return `E_NOSYS`; the OnePlus 6T loads the audio DSP's firmware and releases it (its audio service, `user/src/audiod.rs`, does the rest). ABI.md, PORTING.md and
 `metallium-driver-rt` (`coproc_start`) carry it.
+
+## 2026-12-14: the backlight is the display driver's (`GPU_BACKLIGHT`, op 42); `POWER` op 3 and `platform::set_backlight` are gone
+
+A backlight is a display function, so it moved out of the kernel: the screen task (role 13) asks the display driver with `proto::gpu::GPU_BACKLIGHT` (w1 = percent; replies 0 done, 1 none, 2 not the
+screen task, 3 out of range). A driver without a backlight answers 1 (the general and the ROCK 3C drivers do already: an unknown op). `POWER` op 3, `cpu::set_backlight` and the platform hook are removed
+(a board that had the hook must drop it: the ROCK 3C's is removed with this change). Eclipse's `eclipse-os` host sends the new op.

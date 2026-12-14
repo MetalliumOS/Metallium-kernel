@@ -80,7 +80,6 @@ pub const REVOKE_OF: u64 = 40;
 /// back; a mapping that the revoke removed is not remapped, and copies that were derived from it are gone for good.
 pub const RESTORE_OF: u64 = 41;
 /// POWER(admin, op, arg): 0 switches the machine off, 1 restarts it, 2 restarts it into the boot loader (a plain restart where there is none). Needs an `Admin` capability with `R_POWER`; does not return when it works.
-/// Op 3 sets the screen's backlight to `arg` percent (0..=100) and returns 0, or `E_NOSYS` where the machine has no backlight to set.
 pub const POWER: u64 = 42;
 /// GETRANDOM() -> 0 and 40 random bytes in x1..x5 (little endian), drawn from the kernel's generator, for cryptography. `E_NOSYS` when that generator has no
 /// real entropy behind it: no RNDR (FEAT_RNG), no full `opt/metallium/seed`, no virtio-rng device, or one of the layout debugging modes. A caller must treat that
@@ -377,15 +376,11 @@ pub fn handle(cur: usize) -> bool {
 }
 
 /// Switch off or restart the machine on behalf of a task that holds the right to.
-fn power(cur: usize, slot: u64, op: u64, arg: u64) -> Out {
+fn power(cur: usize, slot: u64, op: u64, _arg: u64) -> Out {
     if let Err(e) = lookup(cur, slot, Kind::Admin, R_POWER) {
         return Out::Ret(e);
     }
-    if op == 3 {
-        // the backlight: not a power-off, so it returns
-        return if arg > 100 { Out::Ret(E_INVAL) } else if crate::frame::cpu::set_backlight(arg as u32) { Out::Ret(0) } else { Out::Ret(E_NOSYS) };
-    }
-    if op > 3 {
+    if op > 2 {
         return Out::Ret(E_INVAL);
     }
     crate::kprintln!("[kernel] {} requested by task {cur}", match op { 0 => "power off", 1 => "restart", _ => "restart into the boot loader" });

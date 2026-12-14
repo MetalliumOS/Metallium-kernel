@@ -352,11 +352,6 @@ pub mod cpu {
         crate::platform::reboot_bootloader();
     }
 
-    /// Set the screen's backlight to `percent` (0..=100) where the machine has one the kernel can set; false where it has none.
-    pub fn set_backlight(percent: u32) -> bool {
-        crate::platform::set_backlight(percent)
-    }
-
     /// Start coprocessor `id` (`COPROC_START`): 0 when it runs, `E_NOSYS` where the machine has none.
     pub fn coproc_start(id: u64) -> i64 {
         crate::platform::coproc_start(id)

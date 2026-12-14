@@ -502,11 +502,6 @@ pub fn coproc_start(_id: u64) -> i64 {
     crate::syscall::E_NOSYS
 }
 
-/// The emulated machine has no backlight.
-pub fn set_backlight(_percent: u32) -> bool {
-    false
-}
-
 /// PSCI CPU_ON for `core`: it starts at `entry` with `context` as its context id. Returns the PSCI status.
 ///
 /// # Safety

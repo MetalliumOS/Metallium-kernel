@@ -98,6 +98,9 @@ pub mod gpu {
     /// fills it itself and may offer the next one), 1 when the driver cannot at all (no GPU, a buffer the GPU does not reach, or the GPU did not finish): the client then fills it itself and stops offering. Like every present it affects the buffer only; `GPU_FLUSH` shows it. An older driver
     /// answers an unknown op with 1 too.
     pub const GPU_FILL: u64 = 41;
+    /// Set the screen's backlight: w1 = percent (0..=100). Only the desktop's screen task (role 13) may (replies 2). Replies 0 when it is set, 1 where the machine has no backlight the
+    /// display driver can set (or the panel did not take the command; an older driver answers an unknown op with 1 too), 3 for a level above 100.
+    pub const GPU_BACKLIGHT: u64 = 42;
     /// The version of this module's protocol: bumped when an op or a field changes meaning in a way an older client or driver would misread. (`GPU_FENCE` and `PRESENT_ASYNC` are
     /// additions that an older driver answers as an unknown op or ignores: a client finds out from the reply, so the version did not change.)
     pub const VERSION: u32 = 1;
