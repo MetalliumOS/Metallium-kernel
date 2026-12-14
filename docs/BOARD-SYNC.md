@@ -116,3 +116,8 @@ Three changes a board must follow (the ROCK 3C one is done, `ec86dab`'s successo
 (the display driver) and 20 (the audio service) ask, the platform deciding who may start which; there is a new hook `platform::iommu_setup(device, op) -> i64` for `IOMMU_SETUP` (syscall 55, role 12
 only; a board with nothing to set up returns `E_NOSYS`); and `obj::PLATFORM_EXT_FIRST` (64 ids, `PLATFORM_EXT_COUNT`) gives boards a second range of object numbers beside 52..=63.
 `FIRST_DYNAMIC` moved up by 64, so a board that named an object by a literal past 583 has to look again (none does). `metallium-driver-rt` has `iommu_setup`.
+
+## 2026-12-14: `proto::input::VIBRATE` (op 78)
+
+The input protocol has a vibration request: `w1` milliseconds (0 stops), `w2` strength percent; reply `[status, played_ms, 0]` (0 done, 1 no motor or no answer, 3 a bad argument). The general
+`kbd.rs` answers 1 (no motor); a board with a motor patches in its driver's answer (the OnePlus 6T: `crate::haptics::vibrate`). No version change, like `POWER_STATUS`.

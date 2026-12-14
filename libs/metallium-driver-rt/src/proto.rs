@@ -171,6 +171,9 @@ pub mod input {
     /// * `w2`: bits 0..15 = temperature in tenths of a degree Celsius (signed), bits 16..31 = the gauge's own flag word.
     /// Added without a version change: a driver that does not know the op answers like for any unknown op.
     pub const POWER_STATUS: u64 = 77;
+    /// Vibrate the machine's vibration motor (a phone's haptics): `w1` = how long in milliseconds (0 stops it; the hardware's longest run is about four seconds), `w2` = strength in percent (1..=100). Reply `[status, played_ms, 0]`: status 0 done (`played_ms` what it will play), 1 this machine has no vibration motor or it did
+    /// not answer, 3 a bad argument. Any task may ask (a driver's rate limit is the driver's). Added without a version change, like `POWER_STATUS`.
+    pub const VIBRATE: u64 = 78;
     /// Values of the state field of `POWER_STATUS`.
     pub mod power {
         pub const UNKNOWN: u64 = 0;
