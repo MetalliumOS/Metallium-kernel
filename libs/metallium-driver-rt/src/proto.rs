@@ -101,6 +101,22 @@ pub mod gpu {
     /// Set the screen's backlight: w1 = percent (0..=100). Only the desktop's screen task (role 13) may (replies 2). Replies 0 when it is set, 1 where the machine has no backlight the
     /// display driver can set (or the panel did not take the command; an older driver answers an unknown op with 1 too), 3 for a level above 100.
     pub const GPU_BACKLIGHT: u64 = 42;
+    /// How a 3D drawing op combines its pixels with what the buffer holds (bits 16..24 of w0 for `GPU_BLEND_FILL` and `GPU_TRIANGLE`, 24..32 for `GPU_BLIT`): `BLEND_REPLACE` writes them as they are (alpha too),
+    /// `BLEND_OVER` mixes by their own alpha (straight, not premultiplied: colour = src * a + dst * (1 - a); alpha likewise), `BLEND_PREMULTIPLIED` is the same for colours already multiplied by alpha.
+    pub const BLEND_REPLACE: u64 = 0;
+    pub const BLEND_OVER: u64 = 1;
+    pub const BLEND_PREMULTIPLIED: u64 = 2;
+    /// A rectangle filled by the 3D pipeline, so it can be blended: w0 = op | buffer << 8 | mode << 16, w1 = the rectangle as in `GPU_FLUSH2`, w2 = the colour 0xAARRGGBB (straight alpha). Replies as `GPU_FILL`
+    /// (0 done and the CPU may use the buffer at once, 2 this rectangle is not acceptable, 1 the driver cannot: no GPU, no 3D pipeline in this build, a buffer it does not reach, or the GPU did not finish).
+    pub const GPU_BLEND_FILL: u64 = 43;
+    /// A rectangle copied by the 3D pipeline (a textured rectangle), so it can be blended: w0 = op | destination buffer << 8 | source buffer << 16 | mode << 24, w1 = the destination rectangle, w2 = the
+    /// source's corner `x | y << 16`. The source rectangle has the destination's size. A task bound to a tty reads from its own buffer whatever it names. Overlapping rectangles of one buffer are refused (2).
+    /// Replies as `GPU_FILL`.
+    pub const GPU_BLIT: u64 = 44;
+    /// A triangle of one colour: w0 = op | buffer << 8 | mode << 16, w1 = corners 0 and 1, w2 = corner 2 | colour << 32 (0xAARRGGBB, straight alpha). A corner is `x | y << 16` in sixteenths of a pixel
+    /// (a pixel's centre is at 8): `x` up to 1080 * 16, `y` from 8 to 2340 * 16. A pixel is drawn when its centre is inside (the edges follow the GPU's top-left rule). Replies as `GPU_FILL`;
+    /// 2 for a corner outside the screen.
+    pub const GPU_TRIANGLE: u64 = 45;
     /// The version of this module's protocol: bumped when an op or a field changes meaning in a way an older client or driver would misread. (`GPU_FENCE` and `PRESENT_ASYNC` are
     /// additions that an older driver answers as an unknown op or ignores: a client finds out from the reply, so the version did not change.)
     pub const VERSION: u32 = 1;
