@@ -18,7 +18,7 @@ use core::sync::atomic::{AtomicU16, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use crate::cap::NodeId;
 
 /// Endpoints 0..24 are the boot-time services'; the rest are created at run time (`EP_CREATE`, see below).
-pub const EP_FIRST_DYNAMIC: u16 = 35;
+pub const EP_FIRST_DYNAMIC: u16 = 36;
 /// The most endpoints a boot can have (lock ranks are reserved for this many); `nep()` is how many it does have.
 pub const MAX_EPS: usize = 4400;
 static NEP: AtomicUsize = AtomicUsize::new(0);
@@ -72,6 +72,9 @@ pub const EP_TTY: u16 = 22;
 pub const EP_TTYD: u16 = 33;
 /// The platform's power and clock service (role 24; a platform that needs one runs it: clocks, pins and supplies of devices whose drivers are other tasks; others have none).
 pub const EP_POWERD: u16 = 34;
+/// The platform's firmware store (role 26; a platform whose devices need signed firmware images runs one: it alone maps the archive the boot loader brought, and hands each client
+/// task a read-only copy of the image it may have; others have none).
+pub const EP_FWD: u16 = 35;
 pub const BENCH_PAIRS: usize = 4;
 const QLEN: usize = 8;
 

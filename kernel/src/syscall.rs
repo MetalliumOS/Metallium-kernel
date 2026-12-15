@@ -621,6 +621,7 @@ fn ep_name(e: u16) -> &'static str {
         ipc::EP_TTY..=32 => "tty console",
         ipc::EP_TTYD => "tty dispatcher",
         ipc::EP_POWERD => "platform power service",
+        ipc::EP_FWD => "firmware store",
         _ => "endpoint",
     }
 }

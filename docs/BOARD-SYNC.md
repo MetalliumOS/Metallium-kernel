@@ -126,3 +126,10 @@ The input protocol has a vibration request: `w1` milliseconds (0 stops), `w2` st
 
 `user/src/main.rs` dispatches role 25 to `modemd::modemd()` (and maps its windows automatically). A machine without a modem has the stub `modemd.rs` and never starts the role; a board that boots one supplies its own `modemd.rs` and spawns the role from `spawn_extra_tasks`.
 
+
+## 2026-12-14: the platform firmware store (role 26, `EP_FWD` = 35; `EP_FIRST_DYNAMIC` moved to 36)
+
+Signed firmware images (a phone's modem, GPU and audio microcode) are neither the kernel's nor each driver's to carry. A board that has such images supplies `user/src/fwd.rs` (the general tree
+has a stub that only says there is none), starts role 26 from `platform::spawn_extra_tasks`, gives it a receive right on `EP_FWD` and a read-only capability on the archive the boot loader
+brought (its own object number), and gives each client task a send right. The protocol and the archive format are the board's. A board overlay must follow: endpoint 35 is now taken, the first
+dynamic endpoint is 36. No syscall changed.

@@ -31,6 +31,7 @@ const SERVER_SHM: usize = 0x8030_0000;
 
 mod audio;
 mod audiod;
+mod fwd;
 mod modemd;
 mod powerd;
 mod bench;
@@ -692,6 +693,7 @@ pub extern "C" fn _start(role: u64, arg1: u64) -> ! {
         20 => audiod::audiod(),
         24 => powerd::powerd(),
         25 => modemd::modemd(),
+        26 => fwd::fwd(),
         21 => metallium_entropy::rng_driver(),
         19 => netd::netd(),
         15 => chaos::monkey(),
