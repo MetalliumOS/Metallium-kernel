@@ -249,8 +249,9 @@ fn run(cur: usize) -> (u64, Out) {
         COPROC_START => {
             const AUDIO_ROLE: u8 = 20;
             const GPU_ROLE: u8 = 12;
+            const MODEM_ROLE: u8 = 25; // the modem service: the packet-processing block's firmware (a board decides what each coprocessor number is)
             let role = task::info(cur).role;
-            if role != AUDIO_ROLE && role != GPU_ROLE {
+            if role != AUDIO_ROLE && role != GPU_ROLE && role != MODEM_ROLE {
                 Out::Ret(E_PERM)
             } else {
                 Out::Ret(crate::frame::cpu::coproc_start(role, a1))
