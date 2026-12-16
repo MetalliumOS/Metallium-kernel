@@ -188,7 +188,7 @@ program!("progctl", |c| {
 
     // The data partition outlives a boot (and `make test` boots several times on one disk image): start from nothing, and
     // leave nothing (the programs are uninstalled at the end, which removes their directories).
-    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker"];
+    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer"];
     for id in ids {
         ask(OP_STOP, 0, id);
     }
@@ -312,6 +312,10 @@ program!("progctl", |c| {
     let answered_t = until(600, || saved("ticker", 0).1 == 0xFEED);
     let at = saved("ticker", 0).0;
     check("an application's async tasks run under the manager: sleeps take their time, timeouts elapse or not, a join delivers, yields take turns, and a sleeping application does not poll while on_tick goes on", st[0] == 0 && answered_t && at == 0x7F, &alloc::format!("(answer {at:#x} of 0x7f)"));
+    let ev = ask(OP_START, 0, "eventer");
+    let answered_e = until(600, || saved("eventer", 0).1 == 0xFEED);
+    let ae = saved("eventer", 0).0;
+    check("async event sources: IPC calls through the kernel ring, four in flight at once, inside a timeout, with a kernel error, a watcher that notices a change within a tick, and an executor that goes quiet when nothing is outstanding", ev[0] == 0 && answered_e && ae == 0x1F, &alloc::format!("(answer {ae:#x} of 0x1f)"));
     ask(OP_STOP, 0, "notes");
     until(300, || !state("notes", 0).running);
     let sn2 = ask(OP_START, 0, "notes");
