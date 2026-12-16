@@ -350,6 +350,17 @@ program!("progctl", |c| {
     check("... what it stored is where the manager keeps the program's directory, and survives a restart (the launch counter went from 1 to 2)", sn2[0] == 0 && answered_n2 && note == b"remember the milk" && prefs == b"launches=2\n", &alloc::format!("(prefs {:?})", core::str::from_utf8(&prefs).unwrap_or("?")));
     check("uninstalling a program removes its data", ask(OP_UNINSTALL, 0, "fsa")[0] == 0 && fs::read_dir("/data/programdata/fsa").is_err() && fs::read("/data/programdata/fsb/note.txt").is_ok(), "");
 
+    // ---- programs the image brings with `# smoke` in /system/etc/program-defaults (what `cargo metallium` writes: an application built outside this tree, put in the image through
+    // METALLIUM_EXTRA_PACKAGES, installed and started by the manager at its start): running, never crashed, and it wrote its `started` blob to its own directory ----
+    if let Ok(t) = fs::read_to_string("/system/etc/program-defaults") {
+        for line in t.lines().filter(|l| l.contains("# smoke")) {
+            let Some(id) = line.split_whitespace().next() else { continue };
+            let up = until(300, || state(id, 0).running && fs::read(&alloc::format!("/data/programdata/{id}/started")).is_ok());
+            let s = state(id, 0);
+            check(&alloc::format!("an application built with `cargo metallium` ({id}) was installed and started from the image, runs without a crash, and used its private storage"), up && s.restarts == 0 && (s.state == FG || s.state == 1), &alloc::format!("(state {}, restarts {}, running {})", s.state, s.restarts, s.running));
+        }
+    }
+
     // ---- stopping ----
     let st0 = state("counter", 0);
     check("stopping asks the ability to leave and it does (on_destroy ran, exit code 0)", ask(OP_STOP, 0, "counter")[0] == 0 && until(300, || !state("counter", 0).running) && saved("counter", 0).1 & 8 == 8 && state("counter", 0).exit == 0 && state("counter", 0).state == 0, &alloc::format!("(was task {task_a}, running {})", st0.running));

@@ -9,7 +9,7 @@
   cargo metallium info                   where the OS checkout is, which key signs, what would be built
 
 Put the application in an image by building the OS with `METALLIUM_EXTRA_PACKAGES=<crate>/target/metallium/pkg make ... disk` (the `defaults` file lists the
-programs the image installs, one id per line, as the desktop's does; this tool writes the application's id there). The package manager installs from the image's own
+programs the image installs, one id per line, as the desktop's does; this tool writes the application's id there, with `autostart`). The package manager installs from the image's own
 /programs: there is no install-from-host yet (phase 4's package updates).
 
 Cargo runs this as `cargo-metallium` when it is on PATH (`cargo metallium ...`); it can also be run directly. The OS checkout is the one this file is in, or $METALLIUM_OS_DIR.
@@ -89,6 +89,8 @@ struct {ty} {{
 impl UIAbility for {ty} {{
     fn on_create(&mut self, ctx: &AppContext) {{
         println!("[{name}] created as {{}}", ctx.identity().name);
+        // proof of life in the application's private directory (the OS's own smoke test looks for it)
+        let _ = ctx.storage().save("started", b"1");
     }}
     fn on_foreground(&mut self, _ctx: &AppContext) {{
         println!("[{name}] in the foreground");
@@ -120,6 +122,7 @@ struct {ty};
 impl ServiceAbility for {ty} {{
     fn on_create(&mut self, ctx: &AppContext) {{
         println!("[{name}] service started");
+        let _ = ctx.storage().save("started", b"1");
         ctx.spawn(async {{
             loop {{
                 sleep(100).await;
@@ -205,7 +208,8 @@ def cmd_build(args):
                 die(f"the manifest names {path} but the crate has no program `{prog}` (src/bin/{prog}.rs)")
             shutil.copy(src, f"{out}/pkg/bin/{prog}.pie")
             progs.add(prog)
-    open(f"{out}/pkg/defaults", "w").write("".join(i + "\n" for i in ids))
+    # (installed and started by the program manager when the image boots; `# smoke` makes the OS's own test check that it ran: tools/../programs/src/bin/progctl.rs)
+    open(f"{out}/pkg/defaults", "w").write("".join(i + " autostart  # smoke\n" for i in ids))
     # sign with the OS checkout's dev key, through its own package builder
     sys.path.insert(0, HERE)
     os.environ["METALLIUM_EXTRA_PACKAGES"] = os.path.abspath(f"{out}/pkg")
