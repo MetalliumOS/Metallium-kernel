@@ -16,6 +16,7 @@ const OP_FOREGROUND: u64 = 6;
 const OP_BACKGROUND: u64 = 7;
 const OP_SUSPEND: u64 = 16;
 const OP_RESUME: u64 = 17;
+const OP_RECLAIM: u64 = 21;
 const OP_LIST: u64 = 8;
 const OP_INFO: u64 = 10;
 const OP_SAVED: u64 = 11;
@@ -165,6 +166,11 @@ program!("progctl", |c| {
             "background" | "bg" if need_id(id) => say("background", ask(OP_BACKGROUND, 0, id)[0]),
             "suspend" if need_id(id) => say("suspend", ask(OP_SUSPEND, 0, id)[0]),
             "resume" if need_id(id) => say("resume", ask(OP_RESUME, 0, id)[0]),
+            "reclaim" if need_id(id) => {
+                let r = ask(OP_RECLAIM, 0, id);
+                println!("reclaim: {} pages", r[1]);
+                say("reclaim", r[0])
+            }
             "state" if need_id(id) => {
                 let r = ask(OP_STATE, 0, id);
                 if r[0] != 0 {
@@ -271,10 +277,13 @@ program!("progctl", |c| {
     check("a background ability can be suspended: it is told (on_suspend), its ticks stop, and a foreground one is refused", sus_refused_fg && sus_ok && frozen, &alloc::format!("(count {n_s} -> {})", saved("counter", 0).0));
     let held = until(100, || frozen_tasks() >= 1);
     check("... and once it has said so the kernel holds all its threads back (FREEZE: task state 11), not only the ability's good manners", held, &alloc::format!("({} held)", frozen_tasks()));
+    let rc = ask(OP_RECLAIM, 0, "counter");
+    check("a suspended ability's memory can be reclaimed: its pages go to the compressed store (and a running one is refused)", rc[0] == 0 && rc[1] > 0, &alloc::format!("({} pages)", rc[1]));
     let res_ok = ask(OP_RESUME, 0, "counter")[0] == 0 && until(100, || saved("counter", 0).1 & 32 == 32) && state("counter", 0).state == BG;
     check("... and resuming lets the kernel schedule it again", frozen_tasks() == 0, "");
     let n_r = saved("counter", 0).0;
     let moving = until(100, || saved("counter", 0).0 > n_r);
+    check("... and the pages it gave up come back when it runs again (it keeps counting); a running ability is not reclaimed", moving && ask(OP_RECLAIM, 0, "counter")[0] != 0, "");
     check("... and resumed (on_resume, back in the background, ticking again); asking for the foreground of a suspended one resumes it too", res_ok && moving && ask(OP_SUSPEND, 0, "counter")[0] == 0 && ask(OP_FOREGROUND, 0, "counter")[0] == 0 && until(100, || state("counter", 0).state == FG), "");
 
     check("the ability's own work (on_tick) runs between lifecycle changes", until(200, || saved("counter", 0).0 > n0 + 3), &alloc::format!("(count {} -> {})", n0, saved("counter", 0).0));

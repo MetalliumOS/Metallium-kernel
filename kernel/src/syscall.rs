@@ -127,7 +127,7 @@ pub const IOMMU_SETUP: u64 = 55;
 /// which memory and which ids. 0 when done; `E_NOSYS` where the machine has no secure side to ask; `E_INVAL` for a bad range; `E_PERM` when the platform refuses the ids; the secure monitor's
 /// own refusal comes back as `E_FULL`.
 pub const MEM_ASSIGN: u64 = 56;
-/// FREEZE(admin slot, task, on) -> how many tasks (threads) were held back or released: while a program is frozen none of its threads is scheduled (its sleeps and replies still
+/// FREEZE(admin slot, task, on) -> how many tasks (threads) were held back (`on` = 1) or released (0), or (`on` = 2, only for a frozen program) how many of its pages went to the compressed store (and from there to the pager); only a program the caller started: while a program is frozen none of its threads is scheduled (its sleeps and replies still
 /// complete underneath, and it goes on from where it was at release). Needs an `Admin` capability with `R_FREEZE`; only programs started at run time can be named, never the caller's own.
 pub const FREEZE: u64 = 57;
 pub const SC_RT_SET: u64 = 1;
@@ -1135,7 +1135,7 @@ fn is_creator_root(t: usize, slot: usize, c: &Cap) -> bool {
     object_root || (crate::cap::parent_of(c.node).is_none() && !crate::spawn::session_cap_ok(t, slot, c.kind, c.obj, c.rights))
 }
 
-/// Hold back or release every thread of another program (see `FREEZE`).
+/// Hold back, release or reclaim the memory of another program (see `FREEZE`).
 fn freeze_call(cur: usize, admin: u64, target: u64, on: u64) -> Out {
     if let Err(e) = lookup(cur, admin, Kind::Admin, R_FREEZE) {
         return Out::Ret(e);
@@ -1145,6 +1145,26 @@ fn freeze_call(cur: usize, admin: u64, target: u64, on: u64) -> Out {
         return Out::Ret(E_INVAL);
     }
     let leader = task::aspace(t);
+    // (a manager acts on the programs it started, not on another user's)
+    if crate::spawn::parent_of(leader) != task::aspace(cur) as u16 {
+        return Out::Ret(E_PERM);
+    }
+    if on == 2 {
+        // reclaim: push the program's pages into the compressed store, but only while it is frozen (a running program's pages are for the clock to judge)
+        if !task::members(leader).any(sched::is_frozen) {
+            return Out::Ret(E_INVAL);
+        }
+        let filter = crate::swap::Filter { force: true, only: Some(leader), heap_only: false };
+        let mut total = 0;
+        for _ in 0..4 {
+            let (n, _) = crate::swap::evict(1024, filter);
+            total += n;
+            if n == 0 {
+                break;
+            }
+        }
+        return Out::Ret(total as i64);
+    }
     let mut n = 0;
     for m in task::members(leader) {
         sched::freeze(m, on != 0);

@@ -34,6 +34,10 @@ const OP_SVC_CONNECT: u64 = 19;
 /// An ability tells the manager that `on_suspend` has run: the manager has the kernel hold back all its threads (`FREEZE`) until the manager resumes it.
 const OP_SUSPENDED: u64 = 20;
 const FREEZE: u64 = 57;
+/// Control op: reclaim the memory of a suspended (frozen) ability now (`w0 = 21 | ability << 8`, name as for the other ops): its pages go to the compressed store. Answers `[OK, pages, 0]`.
+const OP_RECLAIM: u64 = 21;
+/// When the machine's free memory falls below this share (percent) the manager reclaims the memory of the programs it keeps frozen, without being asked.
+const LOW_MEMORY_PERCENT: u64 = 20;
 const OP_LIST: u64 = 8;
 const OP_INFO: u64 = 10;
 const OP_SAVED: u64 = 11;
@@ -104,6 +108,8 @@ struct Inst {
     saved: Option<(u64, u64)>,
     /// The kernel holds its threads back (`FREEZE`): set when it was suspended and said so.
     frozen: bool,
+    /// Its pages were pushed out while it was frozen (they come back when it touches them again).
+    reclaimed: bool,
     /// Permissions the program was started without (bit 0 files, 1 network, 2 display, 3 shell, 4 allfiles, 5 admin, 6 spawn): a launch can only narrow what the manifest declares.
     off: u8,
 }
@@ -440,7 +446,7 @@ impl Mgr {
             }
             None => {
                 let Some(entry) = (0..ENTRIES).find(|e| !self.insts.iter().any(|i| i.entry == *e)) else { return [E_NOSLOT, 0, 0] };
-                self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, frozen: false, off: 0 });
+                self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, frozen: false, reclaimed: false, off: 0 });
                 self.insts.len() - 1
             }
         };
@@ -489,6 +495,36 @@ impl Mgr {
         OK
     }
 
+    /// Push the pages of a frozen ability out to the compressed store (`FREEZE` with 2): what it needs comes back when it runs again. `None` when it is not frozen.
+    fn reclaim(&mut self, ix: usize) -> Option<u64> {
+        if !self.insts[ix].frozen {
+            return None;
+        }
+        let id = self.insts[ix].child.as_ref()?.id() as u64;
+        let n = svc(FREEZE, ADMIN_SLOT as u64, id, 2, 0, 0)[0] as i64;
+        if n < 0 {
+            return None;
+        }
+        self.insts[ix].reclaimed = true;
+        Some(n as u64)
+    }
+
+    /// Under memory pressure the frozen programs go first: nobody is using them.
+    fn relieve(&mut self) {
+        let info = svc(SYSINFO, 0, 0, 0, 0, 0);
+        let (total, free) = (info[2], info[3]);
+        if total == 0 || free * 100 >= total * LOW_MEMORY_PERCENT {
+            return;
+        }
+        for ix in 0..self.insts.len() {
+            if self.insts[ix].frozen && !self.insts[ix].reclaimed {
+                if let Some(n) = self.reclaim(ix) {
+                    println!("[progmgr] low memory ({free} of {total} pages free): {} reclaimed {n} pages", self.insts[ix].program);
+                }
+            }
+        }
+    }
+
     /// Let the kernel schedule the program's threads again (a no-op when it is not frozen).
     fn unfreeze(&mut self, ix: usize) {
         if self.insts[ix].frozen {
@@ -497,6 +533,7 @@ impl Mgr {
             }
             self.insts[ix].frozen = false;
         }
+        self.insts[ix].reclaimed = false;
     }
 
     fn switch(&mut self, id: &str, ab: usize, to: u32) -> u64 {
@@ -609,6 +646,13 @@ impl Mgr {
             OP_BACKGROUND => [self.switch(&id, ab, ST_BACKGROUND), 0, 0],
             OP_SUSPEND | OP_RESUME if self.program(&id).map(|m| m.abilities.get(ab).map(|a| a.kind) == Some(Kind::Ui)) == Some(true) => [self.suspend(&id, ab, op == OP_SUSPEND), 0, 0],
             OP_SUSPEND | OP_RESUME => [E_REFUSED, 0, 0],
+            OP_RECLAIM => match self.inst(&id, ab) {
+                Some(ix) => match self.reclaim(ix) {
+                    Some(n) => [OK, n, 0],
+                    None => [E_STATE, 0, 0],
+                },
+                None => [E_STATE, 0, 0],
+            },
             OP_STATE | OP_SAVED => {
                 if self.program(&id).is_none() {
                     return [E_NOAPP, 0, 0];
@@ -771,6 +815,7 @@ impl Mgr {
     fn ended(&mut self, ix: usize, code: u64, now: u64) {
         // the compositor drops the task's windows now: a restart may get the same task number, and its old windows must not stay behind
         self.insts[ix].frozen = false; // (its threads are gone; a restart starts free)
+        self.insts[ix].reclaimed = false;
         if let Some(c) = self.insts[ix].child.take() {
             self.drop_services(c.id() as u64);
         }
@@ -868,6 +913,9 @@ program!("progmgr", |_c| {
             }
         }
         m.supervise(now);
+        if now % 50 == 0 {
+            m.relieve();
+        }
         sleep(1);
     }
 });

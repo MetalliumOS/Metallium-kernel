@@ -300,6 +300,9 @@ impl Svc {
             // the conductor's capability table has no room for one more slot per session, see docs/MULTIUSER-PLAN.md)
             // (network too: a program whose manifest says `permission = network` gets a network session from the manager, which can only hand out what it holds)
             cmd.give(FACTORY, 5, R_EP_CREATE | R_GRANT).give(SPAWN, 6, R_SPAWN | R_SPAWN_FS | R_SPAWN_NET | R_GRANT);
+            // (the right to hold back and reclaim the programs this manager started, and the admin pages the service registry needs: nothing else of the admin capability, and the kernel
+            // lets the manager act on its own programs only)
+            cmd.give(7, 7, 0x1000 /* R_FREEZE */);
             ctl = Some(ep);
         } else {
             cmd.arg(&name).arg("probe").files(true).scope(&home).quota(HOME_QUOTA);
