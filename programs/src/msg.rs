@@ -27,6 +27,11 @@ pub const OP_NOTIFY_CANCEL: u64 = 27;
 pub const OP_NOTIF_DISMISS: u64 = 28;
 pub const OP_NOTIF_TAP: u64 = 29;
 pub const OP_NOTIF_BLOCK: u64 = 30;
+/// The slot a shell client finds the notification board in (read-only, mapped by `Shade::attach`). A program starts with eight slots, and this is the one a program with `permission = admin`
+/// has its revoke capability in: a shell client that is also an administrator has no board (it asks the manager for what it needs instead).
+pub const NOTIF_SLOT: u64 = 4;
+/// What one program may have posted at once.
+pub const MAX_PER_APP: usize = 8;
 
 // the fields of a draft
 pub const F_ACTION: u64 = 0;
@@ -83,7 +88,7 @@ pub const NB_TEXT_LEN: usize = 7; // u8
 pub const NB_APP: usize = 8; // [u8; 16]
 pub const NB_TITLE: usize = 24; // [u8; 32]
 pub const NB_TEXT: usize = 56; // [u8; 96]
-pub const NB_TIME: usize = 152; // u64: milliseconds since the epoch if the clock is set, else 0
+pub const NB_TIME: usize = 152; // u64: seconds since the epoch if the clock is set, else 0
 pub const NB_SEQ: usize = 160; // u32: the order they were posted in
 const _: () = assert!(NB_SEQ + 4 <= NB_RECORD && NB_TEXT + MAX_TEXT <= NB_TIME);
 

@@ -1,0 +1,6 @@
+id = shadecheck
+name = Shade check (sample)
+version = 1.0.0
+heap_pages = 64
+permission = shell
+ability = main service bin/shadecheck

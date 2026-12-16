@@ -219,6 +219,10 @@ impl AppContext {
     pub fn services(&self) -> crate::services::Services {
         crate::services::Services(())
     }
+    /// Notifications (`notifications.rs`): post one (the manifest must say `permission = notifications`) or take one back.
+    pub fn notifications(&self) -> crate::notifications::Notifications {
+        crate::notifications::Notifications(())
+    }
     /// Intents (`intents.rs`): send one to another program the manifest says this application may send it to.
     pub fn intents(&self) -> crate::intents::Intents {
         crate::intents::Intents(())

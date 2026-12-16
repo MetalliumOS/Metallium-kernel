@@ -110,6 +110,21 @@ struct Pending {
     foreground: bool,
 }
 
+/// A notification the manager keeps.
+struct Notif {
+    app: String,
+    id: u32,
+    prio: u8,
+    ongoing: bool,
+    title: String,
+    text: String,
+    time: u64,
+    seq: u32,
+    tap: Option<(String, String)>,
+}
+
+const BLOCKED_PATH: &str = "/data/notifications.blocked";
+
 struct Inst {
     program: String,
     ability: usize,
@@ -150,6 +165,12 @@ struct Mgr {
     services: Vec<Svc>,
     /// Messages being built (`msg.rs`): the calling task, and what its parts have put together so far.
     drafts: Vec<(u64, Draft)>,
+    /// The notifications, the page the shade reads them from (and the slot to give it away from), how many were ever posted, and the programs the user has switched off.
+    notifs: Vec<Notif>,
+    nboard: *mut u8,
+    nboard_slot: u64,
+    nposted: u32,
+    blocked: Vec<String>,
     programs: Vec<Program>,
     insts: Vec<Inst>,
     keys: Vec<TrustedKey>,
@@ -357,6 +378,11 @@ impl Mgr {
         }
         self.programs.retain(|a| a.m.id != id);
         self.insts.retain(|i| i.program != id);
+        self.drop_notifs(id, false);
+        if self.blocked.iter().any(|b| b == id) {
+            self.blocked.retain(|b| b != id);
+            let _ = fs::write(BLOCKED_PATH, self.blocked.join("\n").as_bytes());
+        }
         OK
     }
 
@@ -434,6 +460,9 @@ impl Mgr {
         if shell {
             // a shell client (the taskbar) may start and stop programs like the terminal does: it gets a send-only copy of the control endpoint
             cmd.give(CTL.0 as u8, SHELL_CTL_SLOT, 1 /* send */);
+            if !admin {
+                cmd.give(self.nboard_slot as u8, NOTIF_SLOT as u8, 8 /* map, not write */); // (the notification board, to read: slot 4 is the administrator's)
+            }
         }
         if admin {
             // the revoke authority (the console session gave the manager a copy, in slot 7): the task manager's slot 4, without the right to pass it on
@@ -749,6 +778,8 @@ impl Mgr {
             OP_SVC_REGISTER => return self.svc_register(sender, w),
             OP_SVC_CONNECT => return self.svc_connect(sender, w),
             OP_MSG_BEGIN | OP_MSG_PART | OP_INTENT_SEND => return self.msg_call(sender, false, w),
+            OP_NOTIFY_POST => return self.notify_post(sender, w),
+            OP_NOTIFY_CANCEL => return self.notify_cancel(sender, w),
             OP_INTENT_ACK => {
                 if let Some(ix) = self.sender_inst(sender) {
                     self.insts[ix].mail_busy = false;
@@ -778,6 +809,180 @@ impl Mgr {
             }
             None => [E_NOAPP, 0, 0],
         }
+    }
+
+    // ---- notifications (notifications.rs) ----
+
+    /// Write the notifications into the page the shade reads: most important first, the newest first among equals. The sequence number is odd while it is written.
+    fn publish_notifs(&mut self) {
+        self.notifs.sort_by(|a, b| b.prio.cmp(&a.prio).then(b.seq.cmp(&a.seq)));
+        // SAFETY: `nboard` is one mapped, writable page of 4096 bytes; the header and `NB_MAX` records fit (checked in `msg`); only the manager writes it.
+        let page = unsafe { core::slice::from_raw_parts_mut(self.nboard, 4096) };
+        // SAFETY: the first word of the page, 4-aligned; atomic since the shade reads it while it is written.
+        let seq = unsafe { &*(self.nboard as *const AtomicU32) };
+        let s = seq.load(Ordering::Relaxed);
+        seq.store(s | 1, Ordering::Release);
+        let n = self.notifs.len().min(NB_MAX);
+        page[4..8].copy_from_slice(&(n as u32).to_le_bytes());
+        for (i, x) in self.notifs.iter().take(NB_MAX).enumerate() {
+            let r = &mut page[NB_HEADER + i * NB_RECORD..NB_HEADER + (i + 1) * NB_RECORD];
+            r.fill(0);
+            r[NB_ID..NB_ID + 4].copy_from_slice(&x.id.to_le_bytes());
+            r[NB_PRIO] = x.prio;
+            r[NB_FLAGS] = x.ongoing as u8;
+            r[NB_TITLE_LEN] = x.title.len() as u8;
+            r[NB_TEXT_LEN] = x.text.len() as u8;
+            r[NB_APP..NB_APP + x.app.len().min(16)].copy_from_slice(&x.app.as_bytes()[..x.app.len().min(16)]);
+            r[NB_TITLE..NB_TITLE + x.title.len()].copy_from_slice(x.title.as_bytes());
+            r[NB_TEXT..NB_TEXT + x.text.len()].copy_from_slice(x.text.as_bytes());
+            r[NB_TIME..NB_TIME + 8].copy_from_slice(&x.time.to_le_bytes());
+            r[NB_SEQ..NB_SEQ + 4].copy_from_slice(&x.seq.to_le_bytes());
+        }
+        seq.store((s | 1).wrapping_add(1), Ordering::Release);
+        thread::wake_word(seq, 8);
+    }
+
+    /// Remove the oldest notification that is not ongoing (of `app` if given): false if there is none.
+    fn drop_oldest(&mut self, app: Option<&str>) -> bool {
+        let pos = self.notifs.iter().enumerate().filter(|(_, n)| !n.ongoing && app.is_none_or(|a| n.app == a)).min_by_key(|(_, n)| n.seq).map(|(i, _)| i);
+        match pos {
+            Some(i) => {
+                self.notifs.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn notify_post(&mut self, sender: u64, w: [u64; 3]) -> [u64; 3] {
+        let Some(ix) = self.sender_inst(sender) else { return [E_REFUSED, 0, 0] };
+        let app = self.insts[ix].program.clone();
+        let draft = self.drafts.iter().position(|d| d.0 == sender).map(|p| self.drafts.remove(p).1);
+        if !self.program(&app).is_some_and(|m| m.notifications) {
+            return [E_REFUSED, 0, 0];
+        }
+        let Some(d) = draft else { return [E_INVALID, 0, 0] };
+        if self.blocked.iter().any(|b| *b == app) {
+            return [E_BLOCKED, 0, 0];
+        }
+        let (id, prio, ongoing) = (((w[0] >> 8) & 0xFFFF_FFFF) as u32, ((w[0] >> 40) & 3) as u8, (w[0] >> 42) & 1 != 0);
+        let (action, data) = (d.text(F_ACTION), d.text(F_DATA));
+        // a tap that starts an intent must name an action the poster itself handles: a notification is no way to send an application's intents somewhere else
+        let tap = if action.is_empty() {
+            None
+        } else if self.program(&app).is_some_and(|m| m.handles.iter().any(|h| h.action == action)) && metallium_map::action_ok(&action) {
+            Some((action, data))
+        } else {
+            return [E_INVALID, 0, 0];
+        };
+        let title = d.text(F_TITLE);
+        if title.is_empty() {
+            return [E_INVALID, 0, 0];
+        }
+        let replaced = self.notifs.iter().position(|n| n.app == app && n.id == id);
+        if let Some(p) = replaced {
+            self.notifs.remove(p);
+        } else {
+            if self.notifs.iter().filter(|n| n.app == app).count() >= MAX_PER_APP && !self.drop_oldest(Some(&app)) {
+                return [E_BUSY, 0, 0];
+            }
+            if self.notifs.len() >= NB_MAX && !self.drop_oldest(None) {
+                return [E_BUSY, 0, 0];
+            }
+        }
+        self.nposted = self.nposted.wrapping_add(1);
+        let time = metallium_programs::time::SystemTime::now().map_or(0, |t| t.unix_secs());
+        self.notifs.push(Notif { app, id, prio, ongoing, title, text: d.text(F_TEXT), time, seq: self.nposted, tap });
+        self.publish_notifs();
+        [OK, 0, 0]
+    }
+
+    fn notify_cancel(&mut self, sender: u64, w: [u64; 3]) -> [u64; 3] {
+        let Some(ix) = self.sender_inst(sender) else { return [E_REFUSED, 0, 0] };
+        let (app, id) = (self.insts[ix].program.clone(), ((w[0] >> 8) & 0xFFFF_FFFF) as u32);
+        let before = self.notifs.len();
+        self.notifs.retain(|n| !(n.app == app && n.id == id));
+        if self.notifs.len() != before {
+            self.publish_notifs();
+        }
+        [OK, 0, 0]
+    }
+
+    /// Remove an application's notifications (all, or only the ongoing ones: those that die with the instance that posted them).
+    fn drop_notifs(&mut self, app: &str, only_ongoing: bool) {
+        let before = self.notifs.len();
+        self.notifs.retain(|n| !(n.app == app && (n.ongoing || !only_ongoing)));
+        if self.notifs.len() != before {
+            self.publish_notifs();
+        }
+    }
+
+    fn unpack_name(w: [u64; 3]) -> String {
+        let mut b = [0u8; 16];
+        b[..8].copy_from_slice(&w[1].to_le_bytes());
+        b[8..].copy_from_slice(&w[2].to_le_bytes());
+        let n = b.iter().position(|&c| c == 0).unwrap_or(16);
+        String::from_utf8_lossy(&b[..n]).into_owned()
+    }
+
+    /// Dismiss (the user swiped it away) or tap (the user pressed it): an ongoing one stays; a tap sends the poster its intent, or brings it to the front.
+    fn notify_dismiss(&mut self, w: [u64; 3], tapped: bool) -> [u64; 3] {
+        let (app, id) = (Self::unpack_name(w), ((w[0] >> 8) & 0xFFFF_FFFF) as u32);
+        let Some(p) = self.notifs.iter().position(|n| n.app == app && n.id == id) else { return [E_NOAPP, 0, 0] };
+        if tapped {
+            let tap = self.notifs[p].tap.clone();
+            let mut r = [OK, 0, 0];
+            match tap {
+                Some((action, data)) => {
+                    let mut draft = Draft::default();
+                    for (f, text) in [(F_ACTION, action.as_str()), (F_TARGET, app.as_str()), (F_DATA, data.as_str())] {
+                        for (c, x, y) in chunks(text.as_bytes()) {
+                            draft.put(f, c, x, y);
+                        }
+                    }
+                    self.drafts.retain(|x| x.0 != u64::MAX);
+                    self.drafts.push((u64::MAX, draft));
+                    r = self.intent_send(u64::MAX, true, true);
+                }
+                None => {
+                    if self.inst(&app, 0).is_none_or(|ix| !self.running(&self.insts[ix])) {
+                        r = self.start(&app, 0, 0);
+                    }
+                    if r[0] == OK {
+                        r = [self.switch(&app, 0, ST_FOREGROUND), 0, 0];
+                    }
+                }
+            }
+            if r[0] != OK {
+                return r;
+            }
+        } else if self.notifs[p].ongoing {
+            return [E_REFUSED, 0, 0];
+        }
+        if let Some(p) = self.notifs.iter().position(|n| n.app == app && n.id == id) {
+            if !(tapped && self.notifs[p].ongoing) {
+                self.notifs.remove(p);
+                self.publish_notifs();
+            }
+        }
+        [OK, 0, 0]
+    }
+
+    fn notify_block(&mut self, w: [u64; 3]) -> [u64; 3] {
+        let app = Self::unpack_name(w);
+        if app.is_empty() || self.program(&app).is_none() {
+            return [E_NOAPP, 0, 0];
+        }
+        if (w[0] >> 8) & 1 != 0 {
+            if !self.blocked.contains(&app) {
+                self.blocked.push(app.clone());
+            }
+            self.drop_notifs(&app, false);
+        } else {
+            self.blocked.retain(|b| *b != app);
+        }
+        let _ = fs::write(BLOCKED_PATH, self.blocked.join("\n").as_bytes());
+        [OK, 0, 0]
     }
 
     /// The message calls (`msg.rs`): BEGIN, PART and the intent send, from a program (`privileged` false) or a shell client on the control endpoint.
@@ -896,6 +1101,9 @@ impl Mgr {
     fn shell_call(&mut self, sender: u64, w: [u64; 3]) -> [u64; 3] {
         match w[0] & 0xFF {
             OP_MSG_BEGIN | OP_MSG_PART | OP_INTENT_SEND => self.msg_call(sender, true, w),
+            OP_NOTIF_DISMISS => self.notify_dismiss(w, false),
+            OP_NOTIF_TAP => self.notify_dismiss(w, true),
+            OP_NOTIF_BLOCK => self.notify_block(w),
             _ => [E_REFUSED, 0, 0],
         }
     }
@@ -992,6 +1200,8 @@ impl Mgr {
             self.drafts.retain(|d| d.0 != c.id() as u64);
         }
         self.insts[ix].mail_busy = false; // (what was in the mailbox died with the instance)
+        let app = self.insts[ix].program.clone();
+        self.drop_notifs(&app, true); // (an ongoing notification belongs to the instance that posted it)
         self.insts[ix].last_exit = code;
         let entry = self.insts[ix].entry;
         if self.insts[ix].state == ST_DESTROYING || code == 0 {
@@ -1026,7 +1236,9 @@ program!("progmgr", |_c| {
     let board_slot = shm_create(1);
     let program_ep = Endpoint::create(FACTORY);
     let base = if board_slot >= 0 { map_anywhere(board_slot as u64, true) } else { board_slot };
-    let (Ok(program_ep), true) = (program_ep, base >= 0) else {
+    let nslot = shm_create(1);
+    let nbase = if nslot >= 0 { map_anywhere(nslot as u64, true) } else { nslot };
+    let (Ok(program_ep), true, true) = (program_ep, base >= 0, nbase >= 0) else {
         println!("[progmgr] cannot set up (board {board_slot}, mapping {base})");
         return 1;
     };
@@ -1035,7 +1247,7 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), programs: Vec::new(), insts: Vec::new(), keys, policy };
+    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), notifs: Vec::new(), nboard: nbase as usize as *mut u8, nboard_slot: nslot as u64, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // the installed programs are the packages in /data/programs
     if let Ok(list) = fs::read_dir("/data/programs") {

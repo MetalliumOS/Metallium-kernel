@@ -204,7 +204,7 @@ program!("progctl", |c| {
 
     // The data partition outlives a boot (and `make test` boots several times on one disk image): start from nothing, and
     // leave nothing (the programs are uninstalled at the end, which removes their directories).
-    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc", "inbox", "intsend", "badmsg"];
+    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc", "inbox", "intsend", "badmsg", "notifier", "shadecheck"];
     for id in ids {
         ask(OP_STOP, 0, id);
     }
@@ -455,6 +455,37 @@ program!("progctl", |c| {
     check("... what it stored is where the manager keeps the program's directory, and survives a restart (the launch counter went from 1 to 2)", sn2[0] == 0 && answered_n2 && note == b"remember the milk" && prefs == b"launches=2\n", &alloc::format!("(prefs {:?})", core::str::from_utf8(&prefs).unwrap_or("?")));
     check("uninstalling a program removes its data", ask(OP_UNINSTALL, 0, "fsa")[0] == 0 && fs::read_dir("/data/programdata/fsa").is_err() && fs::read("/data/programdata/fsb/note.txt").is_ok(), "");
 
+    // ---- notifications (programs/src/notifications.rs): posted by applications, kept by the manager, read by a shade ----
+    use metallium_programs::notifications as nt;
+    ask(OP_START, 0, "shadecheck");
+    let shade_up = until(300, || saved("shadecheck", 0).1 & 0xFFFF == 0xFEED);
+    check("a shell client attaches the notification board and sees it empty", shade_up && saved("shadecheck", 0).0 & 0xFF == 0, "");
+    ask(OP_START, 0, "notifier");
+    let posted = until(600, || saved("notifier", 0).1 & 0xFFFF == 0xFEED);
+    let (nw0, nw1) = saved("notifier", 0);
+    let want_n = [0u64, 0, 0, 6, 6, 0].iter().enumerate().fold(0u64, |a, (i, v)| a | v << (4 * i));
+    check("an application with `permission = notifications` posts; a tap action its manifest does not handle and a title that is too long are refused; cancelling what is not there is harmless", posted && nw0 & 0xFF_FFFF == want_n, &alloc::format!("(outcomes {:#x} of {want_n:#x})", nw0 & 0xFF_FFFF));
+    let board_ok = until(300, || { let s = saved("shadecheck", 0); s.0 & 0xFF == 8 && (s.0 >> 16) & 0xFF_FFFF == 109 && (s.0 >> 40) == 2 && (s.0 >> 8) & 0xFF == 1 && s.1 >> 16 & 1 == 1 });
+    check("... one application may have eight at once: the oldest that is not ongoing make room (the ongoing one stays), and the shade reads them newest first, the low priority last, with poster, title and text right", board_ok && (nw1 >> 16) & 0xFF == 10, &alloc::format!("(board {:#x}, {} posted)", saved("shadecheck", 0).0, (nw1 >> 16) & 0xFF));
+    check("an ongoing notification cannot be dismissed", nt::dismiss(0, "notifier", 2).is_err() && saved("shadecheck", 0).0 & 0xFF == 8, "");
+    check("... a notification that is not ongoing can, and the shade is told (it waits for the sequence number, it does not poll)", nt::dismiss(0, "notifier", 109).is_ok() && until(200, || { let s = saved("shadecheck", 0); s.0 & 0xFF == 7 && (s.0 >> 16) & 0xFF_FFFF == 108 }) && nt::dismiss(0, "notifier", 109).is_err(), "");
+    let tapped = nt::tap(0, "notifier", 108).is_ok();
+    let want_tap = metallium_programs::intents::Intent { action: "opened".into(), data: "n108".into(), from: "shell".into(), foreground: true, ..Default::default() }.digest();
+    check("tapping one sends its intent to the poster, as from the shell and with the foreground, and the notification goes", tapped && until(300, || { let (_, w1) = saved("notifier", 0); w1 >> 32 == want_tap & 0xFFFF_FFFF && (w1 >> 24) & 0xFF == 1 }) && until(200, || saved("shadecheck", 0).0 & 0xFF == 6), &alloc::format!("(notifier {:#x})", saved("notifier", 0).1));
+    ask(OP_BACKGROUND, 0, "notifier");
+    until(100, || state("notifier", 0).state == BG);
+    check("tapping an ongoing one that has no action brings the application to the front, and it stays on the board", nt::tap(0, "notifier", 2).is_ok() && until(100, || state("notifier", 0).state == FG) && saved("shadecheck", 0).0 & 0xFF == 6, "");
+    check("what the shell is not told about is refused: dismissing or tapping a notification that does not exist", nt::tap(0, "notifier", 77).is_err() && nt::dismiss(0, "nosuchapp", 1).is_err(), "");
+    check("the user can switch an application's notifications off: they are removed", nt::block(0, "notifier", true).is_ok() && until(200, || saved("shadecheck", 0).0 & 0xFF == 0), "");
+    let again = metallium_programs::intents::send_through(0, &metallium_programs::intents::Intent::new("again"));
+    check("... and new ones are refused as blocked (the application is told)", again.is_ok() && until(200, || (saved("notifier", 0).0 >> 24) & 0xF == 4) && saved("shadecheck", 0).0 & 0xFF == 0, &alloc::format!("({:#x})", saved("notifier", 0).0));
+    let again = metallium_programs::intents::send_through(0, &metallium_programs::intents::Intent::new("again"));
+    check("... until the user switches them on again", nt::block(0, "notifier", false).is_ok() && again.is_ok() && until(200, || saved("shadecheck", 0).0 & 0xFF == 2 && (saved("shadecheck", 0).0 >> 8) & 0xFF == 1 && (saved("shadecheck", 0).0 >> 16) & 0xFF_FFFF == 201), "");
+    ask(OP_STOP, 0, "notifier");
+    until(300, || !state("notifier", 0).running);
+    check("when an application ends, its ongoing notifications go and the others stay; uninstalling it removes the rest", until(200, || saved("shadecheck", 0).0 & 0xFF == 1) && ask(OP_UNINSTALL, 0, "notifier")[0] == 0 && until(200, || saved("shadecheck", 0).0 & 0xFF == 0), &alloc::format!("({:#x})", saved("shadecheck", 0).0));
+    ask(OP_STOP, 0, "shadecheck");
+    until(300, || !state("shadecheck", 0).running);
     // leave the disk as found: the programs and their data go
     for id in ids {
         ask(OP_STOP, 0, id);

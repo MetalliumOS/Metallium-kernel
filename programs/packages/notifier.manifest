@@ -1,0 +1,8 @@
+id = notifier
+name = Notifier (sample)
+version = 1.0.0
+heap_pages = 64
+permission = notifications
+handles = opened main
+handles = again main
+ability = main ui bin/notifier
