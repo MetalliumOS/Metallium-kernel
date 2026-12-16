@@ -117,6 +117,12 @@ pub mod gpu {
     /// (a pixel's centre is at 8): `x` up to 1080 * 16, `y` from 8 to 2340 * 16. A pixel is drawn when its centre is inside (the edges follow the GPU's top-left rule). Replies as `GPU_FILL`;
     /// 2 for a corner outside the screen.
     pub const GPU_TRIANGLE: u64 = 45;
+    /// A glass pane drawn by the GPU over the pixels already in a rectangle of a buffer (its backdrop, which the client wrote there): the driver blurs the rectangle, draws the middle from the blurred picture, a rim
+    /// from the sharp one with its places moved by `refract`, and the tint over it, all inside the rectangle. w0 = op | buffer << 8 | blur << 16 (pixels, 3..=255) | radius << 24 (pixels), w1 = the rectangle as in
+    /// `GPU_FLUSH2` (at least 8 x 8, at most 350000 pixels), w2 = tint 0xAARRGGBB (the alpha is how much of it covers; the tint's own colour is the low 24 bits) | refract (signed byte) << 32 | edge (byte, pixels) << 40.
+    /// No colour fringe, bright rim line or sharp-to-blurred fade (a client that wants them draws the pane itself). Replies as `GPU_FILL`: 0 done (the buffer holds the pane and the CPU may read it at once),
+    /// 2 not acceptable, 1 the driver cannot (no GPU, a pane too big for its picture memory, or the GPU did not finish).
+    pub const GPU_GLASS: u64 = 46;
     /// The version of this module's protocol: bumped when an op or a field changes meaning in a way an older client or driver would misread. (`GPU_FENCE` and `PRESENT_ASYNC` are
     /// additions that an older driver answers as an unknown op or ignores: a client finds out from the reply, so the version did not change.)
     pub const VERSION: u32 = 1;
