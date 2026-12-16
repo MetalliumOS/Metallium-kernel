@@ -445,7 +445,17 @@ impl Mgr {
                 ix
             }
             None => {
-                let Some(entry) = (0..ENTRIES).find(|e| !self.insts.iter().any(|i| i.entry == *e)) else { return [E_NOSLOT, 0, 0] };
+                // (a free board entry; if all are taken, a program that is stopped for good gives its up: only running or restarting ones need theirs)
+                let free = (0..ENTRIES).find(|e| !self.insts.iter().any(|i| i.entry == *e));
+                let entry = match free {
+                    Some(e) => e,
+                    None => {
+                        let Some(old) = self.insts.iter().position(|i| i.child.is_none() && i.restart_at.is_none() && i.state == ST_STOPPED) else { return [E_NOSLOT, 0, 0] };
+                        let e = self.insts[old].entry;
+                        self.insts.remove(old);
+                        e
+                    }
+                };
                 self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, frozen: false, reclaimed: false, off: 0 });
                 self.insts.len() - 1
             }

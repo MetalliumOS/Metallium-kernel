@@ -112,7 +112,7 @@ the manager gives up (`ST_FAILED`). An ability that ends with 0, or after `STOP`
 START 3, STOP 4, STATE 5 (reply `state | restarts << 8 | running << 24`, last exit code), FOREGROUND 6, BACKGROUND 7,
 LIST 8 (`w1` = index), INFO 10, SAVED 11, NAME 12, POLICY_GET 13, POLICY_SET 14, GRANT 15, SUSPEND 16 (a background UI ability goes to `ST_SUSPENDED` 6), RESUME 17 (back to the background; FOREGROUND of a suspended one resumes it into the foreground; both refuse a service ability with `E_REFUSED` and a wrong state with `E_STATE`) (see *Permission policy* below). START carries the permissions this start gives up in bits 16..22 of `w0` (bit 0 files, 1 network, 2 display, 3 shell, 4 allfiles, 5 admin, 6 spawn), STATE reports them in bits 25..31. INFO reports `spawn` in bit 32 of `w1` and `spawn_pages` from bit 33. Status in the reply's `w0`: 0 ok, 1 no such program (INSTALL: not found), 2 no such
 ability (INSTALL: invalid package), 3 wrong state (INSTALL: id differs from the file name), 4 refused (INSTALL: the program
-runs), 5 failed, 6 not marked unsigned, 7 all 16 board entries in use. `progctl` is the command-line client
+runs), 5 failed, 6 not marked unsigned, 7 all 16 board entries in use by running or restarting programs (a program that is stopped gives its entry up when another needs one). `progctl` is the command-line client
 (`progctl install ID`, `start`, `stop`, `state`, `list`) and, started with no arguments, the test scenario.
 
 ## Tests
