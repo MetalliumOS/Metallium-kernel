@@ -7,7 +7,7 @@ import testdisk
 
 encrypted = len(sys.argv) > 2 and sys.argv[2] == "encrypted"  # (the machine volume is encrypted too: no marker is readable from the disk at all)
 DISK = "build-session.img"  # (its own blank data partition: see tools/testdisk.py)
-testdisk.blank_copy(DISK)
+testdisk.blank_copy(DISK, sys.argv[1])
 cmd = testdisk.on_disk(sys.argv[1], DISK) + " -fw_cfg name=opt/metallium/only,string=13"
 log = open("build-session.log", "w")
 p = subprocess.Popen(shlex.split(cmd), stdout=log, stderr=subprocess.STDOUT)

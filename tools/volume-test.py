@@ -16,7 +16,7 @@ for n, s in (("1", S1), ("2", S2)):
 
 def blank_disk():
     """A copy of the disk with a blank data partition (another suite of the same `make test` may have left a volume on disk.img)."""
-    testdisk.blank_copy(DISK)
+    testdisk.blank_copy(DISK, sys.argv[1])
 
 
 def boot(secret, name):

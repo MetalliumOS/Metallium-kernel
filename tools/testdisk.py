@@ -8,8 +8,16 @@ import os, re, shutil
 DATA_BASE = 13312 * 512  # (the data partition's first byte: user/src/storage.rs, tools/mkdisk.py)
 
 
-def blank_copy(path, src="disk.img"):
-    """Copy `src` to `path` and zero its data partition (sparse: truncated away and back)."""
+def source_of(cmd):
+    """The raw drive file of the QEMU command line `cmd` (`make DISK=...` points it somewhere else than disk.img)."""
+    m = re.search(r"file=(\S+?),format=raw", cmd)
+    return m.group(1) if m else "disk.img"
+
+
+def blank_copy(path, cmd=None, src="disk.img"):
+    """Copy the image the QEMU command line `cmd` boots (else `src`) to `path` and zero its data partition (sparse: truncated away and back)."""
+    if cmd is not None:
+        src = source_of(cmd)
     shutil.copy(src, path)
     size = os.path.getsize(path)
     with open(path, "r+b") as f:

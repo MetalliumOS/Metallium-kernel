@@ -5,7 +5,7 @@ import re, shlex, subprocess, sys, time
 import testdisk
 
 DISK = "build-table.img"  # (its own blank data partition: see tools/testdisk.py)
-testdisk.blank_copy(DISK)
+testdisk.blank_copy(DISK, sys.argv[1])
 cmd = testdisk.on_disk(sys.argv[1], DISK) + " -fw_cfg name=opt/metallium/only,string=12"
 log = open("build-table.log", "w")
 p = subprocess.Popen(shlex.split(cmd), stdout=log, stderr=subprocess.STDOUT)
