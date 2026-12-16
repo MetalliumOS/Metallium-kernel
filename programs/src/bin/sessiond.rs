@@ -40,7 +40,7 @@ use metallium_programs::*;
 //   NETCONF_GET w0 = 11 -> [OK | static << 8, w1 w2 = the address and mask, the gateway and name server (four IPv4 addresses as 32-bit words)]: the network address an administrator set by hand,
 //          kept in /data/netconf; static 0 when it comes from DHCP. The network service asks once, when the first program uses it
 //   NETCONF_SET w0 = 12, w1 w2 as above (both 0: DHCP) -> [OK, 0, 0]; only the network service (role 19) may, and only after it has checked an administrator asked
-// Actions: CREATE (secret: the passphrase; reply w0 = status | uid << 8, w1 w2 = the recovery key: show it once), LOGIN (the passphrase; reply w1 = the session id),
+// Actions: VERIFY (the screen task of a session: the secret is a passphrase; OK when it is the session's user's, E_LOGIN when not; changes nothing: the lock screen), CREATE (secret: the passphrase; reply w0 = status | uid << 8, w1 w2 = the recovery key: show it once), LOGIN (the passphrase; reply w1 = the session id),
 // RESET (the 16 recovery-key bytes: opens the account's domain for a following SETPASS), SETPASS (the new passphrase: after a RESET, or by the user's own session `acting`),
 // CHANGE (the user's own screen task, the task that logged the session in: the secret is the length of the current passphrase in one byte, the current passphrase, then the new one; the
 // current one is checked against the domain's key slot first, so a session that is left open cannot have its passphrase taken over; the user name in BEGIN is not used).
@@ -62,6 +62,7 @@ const ACT_LOGIN: u64 = 2;
 const ACT_RESET: u64 = 3;
 const ACT_SETPASS: u64 = 4;
 const ACT_CHANGE: u64 = 5;
+const ACT_VERIFY: u64 = 6;
 
 const OK: u64 = 0;
 const E_BAD: u64 = 1; // malformed request, or a name that is not allowed
@@ -384,6 +385,16 @@ impl Svc {
         managers.contains(&r[3]) || managers.contains(&r[4])
     }
 
+    /// VERIFY: is `secret` the passphrase of the user whose session `sender` logged in (the screen task, for the lock screen)? Nothing changes either way: the domain is open already, so unlocking it
+    /// again only proves the passphrase (and costs the same time as a login, which is what slows guessing down).
+    fn verify(&mut self, sender: u64, secret: &[u8]) -> [u64; 3] {
+        let Some(uid) = self.sessions.iter().rev().find(|s| s.by == sender).map(|s| s.uid) else { return [E_DENIED, 0, 0] };
+        if secret.is_empty() {
+            return [E_BAD, 0, 0];
+        }
+        [if store_call(LFS_DOMAIN_UNLOCK, uid, 1, secret)[0] == 0 { OK } else { E_LOGIN }, 0, 0]
+    }
+
     fn change(&mut self, sender: u64, secret: &[u8]) -> [u64; 3] {
         let Some(uid) = self.sessions.iter().rev().find(|s| s.by == sender).map(|s| s.uid) else { return [E_DENIED, 0, 0] };
         let old_len = secret.first().copied().unwrap_or(0) as usize;
@@ -428,7 +439,7 @@ impl Svc {
                 let n = raw.iter().position(|&c| c == 0).unwrap_or(16);
                 let Ok(name) = core::str::from_utf8(&raw[..n]) else { return [E_BAD, 0, 0] };
                 let action = (w[0] >> 8) & 0xFF;
-                if !matches!(action, ACT_CREATE | ACT_LOGIN | ACT_RESET | ACT_SETPASS | ACT_CHANGE) {
+                if !matches!(action, ACT_CREATE | ACT_LOGIN | ACT_RESET | ACT_SETPASS | ACT_CHANGE | ACT_VERIFY) {
                     return [E_BAD, 0, 0];
                 }
                 self.pending = Some((sender, action, (w[0] >> 16) & 0xFF == 1, (w[0] >> 32) & 0xFFFF_FFFF, String::from(name), Vec::new()));
@@ -457,6 +468,7 @@ impl Svc {
                     ACT_LOGIN => self.login(sender, &name, &secret),
                     ACT_RESET => self.reset(&name, &secret),
                     ACT_CHANGE => self.change(sender, &secret),
+                    ACT_VERIFY => self.verify(sender, &secret),
                     _ => self.setpass(acting, &secret),
                 };
                 secret.iter_mut().for_each(|b| *b = 0);

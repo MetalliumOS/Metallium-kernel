@@ -431,7 +431,7 @@ impl Mgr {
         self.insts[ix].off = off;
         let (files, network, display, shell, allfiles, admin) = (m.files && off & 1 == 0, m.network && off & 2 == 0, m.display && off & 4 == 0, m.shell && off & 8 == 0, m.allfiles && off & 16 == 0, m.admin && off & 32 == 0);
         let spawn = m.spawn && off & 64 == 0;
-        if (m.desktop || m.launcher) && display && DISPLAY.call([0, 0, 0]).is_err() {
+        if (m.desktop || m.launcher || m.lockscreen) && display && DISPLAY.call([0, 0, 0]).is_err() {
             // (the session's console has not given the manager the display endpoint yet: the caller asks again; nothing of ours may take the slot it is going to be given in)
             return Err(E_FAILED);
         }
@@ -477,12 +477,12 @@ impl Mgr {
         match cmd.spawn() {
             Ok(c) => {
                 println!("[progmgr] {id}/{} started as task {}", a.name, c.id());
-                if (m.desktop && shell) || (m.launcher && display) {
+                if (m.desktop && shell) || ((m.launcher || m.lockscreen) && display) {
                     // the compositor gives the desktop role (taskbar, Start menu, the shell requests) or the launcher role (the home screen) only on the manager's word
-                    let role: u64 = if m.desktop { 1 } else { 2 };
-                    let r = DISPLAY.call([97 | role << 24 /* MGR_SET_ROLE: 1 desktop, 2 launcher */, c.id() as u64, 0]);
+                    let role: u64 = if m.desktop { 1 } else if m.launcher { 2 } else { 3 };
+                    let r = DISPLAY.call([97 | role << 24 /* MGR_SET_ROLE: 1 desktop, 2 launcher, 3 lock screen */, c.id() as u64, 0]);
                     let given = matches!(r, Ok(x) if x[0] == 0);
-                    println!("[progmgr] {id}: {} role {}", if m.desktop { "desktop" } else { "launcher" }, if given { "given" } else { "refused (no desktop is running the screen yet): asking again until it is" });
+                    println!("[progmgr] {id}: {} role {}", if m.desktop { "desktop" } else if m.launcher { "launcher" } else { "lockscreen" }, if given { "given" } else { "refused (no desktop is running the screen yet): asking again until it is" });
                     if !given {
                         // (a desktop that starts with the session is up a moment after its first program: the manager keeps asking, every half second, while that program lives)
                         self.role_wait.push((c.id() as u32, ticks() + 50, role));
