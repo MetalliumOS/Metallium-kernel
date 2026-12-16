@@ -25,6 +25,8 @@ const OP_STOP: u64 = 4;
 const OP_STATE: u64 = 5;
 const OP_FOREGROUND: u64 = 6;
 const OP_BACKGROUND: u64 = 7;
+const OP_SUSPEND: u64 = 16;
+const OP_RESUME: u64 = 17;
 const OP_LIST: u64 = 8;
 const OP_INFO: u64 = 10;
 const OP_SAVED: u64 = 11;
@@ -441,13 +443,26 @@ impl Mgr {
         }
     }
 
+    /// Ask a background UI ability to suspend (`ST_SUSPENDED`), or a suspended one to resume (into the background).
+    fn suspend(&mut self, id: &str, ab: usize, on: bool) -> u64 {
+        let Some(ix) = self.inst(id, ab) else { return E_STATE };
+        let (from, to) = if on { (ST_BACKGROUND, ST_SUSPENDED) } else { (ST_SUSPENDED, ST_BACKGROUND) };
+        if self.insts[ix].state != from || self.insts[ix].child.is_none() {
+            return E_STATE;
+        }
+        self.insts[ix].state = to;
+        self.set_state(self.insts[ix].entry, to);
+        OK
+    }
+
     fn switch(&mut self, id: &str, ab: usize, to: u32) -> u64 {
         let Some(m) = self.program(id) else { return E_NOAPP };
         if m.abilities.get(ab).map(|a| a.kind) != Some(Kind::Ui) {
             return E_REFUSED;
         }
         let Some(ix) = self.inst(id, ab) else { return E_STATE };
-        if !matches!(self.insts[ix].state, ST_FOREGROUND | ST_BACKGROUND) || self.insts[ix].child.is_none() {
+        // (a suspended ability is brought back by asking for the foreground or the background)
+        if !matches!(self.insts[ix].state, ST_FOREGROUND | ST_BACKGROUND | ST_SUSPENDED) || self.insts[ix].child.is_none() {
             return E_STATE;
         }
         if self.insts[ix].state == to {
@@ -548,6 +563,8 @@ impl Mgr {
             OP_STOP => [self.stop(&id, ab, now), 0, 0],
             OP_FOREGROUND => [self.switch(&id, ab, ST_FOREGROUND), 0, 0],
             OP_BACKGROUND => [self.switch(&id, ab, ST_BACKGROUND), 0, 0],
+            OP_SUSPEND | OP_RESUME if self.program(&id).map(|m| m.abilities.get(ab).map(|a| a.kind) == Some(Kind::Ui)) == Some(true) => [self.suspend(&id, ab, op == OP_SUSPEND), 0, 0],
+            OP_SUSPEND | OP_RESUME => [E_REFUSED, 0, 0],
             OP_STATE | OP_SAVED => {
                 if self.program(&id).is_none() {
                     return [E_NOAPP, 0, 0];

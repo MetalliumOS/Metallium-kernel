@@ -7,7 +7,7 @@
 //! (`WAIT_WORD` with a timeout) and calls the matching method of [`Ability`]. Nothing is polled between changes.
 //!
 //! Lifecycle: `on_create` (once; given what the previous instance saved if it was restarted) → `on_foreground` /
-//! `on_background` any number of times (UI abilities) → `on_destroy` (once, then the ability returns and ends). A service
+//! `on_background` any number of times (UI abilities), `on_suspend` / `on_resume` while in the background → `on_destroy` (once, then the ability returns and ends). A service
 //! ability never sees foreground or background. `on_tick` runs every `tick_interval()` ticks while the ability lives.
 //! An ability that does not leave within the grace period after `on_destroy` was requested is killed.
 use crate::sync::atomic::{AtomicU32, Ordering};
@@ -26,6 +26,8 @@ pub const ST_BACKGROUND: u32 = 3;
 pub const ST_DESTROYING: u32 = 4;
 /// Too many crashes: `progmgr` gave up.
 pub const ST_FAILED: u32 = 5;
+/// A background UI ability the manager has asked to be quiet (`on_suspend` ran): no ticks, no async work, until the manager resumes it. Cooperative: the program is not stopped by the kernel.
+pub const ST_SUSPENDED: u32 = 6;
 
 /// Board layout: `ENTRIES` entries of `ENTRY` bytes.
 pub const ENTRIES: usize = 16;
@@ -44,6 +46,10 @@ pub trait Ability {
     fn on_foreground(&mut self) {}
     fn on_background(&mut self) {}
     fn on_destroy(&mut self) {}
+    /// The manager suspends the (background) ability: release what is not needed, stop work. No `on_tick` and no async tasks run until `on_resume`.
+    fn on_suspend(&mut self) {}
+    /// Back from suspension (into the background, or straight to the foreground: `on_foreground` follows).
+    fn on_resume(&mut self) {}
     fn on_tick(&mut self) {}
     fn tick_interval(&self) -> u64 {
         10
@@ -82,6 +88,7 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
     crate::async_rt::set_wake_also(seq);
     a.on_create(restored);
     let mut shown = 0u32;
+    let mut suspended = false;
     let mut last_tick = crate::ticks();
     loop {
         if a.wants_exit() {
@@ -94,6 +101,19 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
                 a.on_destroy();
                 return 0;
             }
+            ST_SUSPENDED if !suspended => {
+                suspended = true;
+                a.on_suspend();
+            }
+            st @ (ST_FOREGROUND | ST_BACKGROUND) if suspended => {
+                suspended = false;
+                a.on_resume();
+                // (the manager resumes into the background, or straight to the foreground; either is reported once)
+                shown = st;
+                if st == ST_FOREGROUND {
+                    a.on_foreground();
+                }
+            }
             st @ (ST_FOREGROUND | ST_BACKGROUND) if st != shown => {
                 shown = st;
                 if st == ST_FOREGROUND {
@@ -105,6 +125,12 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
             _ => {}
         }
         // the application's own work (async tasks) runs before every sleep; the sleep ends at the next tick or the next timer, whichever is first
+        if suspended {
+            // nothing runs while suspended: sleep until the manager changes the state
+            wait_word(seq, s, 0);
+            last_tick = crate::ticks();
+            continue;
+        }
         let next_tick = last_tick + a.tick_interval().max(1);
         let wake = a.poll().map_or(next_tick, |d| d.min(next_tick));
         wait_word(seq, s, wake.saturating_sub(crate::ticks()).max(1));

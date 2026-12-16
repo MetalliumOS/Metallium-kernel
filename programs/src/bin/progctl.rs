@@ -14,6 +14,8 @@ const OP_STOP: u64 = 4;
 const OP_STATE: u64 = 5;
 const OP_FOREGROUND: u64 = 6;
 const OP_BACKGROUND: u64 = 7;
+const OP_SUSPEND: u64 = 16;
+const OP_RESUME: u64 = 17;
 const OP_LIST: u64 = 8;
 const OP_INFO: u64 = 10;
 const OP_SAVED: u64 = 11;
@@ -78,6 +80,7 @@ fn state_name(s: u64) -> &'static str {
 
 const FG: u64 = 2;
 const BG: u64 = 3;
+const SUSP: u64 = 6;
 
 program!("progctl", |c| {
     // manual use (from the shell: `program ...`): progctl install|uninstall|start|stop|foreground|background|state|info|list|available ID
@@ -155,6 +158,8 @@ program!("progctl", |c| {
             "stop" if need_id(id) => say("stop", ask(OP_STOP, 0, id)[0]),
             "foreground" | "fg" if need_id(id) => say("foreground", ask(OP_FOREGROUND, 0, id)[0]),
             "background" | "bg" if need_id(id) => say("background", ask(OP_BACKGROUND, 0, id)[0]),
+            "suspend" if need_id(id) => say("suspend", ask(OP_SUSPEND, 0, id)[0]),
+            "resume" if need_id(id) => say("resume", ask(OP_RESUME, 0, id)[0]),
             "state" if need_id(id) => {
                 let r = ask(OP_STATE, 0, id);
                 if r[0] != 0 {
@@ -250,6 +255,20 @@ program!("progctl", |c| {
     check("starting it again is refused", ask(OP_START, 0, "counter")[0] == 3, "");
     check("the manager moves it to the background and the ability is told (on_background)", ask(OP_BACKGROUND, 0, "counter")[0] == 0 && until(100, || saved("counter", 0).1 & 4 == 4) && state("counter", 0).state == BG, "");
     check("... and back to the foreground", ask(OP_FOREGROUND, 0, "counter")[0] == 0 && until(100, || state("counter", 0).state == FG), "");
+    // suspend and resume: the ability is told, does no work meanwhile, and carries on afterwards
+    let sus_refused_fg = ask(OP_SUSPEND, 0, "counter")[0] != 0; // (only a background ability can be suspended)
+    ask(OP_BACKGROUND, 0, "counter");
+    until(100, || state("counter", 0).state == BG);
+    let sus_ok = ask(OP_SUSPEND, 0, "counter")[0] == 0 && until(100, || saved("counter", 0).1 & 16 == 16) && state("counter", 0).state == SUSP;
+    let n_s = saved("counter", 0).0;
+    sleep(60);
+    let frozen = saved("counter", 0).0 == n_s;
+    check("a background ability can be suspended: it is told (on_suspend), its ticks stop, and a foreground one is refused", sus_refused_fg && sus_ok && frozen, &alloc::format!("(count {n_s} -> {})", saved("counter", 0).0));
+    let res_ok = ask(OP_RESUME, 0, "counter")[0] == 0 && until(100, || saved("counter", 0).1 & 32 == 32) && state("counter", 0).state == BG;
+    let n_r = saved("counter", 0).0;
+    let moving = until(100, || saved("counter", 0).0 > n_r);
+    check("... and resumed (on_resume, back in the background, ticking again); asking for the foreground of a suspended one resumes it too", res_ok && moving && ask(OP_SUSPEND, 0, "counter")[0] == 0 && ask(OP_FOREGROUND, 0, "counter")[0] == 0 && until(100, || state("counter", 0).state == FG), "");
+
     check("the ability's own work (on_tick) runs between lifecycle changes", until(200, || saved("counter", 0).0 > n0 + 3), &alloc::format!("(count {} -> {})", n0, saved("counter", 0).0));
 
     // ---- isolation: a crash is one program's problem ----
@@ -321,6 +340,13 @@ program!("progctl", |c| {
     let sn2 = ask(OP_START, 0, "notes");
     let answered_n2 = until(300, || state("notes", 0).running && saved("notes", 0).1 == 0xFEED);
     let (note, prefs) = (fs::read("/data/programdata/notes/note").unwrap_or_default(), fs::read("/data/programdata/notes/preferences").unwrap_or_default());
+    let restored_ok = until(300, || saved("notes", 0).0 == 0x3FF);
+    check("... the state it saved at the end (save_state) is handed back to the next instance (restore_state)", restored_ok, &alloc::format!("(answer {:#x} of 0x3ff)", saved("notes", 0).0));
+    ask(OP_BACKGROUND, 0, "notes");
+    until(100, || state("notes", 0).state == BG);
+    let ns = ask(OP_SUSPEND, 0, "notes")[0] == 0 && until(100, || saved("notes", 0).0 & 1024 == 1024);
+    ask(OP_RESUME, 0, "notes");
+    check("an SDK application is told when it is suspended (on_suspend) and resumed", ns && until(100, || state("notes", 0).state == BG), "");
     check("... what it stored is where the manager keeps the program's directory, and survives a restart (the launch counter went from 1 to 2)", sn2[0] == 0 && answered_n2 && note == b"remember the milk" && prefs == b"launches=2\n", &alloc::format!("(prefs {:?})", core::str::from_utf8(&prefs).unwrap_or("?")));
     check("uninstalling a program removes its data", ask(OP_UNINSTALL, 0, "fsa")[0] == 0 && fs::read_dir("/data/programdata/fsa").is_err() && fs::read("/data/programdata/fsb/note.txt").is_ok(), "");
 

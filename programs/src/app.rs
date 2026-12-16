@@ -8,7 +8,9 @@
 //! * [`AppContext::identity`], [`AppContext::lifecycle`], [`AppContext::api_level`];
 //! * [`AppContext::storage`]: named byte blobs in the application's private directory (`/data`, which is the application's own: the manager's file session is scoped to it);
 //! * [`AppContext::preferences`]: small text settings kept in one of those blobs;
-//! * [`AppContext::save_state`] / [`AppContext::restored_state`]: two words that the manager keeps for the next instance after a crash.
+//! * [`AppContext::save_state`] / [`AppContext::restored_state`]: two words that the manager keeps for the next instance after a crash;
+//! * state restoration: an application that implements `save_state` / `restore_state` gets its bytes written to the storage when it goes to the background, is suspended or ends, and
+//!   handed back after the next `on_create` (also after a crash that came after one of those points).
 //!
 //! Applications need the `files` permission in their manifest to use storage and preferences.
 use crate::ability::{self, Ability};
@@ -26,6 +28,8 @@ pub enum State {
     Created,
     Foreground,
     Background,
+    /// Suspended by the manager (`on_suspend` ran, `on_resume` has not).
+    Suspended,
     /// `on_destroy` is running.
     Destroying,
 }
@@ -51,8 +55,11 @@ pub enum StorageError {
 #[derive(Clone, Copy)]
 pub struct Storage(());
 
+/// The blob the runtime keeps the application's saved state in (names starting with `_` are reserved for the runtime).
+const STATE_BLOB: &str = "_state";
+
 fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 48 && !name.starts_with('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+    !name.is_empty() && !name.starts_with('_') && name.len() <= 48 && !name.starts_with('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
 }
 
 impl Storage {
@@ -84,7 +91,7 @@ impl Storage {
     }
     /// The names of all blobs.
     pub fn list(&self) -> Result<Vec<String>, StorageError> {
-        crate::fs::read_dir("/data").map(|l| l.into_iter().map(|e| e.name).collect()).map_err(|_| StorageError::Io)
+        crate::fs::read_dir("/data").map(|l| l.into_iter().map(|e| e.name).filter(|n| !n.starts_with('_')).collect()).map_err(|_| StorageError::Io)
     }
     /// Everything saved so far is on the storage when this returns.
     pub fn flush(&self) -> Result<(), StorageError> {
@@ -163,6 +170,22 @@ impl AppContext {
     pub fn preferences(&self) -> Preferences {
         Preferences(())
     }
+    fn keep_state(&self, bytes: Option<Vec<u8>>) {
+        let p = alloc::format!("/data/{STATE_BLOB}");
+        match bytes {
+            Some(b) => {
+                let _ = crate::fs::write(&p, &b);
+            }
+            None => {
+                if crate::fs::exists(&p) {
+                    let _ = crate::fs::remove_file(&p);
+                }
+            }
+        }
+    }
+    fn kept_state(&self) -> Option<Vec<u8>> {
+        crate::fs::read(&alloc::format!("/data/{STATE_BLOB}")).ok()
+    }
     /// Start an async task (`async_rt`): it runs between the callbacks, on the application's thread, and the application sleeps while no task is ready. See `async_rt::spawn`.
     pub fn spawn<F, T>(&self, f: F) -> crate::async_rt::JoinHandle<T>
     where
@@ -186,7 +209,17 @@ pub trait UIAbility {
     fn on_create(&mut self, _ctx: &AppContext) {}
     fn on_foreground(&mut self, _ctx: &AppContext) {}
     fn on_background(&mut self, _ctx: &AppContext) {}
+    /// The manager suspends the (background) application: release what is not needed and stop work; no `on_tick` and no async task runs until `on_resume`.
+    fn on_suspend(&mut self, _ctx: &AppContext) {}
+    /// Back from suspension, into the background or straight to the foreground (`on_foreground` follows then).
+    fn on_resume(&mut self, _ctx: &AppContext) {}
     fn on_destroy(&mut self, _ctx: &AppContext) {}
+    /// The bytes to keep for the next instance: asked when the application goes to the background, is suspended and ends. `None` keeps nothing (and removes what was kept).
+    fn save_state(&mut self, _ctx: &AppContext) -> Option<Vec<u8>> {
+        None
+    }
+    /// What `save_state` last returned, handed over right after `on_create` when there is something (a restart, or after a crash that came after a save point).
+    fn restore_state(&mut self, _ctx: &AppContext, _state: &[u8]) {}
     /// Every `tick_interval()` ticks (100 per second) while nothing else happens.
     fn on_tick(&mut self, _ctx: &AppContext) {}
     fn tick_interval(&self) -> u64 {
@@ -202,6 +235,12 @@ pub trait UIAbility {
 pub trait ServiceAbility {
     fn on_create(&mut self, _ctx: &AppContext) {}
     fn on_destroy(&mut self, _ctx: &AppContext) {}
+    /// As `UIAbility::save_state`: asked when the service ends.
+    fn save_state(&mut self, _ctx: &AppContext) -> Option<Vec<u8>> {
+        None
+    }
+    /// As `UIAbility::restore_state`.
+    fn restore_state(&mut self, _ctx: &AppContext, _state: &[u8]) {}
     fn on_tick(&mut self, _ctx: &AppContext) {}
     fn tick_interval(&self) -> u64 {
         10
@@ -238,6 +277,19 @@ impl<A: UIAbility> Ability for UiAdapter<A> {
     fn on_create(&mut self, restored: Option<(u64, u64)>) {
         self.ctx.restored.set(restored);
         self.app.on_create(&self.ctx);
+        if let Some(b) = self.ctx.kept_state() {
+            self.app.restore_state(&self.ctx, &b);
+        }
+    }
+    fn on_suspend(&mut self) {
+        self.ctx.state.set(State::Suspended);
+        self.app.on_suspend(&self.ctx);
+        let b = self.app.save_state(&self.ctx);
+        self.ctx.keep_state(b);
+    }
+    fn on_resume(&mut self) {
+        self.ctx.state.set(State::Background);
+        self.app.on_resume(&self.ctx);
     }
     fn on_foreground(&mut self) {
         self.ctx.state.set(State::Foreground);
@@ -246,10 +298,14 @@ impl<A: UIAbility> Ability for UiAdapter<A> {
     fn on_background(&mut self) {
         self.ctx.state.set(State::Background);
         self.app.on_background(&self.ctx);
+        let b = self.app.save_state(&self.ctx);
+        self.ctx.keep_state(b);
     }
     fn on_destroy(&mut self) {
         self.ctx.state.set(State::Destroying);
         self.app.on_destroy(&self.ctx);
+        let b = self.app.save_state(&self.ctx);
+        self.ctx.keep_state(b);
     }
     fn on_tick(&mut self) {
         self.app.on_tick(&self.ctx);
@@ -269,10 +325,15 @@ impl<A: ServiceAbility> Ability for ServiceAdapter<A> {
     fn on_create(&mut self, restored: Option<(u64, u64)>) {
         self.ctx.restored.set(restored);
         self.app.on_create(&self.ctx);
+        if let Some(b) = self.ctx.kept_state() {
+            self.app.restore_state(&self.ctx, &b);
+        }
     }
     fn on_destroy(&mut self) {
         self.ctx.state.set(State::Destroying);
         self.app.on_destroy(&self.ctx);
+        let b = self.app.save_state(&self.ctx);
+        self.ctx.keep_state(b);
     }
     fn on_tick(&mut self) {
         self.app.on_tick(&self.ctx);

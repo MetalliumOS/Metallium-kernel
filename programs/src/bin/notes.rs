@@ -10,9 +10,11 @@ use metallium_programs::*;
 //   3 the API level is the SDK's                         4 a storage name that leaves the directory is refused
 //   5 the lifecycle was Created in on_create             6 on_foreground ran                    7 the lifecycle was Foreground there
 //   8 the launch counter in the preferences is at least 1 (it counts starts of the application)
+//   9 `restore_state` handed back the state the previous instance saved (only from the second start on)   10 `on_suspend` ran (word 1 is saved again then)
 #[derive(Default)]
 struct Notes {
     bits: u64,
+    launches: u64,
 }
 
 impl UIAbility for Notes {
@@ -23,6 +25,7 @@ impl UIAbility for Notes {
         }
         let p = ctx.preferences();
         let n = p.get("launches").ok().flatten().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) + 1;
+        self.launches = n;
         if p.set("launches", &alloc::format!("{n}")).is_ok() && p.get("launches") == Ok(Some(alloc::format!("{n}"))) {
             self.bits |= 2;
         }
@@ -49,8 +52,21 @@ impl UIAbility for Notes {
         }
         ctx.save_state(self.bits, 0xFEED);
     }
+    fn on_suspend(&mut self, ctx: &AppContext) {
+        self.bits |= 1024;
+        ctx.save_state(self.bits, 0xFEED);
+    }
     fn on_destroy(&mut self, ctx: &AppContext) {
         let _ = ctx.storage().flush();
+    }
+    fn save_state(&mut self, _ctx: &AppContext) -> Option<alloc::vec::Vec<u8>> {
+        Some(alloc::format!("launch={}", self.launches).into_bytes())
+    }
+    fn restore_state(&mut self, _ctx: &AppContext, state: &[u8]) {
+        // (the previous instance saved "launch=<its number>": this one is the next)
+        if state == alloc::format!("launch={}", self.launches - 1).as_bytes() {
+            self.bits |= 512;
+        }
     }
 }
 
