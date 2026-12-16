@@ -86,7 +86,7 @@ DESKTOP_FLAGS := --cfg desktop --extern metallium_desktop_boot=$(DESKTOP_OUT)/li
 ifneq ($(wildcard $(DESKTOP_DIR)/os/Cargo.toml),)
 DESKTOP_PKG := $(DESKTOP_DIR)/target-metallium-os/pkg
 export METALLIUM_EXTRA_PACKAGES := $(DESKTOP_PKG)
-DESKTOP_PIE := -C relocation-model=pic -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=-znorelro
+DESKTOP_PIE := -C relocation-model=pic -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=-znorelro --cfg getrandom_backend="custom"
 desktop-programs:
 	cp $(DESKTOP_DIR)/os/Cargo.lock $(DESKTOP_DIR)/os/Cargo.lock.metallium-os-bak 2>/dev/null || true
 	cd $(DESKTOP_DIR)/os && METALLIUM_OS_DIR=$(CURDIR) RUSTFLAGS='$(DESKTOP_PIE) -Zembed-metadata=yes' cargo build --release --target $(TARGET) --target-dir ../target-metallium-os-programs \
