@@ -1749,32 +1749,55 @@ pub fn program() -> ! {
     });
     println!("[program] TEST file size is bounded (seek past the limit {big:?}, write past it {wr:?}): {}", verdict(big == Err(EINVAL as i64) && wr == Err(ENOSPC as i64)));
 
-    // system-image runs: a sequential read is served from runs, and must give the same bytes as reads that start anywhere, in any order, over two files
-    let (a, b) = (v.read_file("/system/usr/share/lorem.txt"), v.read_file("/system/bin/hello"));
-    let ok = match (&a, &b) {
-        (Ok(a), Ok(b)) if a.len() > 40_000 && b.len() > 8_000 => {
-            let mut good = true;
-            // out of order, one chunk at a time, alternating between the two files (each chunk a different size, some across a run's end)
-            let (fa, fb) = (v.open("/system/usr/share/lorem.txt", O_READ), v.open("/system/bin/hello", O_READ));
-            if let (Ok(fa), Ok(fb)) = (fa, fb) {
-                let mut buf = vec![0u8; 5000];
-                for (i, &at) in [100_007usize, 3, 3_840, 20_000, 19_000, 8_000, 40_000 - 11].iter().enumerate() {
-                    let n = 700 + i * 650;
-                    let (f, data) = if i % 2 == 0 { (fa, a) } else { (fb, b) };
-                    let at = at.min(data.len().saturating_sub(n));
-                    good &= v.seek(f, at as u64).is_ok();
-                    good &= matches!(v.read(f, &mut buf[..n]), Ok(m) if m == n && buf[..n] == data[at..at + n]);
+    // system-image runs: a sequential read is served from runs, and must give the same bytes as reads that start anywhere, in any order, over two files.
+    // (The conductor runs its crash tests at the same time as this task: when the file server is killed in the middle of an attempt, the descriptors are gone and the attempt reads
+    // `EBADF`. That is the crash test's doing, not the runs': the attempt is made again, up to three times; a wrong byte fails every attempt.)
+    let mut attempts = 0;
+    let mut sizes = (0, 0);
+    let ok = loop {
+        attempts += 1;
+        let (a, b) = (v.read_file("/system/usr/share/lorem.txt"), v.read_file("/system/bin/hello"));
+        sizes = (a.as_ref().map_or(0, |x| x.len()), b.as_ref().map_or(0, |x| x.len()));
+        let mut stale = a.as_ref().err() == Some(&(EBADF as i64)) || b.as_ref().err() == Some(&(EBADF as i64));
+        let ok = match (&a, &b) {
+            (Ok(a), Ok(b)) if a.len() > 40_000 && b.len() > 8_000 => {
+                let mut good = true;
+                // out of order, one chunk at a time, alternating between the two files (each chunk a different size, some across a run's end)
+                let (fa, fb) = (v.open("/system/usr/share/lorem.txt", O_READ), v.open("/system/bin/hello", O_READ));
+                if let (Ok(fa), Ok(fb)) = (fa, fb) {
+                    let mut buf = vec![0u8; 5000];
+                    for (i, &at) in [100_007usize, 3, 3_840, 20_000, 19_000, 8_000, 40_000 - 11].iter().enumerate() {
+                        let n = 700 + i * 650;
+                        let (f, data) = if i % 2 == 0 { (fa, a) } else { (fb, b) };
+                        let at = at.min(data.len().saturating_sub(n));
+                        let sk = v.seek(f, at as u64).is_ok();
+                        let rd = v.read(f, &mut buf[..n]);
+                        let same = matches!(rd, Ok(m) if m == n && buf[..n] == data[at..at + n]);
+                        stale |= rd == Err(EBADF as i64);
+                        if !(sk && same) {
+                            println!("[program] system-image runs: chunk {i} ({} at {at}, {n} bytes) failed: seek ok {sk}, read {:?}", if i % 2 == 0 { "lorem" } else { "hello" }, rd.as_ref().map(|m| *m));
+                        }
+                        good &= sk && same;
+                    }
+                    let _ = (v.close(fa), v.close(fb));
+                } else {
+                    stale |= fa.as_ref().err() == Some(&(EBADF as i64)) || fb.as_ref().err() == Some(&(EBADF as i64));
+                    good = false;
                 }
-                let _ = (v.close(fa), v.close(fb));
-            } else {
-                good = false;
+                // and again whole, which now finds runs left over from the loop above
+                let (a2, b2) = (v.read_file("/system/usr/share/lorem.txt"), v.read_file("/system/bin/hello"));
+                stale |= a2.as_ref().err() == Some(&(EBADF as i64)) || b2.as_ref().err() == Some(&(EBADF as i64));
+                good && a2.as_ref() == Ok(a) && b2.as_ref() == Ok(b)
             }
-            // and again whole, which now finds runs left over from the loop above
-            good && v.read_file("/system/usr/share/lorem.txt").as_ref() == Ok(a) && v.read_file("/system/bin/hello").as_ref() == Ok(b)
+            _ => false,
+        };
+        if ok || !stale || attempts >= 3 {
+            break ok;
         }
-        _ => false,
+        println!("[program] system-image runs: the file server was restarted during attempt {attempts} (descriptor gone): again");
+        sleep(20);
     };
-    println!("[program] TEST system-image runs give the same bytes as plain reads (lorem {} bytes, hello {} bytes): {}", a.as_ref().map_or(0, |x| x.len()), b.as_ref().map_or(0, |x| x.len()), verdict(ok));
+    println!("[program] TEST system-image runs give the same bytes as plain reads (lorem {} bytes, hello {} bytes, {attempts} attempt(s)): {}", sizes.0, sizes.1, verdict(ok));
 
     let r = v.write_file("/system/hack.txt", b"x");
     println!("[program] TEST /system rejects writes ({r:?}): {}", verdict(r == Err(EROFS as i64)));
