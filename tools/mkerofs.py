@@ -2,6 +2,7 @@
 """Minimal EROFS image builder (uncompressed, 4 KiB blocks, compact inodes,
 flat-plain layout). Written from the public format description; the Rust
 reader in libs/metallium-erofs is the independent check (see `make erofs-check`)."""
+import os
 import struct
 
 BLK = 4096
@@ -110,5 +111,10 @@ def system_tree():
     tree["etc"]["program-policy"] = mkmap.program_policy().encode()
     if mkmap.extra_defaults():
         tree["etc"]["program-defaults"] = mkmap.extra_defaults().encode()  # what a desktop installs and starts by default
+    # a desktop's data files (wallpapers and the like): `<METALLIUM_EXTRA_PACKAGES>/share/*` appear as /system/usr/share/desktop/*, readable by programs with the files permission
+    extra = os.environ.get("METALLIUM_EXTRA_PACKAGES")
+    share = os.path.join(extra, "share") if extra else None
+    if share and os.path.isdir(share):
+        tree["usr"]["share"]["desktop"] = {n: open(os.path.join(share, n), "rb").read() for n in sorted(os.listdir(share)) if os.path.isfile(os.path.join(share, n))}
     tree["usr"]["programs"] = mkmap.packages()  # Metal Program Packages for the program manager (see docs/PROGRAMS.md)
     return tree

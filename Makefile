@@ -108,6 +108,7 @@ desktop-programs:
 	for n in $(FP_DESKTOP_PROGRAMS); do cp $(DESKTOP_DIR)/target-metallium-os-programs-fp/$(FP_TARGET)/release/$$n $(DESKTOP_PKG)/bin/$$n.pie; done
 	cp $(DESKTOP_DIR)/os/packages/*.manifest $(DESKTOP_PKG)/packages/
 	cp $(DESKTOP_DIR)/os/defaults $(DESKTOP_PKG)/defaults
+	if [ -d $(DESKTOP_DIR)/os/share ]; then cp -r $(DESKTOP_DIR)/os/share $(DESKTOP_PKG)/share; fi
 disk: desktop-programs
 endif
 

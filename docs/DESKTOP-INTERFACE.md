@@ -51,6 +51,7 @@ A desktop brings its programs as packages, installed by default (Eclipse-shell b
   `os/packages/<id>.manifest` for each package, and `os/defaults`.
 - `make disk DESKTOP=<path>` builds them as position-independent programs (`METALLIUM_OS_DIR` names this checkout, for the linker script), and
   `tools/mkmap.py` signs the packages with the dev key and puts them in `/system/usr/programs` (`METALLIUM_EXTRA_PACKAGES`).
+- `os/share/*` (optional) are data files such as wallpapers: they appear as `/system/usr/share/desktop/<name>` in the system image, readable by programs with `permission = files`. (Keep big data out of the program binaries: the program manager reads a whole package into memory to start it.)
 - `os/defaults` becomes `/system/etc/program-defaults`: one program id a line, `id autostart` to start it too. The program manager installs each
   on first start (a note in `/data/programs`, not a copy) and starts the `autostart` ones. A default program the user uninstalls stays uninstalled
   (a `.gone` note).

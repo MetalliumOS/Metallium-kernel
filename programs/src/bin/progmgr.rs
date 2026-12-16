@@ -165,6 +165,8 @@ struct Mgr {
     services: Vec<Svc>,
     /// Messages being built (`msg.rs`): the calling task, and what its parts have put together so far.
     drafts: Vec<(u64, Draft)>,
+    /// Desktop-role programs the compositor has not accepted yet: their task, and when to ask again.
+    role_wait: Vec<(u32, u64)>,
     /// The notifications, the page the shade reads them from (and the slot to give it away from), how many were ever posted, and the programs the user has switched off.
     notifs: Vec<Notif>,
     nboard: *mut u8,
@@ -429,6 +431,10 @@ impl Mgr {
         self.insts[ix].off = off;
         let (files, network, display, shell, allfiles, admin) = (m.files && off & 1 == 0, m.network && off & 2 == 0, m.display && off & 4 == 0, m.shell && off & 8 == 0, m.allfiles && off & 16 == 0, m.admin && off & 32 == 0);
         let spawn = m.spawn && off & 64 == 0;
+        if m.desktop && display && DISPLAY.call([0, 0, 0]).is_err() {
+            // (the session's console has not given the manager the display endpoint yet: the caller asks again; nothing of ours may take the slot it is going to be given in)
+            return Err(E_FAILED);
+        }
         let mut cmd = Command::new(&a.name);
         if files && !allfiles {
             // the program's own directory is all of /data to it: made now, entered before the program runs its first instruction
@@ -460,7 +466,7 @@ impl Mgr {
         if shell {
             // a shell client (the taskbar) may start and stop programs like the terminal does: it gets a send-only copy of the control endpoint
             cmd.give(CTL.0 as u8, SHELL_CTL_SLOT, 1 /* send */);
-            if !admin {
+            if !admin && self.ensure_nboard() {
                 cmd.give(self.nboard_slot as u8, NOTIF_SLOT as u8, 8 /* map, not write */); // (the notification board, to read: slot 4 is the administrator's)
             }
         }
@@ -474,7 +480,12 @@ impl Mgr {
                 if m.desktop && shell {
                     // the compositor gives the desktop role (taskbar, Start menu, the shell requests) only on the manager's word
                     let r = DISPLAY.call([97 | 1 << 24 /* MGR_SET_ROLE, role desktop */, c.id() as u64, 0]);
-                    println!("[progmgr] {id}: desktop role {}", if matches!(r, Ok(x) if x[0] == 0) { "given" } else { "refused (no desktop is running the screen?)" });
+                    let given = matches!(r, Ok(x) if x[0] == 0);
+                    println!("[progmgr] {id}: desktop role {}", if given { "given" } else { "refused (no desktop is running the screen yet): asking again until it is" });
+                    if !given {
+                        // (a desktop that starts with the session is up a moment after its first program: the manager keeps asking, every half second, while that program lives)
+                        self.role_wait.push((c.id() as u32, ticks() + 50));
+                    }
                 }
                 self.insts[ix].child = Some(c);
                 Ok(())
@@ -813,8 +824,27 @@ impl Mgr {
 
     // ---- notifications (notifications.rs) ----
 
+    /// The notification board is made when it is first needed, not at the start: the console of a session puts the display endpoint into the manager's slot 3 a moment
+    /// after the manager starts, and that slot must still be free (a desktop's own programs have to wait for the display anyway).
+    fn ensure_nboard(&mut self) -> bool {
+        if !self.nboard.is_null() {
+            return true;
+        }
+        let slot = shm_create(1);
+        let base = if slot >= 0 { map_anywhere(slot as u64, true) } else { slot };
+        if base < 0 {
+            return false;
+        }
+        self.nboard = base as usize as *mut u8;
+        self.nboard_slot = slot as u64;
+        true
+    }
+
     /// Write the notifications into the page the shade reads: most important first, the newest first among equals. The sequence number is odd while it is written.
     fn publish_notifs(&mut self) {
+        if !self.ensure_nboard() {
+            return;
+        }
         self.notifs.sort_by(|a, b| b.prio.cmp(&a.prio).then(b.seq.cmp(&a.seq)));
         // SAFETY: `nboard` is one mapped, writable page of 4096 bytes; the header and `NB_MAX` records fit (checked in `msg`); only the manager writes it.
         let page = unsafe { core::slice::from_raw_parts_mut(self.nboard, 4096) };
@@ -1167,6 +1197,26 @@ impl Mgr {
     }
 
     fn supervise(&mut self, now: u64) {
+        let mut i = 0;
+        while i < self.role_wait.len() {
+            let (task, at) = self.role_wait[i];
+            if !self.insts.iter().any(|x| x.child.as_ref().is_some_and(|c| c.id() as u32 == task)) {
+                self.role_wait.remove(i); // (it ended)
+            } else if now >= at {
+                match DISPLAY.call([97 | 1 << 24, task as u64, 0]) {
+                    Ok(x) if x[0] == 0 => {
+                        println!("[progmgr] desktop role given (task {task})");
+                        self.role_wait.remove(i);
+                    }
+                    _ => {
+                        self.role_wait[i].1 = now + 50;
+                        i += 1;
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
         for ix in 0..self.insts.len() {
             if self.insts[ix].mail_busy || !self.insts[ix].inbox.is_empty() {
                 self.pump(ix); // (a mailbox that waited too long is freed; an intent for an ability that has just started is delivered)
@@ -1236,9 +1286,7 @@ program!("progmgr", |_c| {
     let board_slot = shm_create(1);
     let program_ep = Endpoint::create(FACTORY);
     let base = if board_slot >= 0 { map_anywhere(board_slot as u64, true) } else { board_slot };
-    let nslot = shm_create(1);
-    let nbase = if nslot >= 0 { map_anywhere(nslot as u64, true) } else { nslot };
-    let (Ok(program_ep), true, true) = (program_ep, base >= 0, nbase >= 0) else {
+    let (Ok(program_ep), true) = (program_ep, base >= 0) else {
         println!("[progmgr] cannot set up (board {board_slot}, mapping {base})");
         return 1;
     };
@@ -1247,7 +1295,7 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), notifs: Vec::new(), nboard: nbase as usize as *mut u8, nboard_slot: nslot as u64, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), keys, policy };
+    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // the installed programs are the packages in /data/programs
     if let Ok(list) = fs::read_dir("/data/programs") {
@@ -1274,12 +1322,31 @@ program!("progmgr", |_c| {
         }
     }
     println!("[progmgr] ready, {} programs installed", m.programs.len());
+    // (a program that needs the display cannot start before the session's console has put the display endpoint into the manager's table, which happens a moment after the
+    // manager is up: one that does not start is tried again every second for two minutes)
+    let mut pending: Vec<String> = Vec::new();
     for id in autostart {
         let r = m.start(&id, 0, 0);
-        println!("[progmgr] autostart {id}: {}", if r[0] == OK { "started" } else { "not started" });
+        println!("[progmgr] autostart {id}: {}", if r[0] == OK { "started" } else { "not started yet" });
+        if r[0] != OK && r[0] != E_STATE {
+            pending.push(id);
+        }
     }
+    let (mut retry_at, retry_until) = (ticks() + 100, ticks() + 12_000);
     loop {
         let now = ticks();
+        if !pending.is_empty() && now >= retry_at {
+            retry_at = now + 100;
+            let ids = core::mem::take(&mut pending);
+            for id in ids {
+                let r = m.start(&id, 0, 0);
+                if r[0] == OK {
+                    println!("[progmgr] autostart {id}: started");
+                } else if r[0] != E_STATE && now < retry_until {
+                    pending.push(id);
+                }
+            }
+        }
         loop {
             match CTL.try_recv() {
                 Ok(Some(r)) => {
