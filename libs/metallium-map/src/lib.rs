@@ -27,6 +27,7 @@
 //! quota      = 12                 # files and directories the program may have in its own directory, 1..=1024 (default 12)
 //! class      = interactive        # interactive | background | heavy
 //! role = desktop                  # the desktop's main program: the manager gives the compositor its role; implies shell
+//! role = launcher                 # the home screen: wallpaper and home windows under the apps; implies display (not shell)
 //! permission = files              # files | network | display | shell | allfiles | admin | spawn | notifications (repeatable)
 //! spawn_pages = 4096               # with `spawn`: pages the program may hand down to the programs it starts (default 4096, max 16384)
 //! ability    = main ui bin/counter.pie     # name, kind (ui | service), entry file in the package
@@ -183,6 +184,8 @@ pub struct Manifest {
     pub spawn_pages: u32,
     /// `role = desktop`: the program is the desktop's main program; the manager tells the compositor so after it starts it.
     pub desktop: bool,
+    /// `role = launcher`: the program is the home screen (wallpaper and the home screen's windows); the manager tells the compositor so after it starts it. Needs the display, not the shell.
+    pub launcher: bool,
     /// The services it provides (at most `MAX_PROVIDES`): it gets an endpoint factory to make the endpoint it registers.
     pub provides: Vec<ServiceRef>,
     /// The services it may connect to (at most `MAX_USES`).
@@ -252,6 +255,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
         spawn: false,
         spawn_pages: 0,
         desktop: false,
+        launcher: false,
         provides: Vec::new(),
         uses: Vec::new(),
         notifications: false,
@@ -352,6 +356,10 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
             },
             // (a desktop is a shell client: it needs the display and the control endpoint)
             "role" => match v {
+                "launcher" => {
+                    m.launcher = true;
+                    m.display = true;
+                }
                 "desktop" => {
                     m.desktop = true;
                     m.shell = true;

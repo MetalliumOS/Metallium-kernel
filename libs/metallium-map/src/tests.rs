@@ -285,6 +285,8 @@ fn role_desktop_makes_a_shell_client_and_only_that_role_exists() {
     let m = parse_manifest(&std::format!("{base}role = desktop\n")).unwrap();
     assert!(m.desktop && m.shell && m.display, "a desktop is a shell client with the display");
     assert!(!parse_manifest(base).unwrap().desktop, "no role, no desktop");
+    let l = parse_manifest(&std::format!("{base}role = launcher\n")).unwrap();
+    assert!(l.launcher && l.display && !l.shell && !l.desktop, "a launcher has the display, not the shell");
     assert!(parse_manifest(&std::format!("{base}role = panel\n")).is_err(), "unknown role");
     assert!(parse_manifest(&std::format!("{base}role = desktop\nrole = desktop\n")).is_err(), "role twice");
 }
