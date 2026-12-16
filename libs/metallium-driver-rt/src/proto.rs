@@ -123,8 +123,9 @@ pub mod gpu {
     /// No colour fringe, bright rim line or sharp-to-blurred fade (a client that wants them draws the pane itself). Replies as `GPU_FILL`: 0 done (the buffer holds the pane and the CPU may read it at once),
     /// 2 not acceptable, 1 the driver cannot (no GPU, a pane too big for its picture memory, or the GPU did not finish).
     pub const GPU_GLASS: u64 = 46;
-    /// Keep a finished picture on the GPU and draw parts of it later. `w0` = op | buffer << 8 | sub-op << 16; `w1` = the rectangle (x, y, w, h as 16-bit fields). Sub-op 0: the rectangle of the buffer
-    /// (at most 2700000 pixels) is kept, replacing the one kept before. Sub-op 1: the rectangle, which must lie inside the one kept, is drawn onto the buffer from it. Replies as `GPU_GLASS`.
+    /// Keep finished pictures on the GPU (up to 6, in numbered slots) and draw parts of them later. `w0` = op | buffer << 8 | sub-op << 16 | slot << 24; `w1` = a rectangle (x, y, w, h as 16-bit fields).
+    /// Sub-op 0: the rectangle of the buffer (at most 2700000 pixels) is kept in the slot, replacing what it held. Sub-op 1: the rectangle `w1` of the screen is drawn onto the buffer from the slot's picture,
+    /// from the place `w2` (sx | sy << 16, picture coordinates). Replies as `GPU_GLASS`, and 3: done, but keeping a picture of another size than the slot's made the GPU drop the other slots' pictures.
     pub const GPU_LAYER: u64 = 47;
     /// The version of this module's protocol: bumped when an op or a field changes meaning in a way an older client or driver would misread. (`GPU_FENCE` and `PRESENT_ASYNC` are
     /// additions that an older driver answers as an unknown op or ignores: a client finds out from the reply, so the version did not change.)
