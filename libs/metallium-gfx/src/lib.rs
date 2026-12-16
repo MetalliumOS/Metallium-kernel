@@ -429,14 +429,34 @@ impl<'a> Canvas<'a> {
             let alpha = alpha.min(255);
             let (left_end, right_start) = ((r.x + radius).clamp(vis.x, vis.right()), (r.right() - radius).clamp(vis.x, vis.right()));
             let (left_end, right_start) = (left_end.min(right_start.max(left_end)), right_start.max(left_end));
-            for x in (vis.x..left_end).chain(right_start..vis.right()) {
-                let edge = (x - r.x).min(r.right() - 1 - x);
-                let cov = corner_cov(radius, edge, band);
-                if cov != 0 {
-                    let a = cov * alpha / 255;
-                    let p = self.at(x, y);
-                    *p = blend(*p, color, a);
+            // coverage only grows from the edge inwards: once a pixel is fully covered, the rest of the corner's span is, and is blended as a run
+            let mut x = vis.x;
+            while x < left_end {
+                let cov = corner_cov(radius, x - r.x, band);
+                if cov == 255 {
+                    let o = (y * self.stride + x) as usize;
+                    blend_row(&mut self.px[o..o + (left_end - x) as usize], color, alpha);
+                    break;
                 }
+                if cov != 0 {
+                    let p = self.at(x, y);
+                    *p = blend(*p, color, cov * alpha / 255);
+                }
+                x += 1;
+            }
+            let mut x = vis.right() - 1;
+            while x >= right_start {
+                let cov = corner_cov(radius, r.right() - 1 - x, band);
+                if cov == 255 {
+                    let o = (y * self.stride + right_start) as usize;
+                    blend_row(&mut self.px[o..o + (x + 1 - right_start) as usize], color, alpha);
+                    break;
+                }
+                if cov != 0 {
+                    let p = self.at(x, y);
+                    *p = blend(*p, color, cov * alpha / 255);
+                }
+                x -= 1;
             }
             if left_end < right_start {
                 let o = (y * self.stride + left_end) as usize;
