@@ -188,7 +188,7 @@ program!("progctl", |c| {
 
     // The data partition outlives a boot (and `make test` boots several times on one disk image): start from nothing, and
     // leave nothing (the programs are uninstalled at the end, which removes their directories).
-    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq"];
+    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes"];
     for id in ids {
         ask(OP_STOP, 0, id);
     }
@@ -301,6 +301,18 @@ program!("progctl", |c| {
     let aq = saved("fsq", 0).0;
     let fsq_files = fs::read_dir("/data/programdata/fsq").map(|l| l.len()).unwrap_or(0);
     check("a manifest's `quota` raises the entry limit of the program's directory (all 40 files fit where the default holds 12)", sq[0] == 0 && answered_q && aq == 0x3FF && fsq_files >= 41, &alloc::format!("(answer {aq:#x}, {fsq_files} entries)"));
+
+    // ---- the application SDK (programs/src/app.rs): an application that uses AppContext ----
+    let sn = ask(OP_START, 0, "notes");
+    let answered_n = until(300, || saved("notes", 0).1 == 0xFEED);
+    let an = saved("notes", 0).0;
+    check("an application written for the SDK (UIAbility, AppContext) runs under the manager: identity, API level, lifecycle, private storage and preferences work, bad names are refused", sn[0] == 0 && answered_n && an == 0x1FF, &alloc::format!("(answer {an:#x} of 0x1ff)"));
+    ask(OP_STOP, 0, "notes");
+    until(300, || !state("notes", 0).running);
+    let sn2 = ask(OP_START, 0, "notes");
+    let answered_n2 = until(300, || state("notes", 0).running && saved("notes", 0).1 == 0xFEED);
+    let (note, prefs) = (fs::read("/data/programdata/notes/note").unwrap_or_default(), fs::read("/data/programdata/notes/preferences").unwrap_or_default());
+    check("... what it stored is where the manager keeps the program's directory, and survives a restart (the launch counter went from 1 to 2)", sn2[0] == 0 && answered_n2 && note == b"remember the milk" && prefs == b"launches=2\n", &alloc::format!("(prefs {:?})", core::str::from_utf8(&prefs).unwrap_or("?")));
     check("uninstalling a program removes its data", ask(OP_UNINSTALL, 0, "fsa")[0] == 0 && fs::read_dir("/data/programdata/fsa").is_err() && fs::read("/data/programdata/fsb/note.txt").is_ok(), "");
 
     // ---- stopping ----

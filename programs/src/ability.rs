@@ -107,7 +107,7 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
 /// `ability!("name", |ctx| Value)`: declare a program whose abilities implement [`Ability`].
 #[macro_export]
 macro_rules! ability {
-    ($name:literal, $make:expr) => {
+    ($name:expr, $make:expr) => {
         $crate::program!($name, |c| $crate::ability::run(($make)(c), c.arg));
     };
 }

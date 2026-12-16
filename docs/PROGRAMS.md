@@ -74,11 +74,15 @@ the VFS to confine the program *after the program is loaded and before it runs i
 sample checks all of it from inside two programs with the same code.
 
 ## Lifecycle (`programs/src/ability.rs`)
-`impl Ability` with `on_create(restored)`, `on_foreground`, `on_background`, `on_destroy`, `on_tick`; declare with
+`impl Ability` (the SDK above is the layer meant for applications) with `on_create(restored)`, `on_foreground`, `on_background`, `on_destroy`, `on_tick`; declare with
 `ability!("name", |ctx| value)`. The manager writes the state into the program's board entry and wakes it with `WAKE_WORD`;
 the ability sleeps on the entry's sequence word (`WAIT_WORD` with the tick interval as timeout), so nothing polls between
 changes. A UI ability starts in the foreground; a service ability has no foreground or background. `STOP` sets the
 state to *destroying*; the ability runs `on_destroy` and returns; one that has not left after 50 ticks is killed.
+
+## The application SDK (`programs/src/app.rs`)
+Applications that do not want the board and the raw calls implement `UIAbility` (interactive: `on_create`, `on_foreground`, `on_background`, `on_destroy`, `on_tick`) or `ServiceAbility` (no foreground/background) and declare themselves with `metallium_app!(Type)` / `metallium_service!(Type)` (or `(Type, |c| expression)` to build the value from the start-up `Ctx`). Every callback gets an `&AppContext`:
+`identity()` (the package id and board entry), `lifecycle()` (`State`), `api_level()`, `storage()` (named blobs in the program's private `/data`: `load`, `save`, `remove`, `list`, `flush`; names are letters, digits, `.`, `_`, `-`, at most 48, never starting with a dot), `preferences()` (`get`, `set`, `remove`: `key=value` lines in the blob `preferences`), and `save_state(a, b)` / `restored_state()` (the two words the manager keeps for the next instance after a crash). Storage and preferences need `permission = files`. The example is `programs/src/bin/notes.rs` (package `notes`), checked by `progctl`. Windows, network, services, notifications, intents and tasks come with the services behind them (docs: the runtime plan); `AppContext` only has what is backed by something today. `API_LEVEL` is 1 (`docs/ABI.md`, *Compatibility contracts*).
 
 ## Supervision
 The manager polls its children once per tick. An ability that ends with a non-zero code (a fault, a panic, killed by its

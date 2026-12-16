@@ -32,6 +32,7 @@ pub const CAP_GRANT: u64 = 5;
 pub const SYSINFO: u64 = 21;
 
 pub mod ability;
+pub mod app;
 pub mod env;
 pub mod fs;
 pub mod ctl;
@@ -419,7 +420,7 @@ macro_rules! println {
 /// Declare a program: `program!("name", |ctx| -> u64 { ... })`; the value is the exit code.
 #[macro_export]
 macro_rules! program {
-    ($name:literal, $main:expr) => {
+    ($name:expr, $main:expr) => {
         #[link_section = ".programname"]
         #[used]
         static PROGRAM_NAME: [u8; 8] = $crate::name8($name);

@@ -1,0 +1,6 @@
+id = notes
+name = Notes (SDK sample)
+version = 1.0.0
+heap_pages = 64
+permission = files
+ability = main ui bin/notes
