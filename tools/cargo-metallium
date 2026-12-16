@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""cargo metallium: build, package and check applications for Metallium-OS (runtime plan, phase 2: developer tooling).
+
+  cargo metallium new NAME [--service]   make a new application crate NAME/ (an SDK application: programs/src/app.rs)
+  cargo metallium build [--fp]           build it (position independent, aarch64) and package it:
+                                           target/metallium/pkg/        bin/ID.pie, packages/ID.manifest, defaults: what METALLIUM_EXTRA_PACKAGES takes,
+                                           target/metallium/maps/ID.map  the signed package (the dev key), checked
+  cargo metallium check                  check the packages in target/metallium/maps with the system's own package reader
+  cargo metallium info                   where the OS checkout is, which key signs, what would be built
+
+Put the application in an image by building the OS with `METALLIUM_EXTRA_PACKAGES=<crate>/target/metallium/pkg make ... disk` (the `defaults` file lists the
+programs the image installs, one id per line, as the desktop's does; this tool writes the application's id there). The package manager installs from the image's own
+/programs: there is no install-from-host yet (phase 4's package updates).
+
+Cargo runs this as `cargo-metallium` when it is on PATH (`cargo metallium ...`); it can also be run directly. The OS checkout is the one this file is in, or $METALLIUM_OS_DIR.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OS = os.environ.get("METALLIUM_OS_DIR") or os.path.abspath(os.path.join(HERE, ".."))
+TARGET = "aarch64-unknown-none-softfloat"
+FP_TARGET = "aarch64-unknown-none"
+PIE = ["-C", "relocation-model=pic", "-C", "link-arg=-pie", "-C", "link-arg=--no-dynamic-linker", "-C", "link-arg=-znorelro"]
+
+
+def die(msg):
+    print(f"cargo metallium: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def run(cmd, **kw):
+    r = subprocess.run(cmd, **kw)
+    if r.returncode != 0:
+        die(f"`{' '.join(cmd[:3])} ...` failed ({r.returncode})")
+
+
+def check_os():
+    if not os.path.exists(os.path.join(OS, "programs", "link-pie.ld")):
+        die(f"{OS} is not a Metallium-OS checkout (no programs/link-pie.ld): set METALLIUM_OS_DIR")
+
+
+CARGO_TOML = """[package]
+name = "{name}"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+# the SDK and the runtime; `cargo metallium` links with the OS checkout's linker script (build.rs)
+metallium-programs = {{ path = "{os}/programs" }}
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+"""
+
+BUILD_RS = """// Position-independent Metallium-OS programs link with the OS checkout's linker script; `cargo metallium` sets METALLIUM_OS_DIR. Each program carries its name (-soname).
+fn main() {
+    let os = std::env::var("METALLIUM_OS_DIR").expect("METALLIUM_OS_DIR is not set: build with `cargo metallium build`");
+    println!("cargo:rustc-link-arg=-T{os}/programs/link-pie.ld");
+    for e in std::fs::read_dir("src/bin").expect("src/bin").flatten() {
+        if let Some(n) = e.file_name().to_str().and_then(|n| n.strip_suffix(".rs")) {
+            println!("cargo:rustc-link-arg-bin={n}=-soname={n}");
+        }
+    }
+    println!("cargo:rerun-if-changed=src/bin");
+    println!("cargo:rerun-if-env-changed=METALLIUM_OS_DIR");
+}
+"""
+
+UI_SRC = """#![no_std]
+#![no_main]
+extern crate alloc;
+use metallium_programs::app::*;
+use metallium_programs::*;
+
+#[derive(Default)]
+struct {ty} {{
+    ticks: u64,
+}}
+
+impl UIAbility for {ty} {{
+    fn on_create(&mut self, ctx: &AppContext) {{
+        println!("[{name}] created as {{}}", ctx.identity().name);
+    }}
+    fn on_foreground(&mut self, _ctx: &AppContext) {{
+        println!("[{name}] in the foreground");
+    }}
+    fn on_tick(&mut self, _ctx: &AppContext) {{
+        self.ticks += 1;
+    }}
+    fn save_state(&mut self, _ctx: &AppContext) -> Option<alloc::vec::Vec<u8>> {{
+        Some(alloc::format!("{{}}", self.ticks).into_bytes())
+    }}
+    fn restore_state(&mut self, _ctx: &AppContext, state: &[u8]) {{
+        self.ticks = core::str::from_utf8(state).ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    }}
+}}
+
+metallium_app!({ty});
+"""
+
+SERVICE_SRC = """#![no_std]
+#![no_main]
+extern crate alloc;
+use metallium_programs::app::*;
+use metallium_programs::async_rt::sleep;
+use metallium_programs::*;
+
+#[derive(Default)]
+struct {ty};
+
+impl ServiceAbility for {ty} {{
+    fn on_create(&mut self, ctx: &AppContext) {{
+        println!("[{name}] service started");
+        ctx.spawn(async {{
+            loop {{
+                sleep(100).await;
+            }}
+        }});
+    }}
+}}
+
+metallium_service!({ty});
+"""
+
+MANIFEST = """id = {name}
+name = {title}
+version = 0.1.0
+heap_pages = 64
+permission = files
+ability = main {kind} bin/{name}
+"""
+
+
+def cmd_new(args):
+    check_os()
+    service = "--service" in args
+    names = [a for a in args if not a.startswith("--")]
+    if len(names) != 1:
+        die("usage: cargo metallium new NAME [--service]")
+    name = names[0]
+    if not re.fullmatch(r"[a-z][a-z0-9]{0,15}", name):
+        die("the name is the package id: lower-case letters and digits, starting with a letter, at most 16 (the program's own name is cut to 8)")
+    if os.path.exists(name):
+        die(f"{name} exists")
+    ty = name.capitalize()
+    os.makedirs(f"{name}/src/bin")
+    os.makedirs(f"{name}/packages")
+    open(f"{name}/Cargo.toml", "w").write(CARGO_TOML.format(name=name, os=OS))
+    open(f"{name}/build.rs", "w").write(BUILD_RS)
+    open(f"{name}/src/bin/{name}.rs", "w").write((SERVICE_SRC if service else UI_SRC).format(name=name, ty=ty))
+    open(f"{name}/packages/{name}.manifest", "w").write(MANIFEST.format(name=name, title=ty, kind="service" if service else "ui"))
+    open(f"{name}/.gitignore", "w").write("target\n")
+    print(f"made {name}/: {'a service' if service else 'an interactive'} application; build it with `cd {name} && cargo metallium build`")
+
+
+def crate_info():
+    if not os.path.exists("Cargo.toml") or not os.path.isdir("packages"):
+        die("run this in an application crate (Cargo.toml and packages/ID.manifest, as `cargo metallium new` makes them)")
+    ids = sorted(f[:-9] for f in os.listdir("packages") if f.endswith(".manifest"))
+    if not ids:
+        die("packages/ has no .manifest")
+    return ids
+
+
+def entries(manifest):
+    out = []
+    for line in manifest.splitlines():
+        line = line.split("#")[0].strip()
+        if line.startswith("ability"):
+            parts = line.split("=", 1)[1].split()
+            if len(parts) == 3 and parts[2] not in out:
+                out.append(parts[2])
+    return out
+
+
+def cmd_build(args):
+    check_os()
+    ids = crate_info()
+    fp = "--fp" in args
+    target = FP_TARGET if fp else TARGET
+    env = dict(os.environ, METALLIUM_OS_DIR=OS, RUSTFLAGS=" ".join(PIE))
+    run(["cargo", "build", "--release", "--target", target], env=env)
+    out = os.path.join("target", "metallium")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(f"{out}/pkg/bin")
+    os.makedirs(f"{out}/pkg/packages")
+    os.makedirs(f"{out}/maps")
+    progs = set()
+    for i in ids:
+        m = open(f"packages/{i}.manifest").read()
+        shutil.copy(f"packages/{i}.manifest", f"{out}/pkg/packages/")
+        for path in entries(m):
+            prog = os.path.basename(path)
+            src = f"target/{target}/release/{prog}"
+            if not os.path.exists(src):
+                die(f"the manifest names {path} but the crate has no program `{prog}` (src/bin/{prog}.rs)")
+            shutil.copy(src, f"{out}/pkg/bin/{prog}.pie")
+            progs.add(prog)
+    open(f"{out}/pkg/defaults", "w").write("".join(i + "\n" for i in ids))
+    # sign with the OS checkout's dev key, through its own package builder
+    sys.path.insert(0, HERE)
+    os.environ["METALLIUM_EXTRA_PACKAGES"] = os.path.abspath(f"{out}/pkg")
+    import importlib
+    mkmap = importlib.import_module("mkmap")
+    for i in ids:
+        img = mkmap.package(i)
+        open(f"{out}/maps/{i}.map", "wb").write(img)
+        print(f"{out}/maps/{i}.map: {len(img)} bytes")
+    if "--no-check" not in args:
+        cmd_check([])
+    print(f"package directory for METALLIUM_EXTRA_PACKAGES: {os.path.abspath(out)}/pkg")
+
+
+def cmd_check(args):
+    check_os()
+    maps = [f"target/metallium/maps/{f}" for f in sorted(os.listdir("target/metallium/maps"))] if os.path.isdir("target/metallium/maps") else []
+    if not maps:
+        die("nothing to check: run `cargo metallium build` first")
+    for m in maps:
+        r = subprocess.run(["cargo", "run", "-q", "--release", "--manifest-path", f"{OS}/Cargo.toml", "-p", "metallium-map", "--example", "mapinfo", "--", os.path.abspath(m)], capture_output=True, text=True)
+        first = (r.stdout.strip().splitlines() or [""])[0]
+        if r.returncode != 0 or not first.startswith("ok "):
+            die(f"{m}: not accepted by the system's package reader: {first or r.stderr.strip()[-300:]}")
+        print(f"{m}: accepted ({first})")
+
+
+def cmd_info(_args):
+    check_os()
+    print(f"OS checkout: {OS}\ntarget: {TARGET} (hardware floating point with --fp: {FP_TARGET})")
+    print("signing key: " + os.path.join(OS, "tools", "keys", "dev.seed") + " (the dev key; the image trusts it)")
+
+
+COMMANDS = {"new": cmd_new, "build": cmd_build, "check": cmd_check, "info": cmd_info}
+
+if __name__ == "__main__":
+    argv = sys.argv[1:]
+    if argv and argv[0] == "metallium":  # (cargo passes its subcommand name first)
+        argv = argv[1:]
+    if not argv or argv[0] not in COMMANDS:
+        print(__doc__)
+        sys.exit(0 if not argv or argv[0] in ("-h", "--help", "help") else 2)
+    COMMANDS[argv[0]](argv[1:])
