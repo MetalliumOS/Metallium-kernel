@@ -1,0 +1,9 @@
+id = intsend
+name = Intent sender (sample)
+version = 1.0.0
+heap_pages = 64
+sends = view
+sends = nosuch
+sends = slow
+handles = selfie main
+ability = main ui bin/intsend

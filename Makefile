@@ -162,7 +162,7 @@ kernel: user
 # Programs started with SPAWN (programs/): position-independent ELF files in programs/build (random image base each run; the
 # loader relocates them), packed into the system image under /bin. `sleeper` stays a flat image (the user crate embeds
 # it); the static `.elf` copies of argdump and hello exist to test the loader's fixed-address path.
-PROGRAM_BINS := racetest guardtest pager pagetest hello crash ping mem burn spawner cat fswrite ls fdprobe kv kvc blocker argdump upper threads stdtest nettest netcheck fetch tlstest quotatest shmtest pietest progmgr progctl counter crasher hog probe fsprog sessiond homeprobe fsbench notes ticker eventer echod echoc badsvc
+PROGRAM_BINS := racetest guardtest pager pagetest hello crash ping mem burn spawner cat fswrite ls fdprobe kv kvc blocker argdump upper threads stdtest nettest netcheck fetch tlstest quotatest shmtest pietest progmgr progctl counter crasher hog probe fsprog sessiond homeprobe fsbench notes ticker eventer echod echoc badsvc inbox intsend badmsg
 FP_TARGET := aarch64-unknown-none
 # the desktop's programs (bin names in its `os/` workspace) built for hardware floating point; the others stay soft-float
 FP_DESKTOP_PROGRAMS ?= triangle
@@ -197,7 +197,7 @@ erofs-check:
 # Independent check: the Rust package parser must accept what tools/mkmap.py builds (and refuse the flawed fixtures).
 map-check: programs
 	python3 tools/mkmap.py
-	@for f in notes ticker eventer echod echoc badsvc counter crasher hog probefs probenofs probespawn probespawnall fsa fsb fsq nosign mismatch rogue tampered; do cargo run -q --release -p metallium-map --example mapinfo -- programs/build/maps/$$f.map | grep -q '^ok ' || { echo "map-check: $$f.map not accepted"; exit 1; }; done
+	@for f in notes ticker eventer echod echoc badsvc inbox intsend badmsg counter crasher hog probefs probenofs probespawn probespawnall fsa fsb fsq nosign mismatch rogue tampered; do cargo run -q --release -p metallium-map --example mapinfo -- programs/build/maps/$$f.map | grep -q '^ok ' || { echo "map-check: $$f.map not accepted"; exit 1; }; done
 	@cargo run -q --release -p metallium-map --example mapinfo -- programs/build/maps/corrupt.map | grep -q 'refused BadChecksum' || { echo "map-check: corrupt.map not refused"; exit 1; }
 	@echo "== MAP CHECK: ALL PASS =="
 

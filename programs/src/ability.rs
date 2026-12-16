@@ -51,6 +51,8 @@ pub trait Ability {
     /// Back from suspension (into the background, or straight to the foreground: `on_foreground` follows).
     fn on_resume(&mut self) {}
     fn on_tick(&mut self) {}
+    /// An intent for this ability (`intents.rs`): the manager put it in the mailbox and woke the ability; it is acknowledged when this returns.
+    fn on_intent(&mut self, _intent: crate::intents::Intent) {}
     fn tick_interval(&self) -> u64 {
         10
     }
@@ -85,7 +87,9 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
     let e = (base as usize + entry as usize * ENTRY) as *const u8;
     // SAFETY: the board is one mapped page and `entry` is below ENTRIES; the words are only read here.
     let word = |o: usize| unsafe { &*(e.add(o) as *const AtomicU32) };
-    let (state, seq) = (word(O_STATE), word(O_SEQ));
+    let (state, seq, intent_counter) = (word(O_STATE), word(O_SEQ), word(crate::msg::O_INTENT));
+    let mail = (base as usize + crate::msg::MAIL_BASE + entry as usize * crate::msg::MAIL_SIZE) as *const u8;
+    let mut last_intent = 0u32; // (the manager sets the counter to 0 before it starts an ability)
     // SAFETY: as above: O_SAVED0/O_SAVED1 (8 and 16) are 8-aligned offsets inside this 32-byte entry of the mapped page, read-only here; progmgr wrote them before releasing O_RESTORED, which was just Acquire-loaded.
     let restored = (word(O_RESTORED).load(Ordering::Acquire) != 0).then(|| unsafe { (*(e.add(O_SAVED0) as *const u64), *(e.add(O_SAVED1) as *const u64)) });
     crate::async_rt::set_wake_also(seq);
@@ -128,6 +132,16 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
                 }
             }
             _ => {}
+        }
+        // an intent in the mailbox: handled here, then acknowledged so the next one can follow
+        let c = intent_counter.load(Ordering::Acquire);
+        if c != last_intent && !suspended {
+            last_intent = c;
+            // SAFETY: `mail` is this entry's mailbox inside the mapped board page (MAIL_SIZE bytes); the manager wrote it before it raised the counter read above (Acquire), and writes the next one only after the acknowledgement.
+            let intent = unsafe { crate::intents::read_mailbox(mail) };
+            a.on_intent(intent);
+            let _ = crate::call(PROGRAM_EP_SLOT, [crate::msg::OP_INTENT_ACK, 0, 0]);
+            continue; // (the handler may have changed what the loop looks at)
         }
         // the application's own work (async tasks) runs before every sleep; the sleep ends at the next tick or the next timer, whichever is first
         if suspended {

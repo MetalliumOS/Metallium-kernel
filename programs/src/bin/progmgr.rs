@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 use metallium_programs::ability::*;
+use metallium_programs::msg::*;
 use metallium_programs::ipc::{self, Endpoint};
 use metallium_programs::process::{Child, Command};
 use metallium_programs::*;
@@ -94,6 +95,21 @@ const GRACE: u64 = 50;
 const MAX_CRASHES: usize = 3;
 const CRASH_WINDOW: u64 = 1000;
 
+/// More intents than this waiting for one ability are refused (`E_BUSY`), and one that is not acknowledged within `MAIL_TIMEOUT` ticks is dropped.
+const MAX_INBOX: usize = 8;
+const MAIL_TIMEOUT: u64 = 500;
+/// How many callers may have a message half built at once.
+const MAX_DRAFTS: usize = 16;
+
+/// An intent on its way to an ability.
+struct Pending {
+    action: String,
+    data: String,
+    from: String,
+    extras: (u64, u64),
+    foreground: bool,
+}
+
 struct Inst {
     program: String,
     ability: usize,
@@ -110,6 +126,11 @@ struct Inst {
     frozen: bool,
     /// Its pages were pushed out while it was frozen (they come back when it touches them again).
     reclaimed: bool,
+    /// Intents waiting for the mailbox (the one in the mailbox is not here), whether the mailbox holds one the ability has not acknowledged, since when, and the counter the board shows.
+    inbox: Vec<Pending>,
+    mail_busy: bool,
+    mail_at: u64,
+    mail_n: u32,
     /// Permissions the program was started without (bit 0 files, 1 network, 2 display, 3 shell, 4 allfiles, 5 admin, 6 spawn): a launch can only narrow what the manifest declares.
     off: u8,
 }
@@ -127,6 +148,8 @@ struct Mgr {
     board: *mut u8,
     program_ep: Endpoint,
     services: Vec<Svc>,
+    /// Messages being built (`msg.rs`): the calling task, and what its parts have put together so far.
+    drafts: Vec<(u64, Draft)>,
     programs: Vec<Program>,
     insts: Vec<Inst>,
     keys: Vec<TrustedKey>,
@@ -367,6 +390,10 @@ impl Mgr {
             *(self.board.add(entry * ENTRY + O_SAVED1) as *mut u64) = saved.map_or(0, |s| s.1);
         }
         self.word(entry, O_RESTORED).store(saved.is_some() as u32, Ordering::Release);
+        // a new instance starts with an empty mailbox: the counter is 0 and nothing is waiting for an acknowledgement
+        self.word(entry, O_INTENT).store(0, Ordering::Release);
+        self.insts[ix].mail_n = 0;
+        self.insts[ix].mail_busy = false;
         let st = if self.insts[ix].state == ST_BACKGROUND { ST_BACKGROUND } else if a.kind == Kind::Ui { ST_FOREGROUND } else { ST_CREATED };
         self.set_state(entry, st);
         self.insts[ix].state = st;
@@ -456,7 +483,7 @@ impl Mgr {
                         e
                     }
                 };
-                self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, frozen: false, reclaimed: false, off: 0 });
+                self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, frozen: false, reclaimed: false, inbox: Vec::new(), mail_busy: false, mail_at: 0, mail_n: 0, off: 0 });
                 self.insts.len() - 1
             }
         };
@@ -558,6 +585,9 @@ impl Mgr {
         }
         if self.insts[ix].state == to {
             return OK; // (nothing changes: and the console must not hear an echo of what it just asked for)
+        }
+        if self.insts[ix].state == ST_SUSPENDED {
+            self.unfreeze(ix); // (the kernel holds its threads back: it cannot hear the new state until they are let go)
         }
         self.insts[ix].state = to;
         self.set_state(self.insts[ix].entry, to);
@@ -718,6 +748,14 @@ impl Mgr {
         match w[0] & 0xFF {
             OP_SVC_REGISTER => return self.svc_register(sender, w),
             OP_SVC_CONNECT => return self.svc_connect(sender, w),
+            OP_MSG_BEGIN | OP_MSG_PART | OP_INTENT_SEND => return self.msg_call(sender, false, w),
+            OP_INTENT_ACK => {
+                if let Some(ix) = self.sender_inst(sender) {
+                    self.insts[ix].mail_busy = false;
+                    self.pump(ix);
+                }
+                return [OK, 0, 0];
+            }
             OP_SUSPENDED => {
                 if let Some(ix) = self.sender_inst(sender) {
                     if self.insts[ix].state == ST_SUSPENDED {
@@ -739,6 +777,126 @@ impl Mgr {
                 [OK, 0, 0]
             }
             None => [E_NOAPP, 0, 0],
+        }
+    }
+
+    /// The message calls (`msg.rs`): BEGIN, PART and the intent send, from a program (`privileged` false) or a shell client on the control endpoint.
+    fn msg_call(&mut self, sender: u64, privileged: bool, w: [u64; 3]) -> [u64; 3] {
+        let pos = self.drafts.iter().position(|d| d.0 == sender);
+        match w[0] & 0xFF {
+            OP_MSG_BEGIN => {
+                match pos {
+                    Some(p) => self.drafts[p].1 = Draft::default(),
+                    None if self.drafts.len() >= MAX_DRAFTS => return [E_BUSY, 0, 0],
+                    None => self.drafts.push((sender, Draft::default())),
+                }
+                [OK, 0, 0]
+            }
+            OP_MSG_PART => match pos {
+                Some(p) if self.drafts[p].1.put((w[0] >> 8) & 0xFF, (w[0] >> 16) & 0xFF, w[1], w[2]) => [OK, 0, 0],
+                _ => [E_INVALID, 0, 0],
+            },
+            OP_INTENT_SEND => self.intent_send(sender, privileged, (w[0] >> 8) & 1 != 0),
+            _ => [E_REFUSED, 0, 0],
+        }
+    }
+
+    /// Deliver the sender's draft as an intent. The sender must have declared the action (`sends`), unless the intent is for its own program or comes from the shell; the receiver must
+    /// have declared it (`handles`), and it is the ability that declaration names that gets it, whatever the sender knows or says about the receiver.
+    fn intent_send(&mut self, sender: u64, privileged: bool, foreground: bool) -> [u64; 3] {
+        let Some(pos) = self.drafts.iter().position(|d| d.0 == sender) else { return [E_INVALID, 0, 0] };
+        let (_, d) = self.drafts.remove(pos);
+        let action = d.text(F_ACTION);
+        if !metallium_map::action_ok(&action) {
+            return [E_INVALID, 0, 0];
+        }
+        let from_ix = self.sender_inst(sender);
+        if !privileged && from_ix.is_none() {
+            return [E_REFUSED, 0, 0];
+        }
+        let from = from_ix.map_or_else(|| String::from("shell"), |ix| self.insts[ix].program.clone());
+        let explicit = d.text(F_TARGET);
+        // who may send what is checked before anything about the receivers is revealed
+        if !privileged && explicit != from && !self.program(&from).is_some_and(|m| m.sends.iter().any(|a| *a == action)) {
+            return [E_REFUSED, 0, 0];
+        }
+        let handler = |p: &Program| p.m.handles.iter().find(|h| h.action == action).map(|h| (p.m.id.clone(), h.ability.clone()));
+        let found = if explicit.is_empty() { self.programs.iter().find_map(handler) } else { self.programs.iter().find(|p| p.m.id == explicit).and_then(handler) };
+        let Some((tid, tability)) = found else { return [E_NOHANDLER, 0, 0] };
+        let Some(ab) = self.program(&tid).and_then(|m| m.abilities.iter().position(|a| a.name == tability)) else { return [E_NOHANDLER, 0, 0] };
+        let mut started = false;
+        let ix = match self.inst(&tid, ab) {
+            Some(ix) if self.running(&self.insts[ix]) => ix,
+            _ => {
+                let r = self.start(&tid, ab, 0);
+                if r[0] != OK {
+                    return [E_FAILED, r[0], 0];
+                }
+                started = true;
+                match self.inst(&tid, ab) {
+                    Some(ix) => ix,
+                    None => return [E_FAILED, 0, 0],
+                }
+            }
+        };
+        if self.insts[ix].inbox.len() >= MAX_INBOX {
+            return [E_BUSY, 0, 0];
+        }
+        self.insts[ix].inbox.push(Pending { action, data: d.text(F_DATA), from, extras: (d.nums[0], d.nums[1]), foreground });
+        self.pump(ix);
+        [OK, started as u64, 0]
+    }
+
+    /// Put the next waiting intent into the ability's mailbox, if the mailbox is free and the ability is there to read it: a suspended one is resumed first, and one asked to come to the
+    /// foreground is brought there. An intent the ability never acknowledges is given up after `MAIL_TIMEOUT` ticks.
+    fn pump(&mut self, ix: usize) {
+        let now = ticks();
+        if self.insts[ix].mail_busy {
+            if now.saturating_sub(self.insts[ix].mail_at) <= MAIL_TIMEOUT {
+                return;
+            }
+            println!("[progmgr] {}: an intent was not acknowledged, dropping it", self.insts[ix].program);
+            self.insts[ix].mail_busy = false;
+        }
+        if self.insts[ix].inbox.is_empty() || self.insts[ix].child.is_none() || self.insts[ix].state == ST_DESTROYING {
+            return;
+        }
+        let (id, ab, entry) = (self.insts[ix].program.clone(), self.insts[ix].ability, self.insts[ix].entry);
+        // (first the ability is made ready, then the intent is written: it must find itself in the state the sender asked for when it reads it)
+        if self.insts[ix].state == ST_SUSPENDED {
+            let _ = self.suspend(&id, ab, false);
+        }
+        let p = self.insts[ix].inbox.remove(0);
+        if p.foreground {
+            let _ = self.switch(&id, ab, ST_FOREGROUND);
+        }
+        let mut mail = [0u8; MAIL_SIZE];
+        let (a, from, data) = (p.action.as_bytes(), p.from.as_bytes(), p.data.as_bytes());
+        mail[M_ACTION_LEN] = a.len().min(MAX_ACTION) as u8;
+        mail[M_DATA_LEN] = data.len().min(MAX_DATA) as u8;
+        mail[M_FROM_LEN] = from.len().min(16) as u8;
+        mail[M_FLAGS] = p.foreground as u8;
+        mail[M_ACTION..M_ACTION + a.len().min(MAX_ACTION)].copy_from_slice(&a[..a.len().min(MAX_ACTION)]);
+        mail[M_FROM..M_FROM + from.len().min(16)].copy_from_slice(&from[..from.len().min(16)]);
+        mail[M_DATA..M_DATA + data.len().min(MAX_DATA)].copy_from_slice(&data[..data.len().min(MAX_DATA)]);
+        mail[M_EXTRA0..M_EXTRA0 + 8].copy_from_slice(&p.extras.0.to_le_bytes());
+        mail[M_EXTRA1..M_EXTRA1 + 8].copy_from_slice(&p.extras.1.to_le_bytes());
+        // SAFETY: the mailbox of `entry` lies inside the board page (`MAIL_BASE + ENTRIES * MAIL_SIZE <= 4096`, checked when `msg` is compiled), and nobody but the manager writes it.
+        unsafe { core::ptr::copy_nonoverlapping(mail.as_ptr(), self.board.add(MAIL_BASE + entry * MAIL_SIZE), MAIL_SIZE) };
+        self.insts[ix].mail_n = self.insts[ix].mail_n.wrapping_add(1).max(1);
+        self.word(entry, O_INTENT).store(self.insts[ix].mail_n, Ordering::Release);
+        let seq = self.word(entry, O_SEQ);
+        seq.fetch_add(1, Ordering::Release);
+        thread::wake_word(seq, 8);
+        self.insts[ix].mail_busy = true;
+        self.insts[ix].mail_at = now;
+    }
+
+    /// What a shell client asks on the control endpoint besides the program manager's own ops (`msg.rs`).
+    fn shell_call(&mut self, sender: u64, w: [u64; 3]) -> [u64; 3] {
+        match w[0] & 0xFF {
+            OP_MSG_BEGIN | OP_MSG_PART | OP_INTENT_SEND => self.msg_call(sender, true, w),
+            _ => [E_REFUSED, 0, 0],
         }
     }
 
@@ -802,6 +960,9 @@ impl Mgr {
 
     fn supervise(&mut self, now: u64) {
         for ix in 0..self.insts.len() {
+            if self.insts[ix].mail_busy || !self.insts[ix].inbox.is_empty() {
+                self.pump(ix); // (a mailbox that waited too long is freed; an intent for an ability that has just started is delivered)
+            }
             if let Some(c) = &self.insts[ix].child {
                 match c.try_wait() {
                     Ok(None) => {
@@ -828,11 +989,14 @@ impl Mgr {
         self.insts[ix].reclaimed = false;
         if let Some(c) = self.insts[ix].child.take() {
             self.drop_services(c.id() as u64);
+            self.drafts.retain(|d| d.0 != c.id() as u64);
         }
+        self.insts[ix].mail_busy = false; // (what was in the mailbox died with the instance)
         self.insts[ix].last_exit = code;
         let entry = self.insts[ix].entry;
         if self.insts[ix].state == ST_DESTROYING || code == 0 {
             println!("[progmgr] {} ended (exit {code})", self.insts[ix].program);
+            self.insts[ix].inbox.clear(); // (intents for an instance that is gone with an intended stop; after a crash they wait for the restart)
             self.insts[ix].state = ST_STOPPED;
             self.set_state(entry, ST_STOPPED);
         } else {
@@ -871,7 +1035,7 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), programs: Vec::new(), insts: Vec::new(), keys, policy };
+    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), programs: Vec::new(), insts: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // the installed programs are the packages in /data/programs
     if let Ok(list) = fs::read_dir("/data/programs") {
@@ -907,7 +1071,7 @@ program!("progmgr", |_c| {
         loop {
             match CTL.try_recv() {
                 Ok(Some(r)) => {
-                    let rep = m.control(r.words, now);
+                    let rep = if matches!(r.words[0] & 0xFF, OP_MSG_BEGIN | OP_MSG_PART | OP_INTENT_SEND | OP_NOTIF_DISMISS | OP_NOTIF_TAP | OP_NOTIF_BLOCK) { m.shell_call(r.sender, r.words) } else { m.control(r.words, now) };
                     if r.is_call {
                         let _ = ipc::reply(rep);
                     }

@@ -219,6 +219,10 @@ impl AppContext {
     pub fn services(&self) -> crate::services::Services {
         crate::services::Services(())
     }
+    /// Intents (`intents.rs`): send one to another program the manifest says this application may send it to.
+    pub fn intents(&self) -> crate::intents::Intents {
+        crate::intents::Intents(())
+    }
     fn keep_state(&self, bytes: Option<Vec<u8>>, version: u32) {
         let p = alloc::format!("/data/{STATE_BLOB}");
         match bytes {
@@ -316,6 +320,8 @@ pub trait UIAbility {
     }
     /// Every `tick_interval()` ticks (100 per second) while nothing else happens.
     fn on_tick(&mut self, _ctx: &AppContext) {}
+    /// An intent for this application (its manifest says `handles = ACTION ability`): see `intents.rs`.
+    fn on_intent(&mut self, _ctx: &AppContext, _intent: &crate::intents::Intent) {}
     fn tick_interval(&self) -> u64 {
         10
     }
@@ -346,6 +352,8 @@ pub trait ServiceAbility {
         }
     }
     fn on_tick(&mut self, _ctx: &AppContext) {}
+    /// As `UIAbility::on_intent`.
+    fn on_intent(&mut self, _ctx: &AppContext, _intent: &crate::intents::Intent) {}
     fn tick_interval(&self) -> u64 {
         10
     }
@@ -432,6 +440,10 @@ impl<A: UIAbility> Ability for UiAdapter<A> {
         self.app.on_tick(&self.ctx);
         self.flush_checkpoint();
     }
+    fn on_intent(&mut self, intent: crate::intents::Intent) {
+        self.app.on_intent(&self.ctx, &intent);
+        self.flush_checkpoint();
+    }
     fn tick_interval(&self) -> u64 {
         self.app.tick_interval()
     }
@@ -464,6 +476,10 @@ impl<A: ServiceAbility> Ability for ServiceAdapter<A> {
     }
     fn on_tick(&mut self) {
         self.app.on_tick(&self.ctx);
+        self.flush_checkpoint();
+    }
+    fn on_intent(&mut self, intent: crate::intents::Intent) {
+        self.app.on_intent(&self.ctx, &intent);
         self.flush_checkpoint();
     }
     fn tick_interval(&self) -> u64 {

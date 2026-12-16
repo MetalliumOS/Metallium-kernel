@@ -1,0 +1,5 @@
+id = badmsg
+name = Bad messages (test)
+version = 1.0.0
+heap_pages = 32
+ability = main service bin/badmsg

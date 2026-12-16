@@ -326,3 +326,30 @@ fn services_are_declared_with_a_version() {
     let many: std::string::String = (0..=MAX_PROVIDES).map(|i| std::format!("provides = s{i} 1\n")).collect();
     assert!(parse_manifest(&std::format!("id = a\nversion = 1.0.0\nability = main ui bin/a\n{many}")).is_err());
 }
+
+#[test]
+fn notifications_intents_and_their_limits() {
+    let base = "id = n\nversion = 1.0.0\nability = main ui bin/n\nability = job service bin/j\n";
+    let m = parse_manifest(&std::format!("{base}permission = notifications\nhandles = view main\nhandles = sync job\nsends = share\nsends = view\n")).unwrap();
+    assert!(m.notifications && m.has(Permission::Notifications));
+    assert_eq!(m.handles, vec![Handler { action: "view".into(), ability: "main".into() }, Handler { action: "sync".into(), ability: "job".into() }]);
+    assert_eq!(m.sends, ["share", "view"]);
+    let plain = parse_manifest(base).unwrap();
+    assert!(!plain.notifications && plain.handles.is_empty() && plain.sends.is_empty());
+    // what is refused
+    for bad in [
+        "handles = view", "handles = view main extra", "handles = View main", "handles = view nosuch", "handles = view main\nhandles = view job",
+        "sends =", "sends = Share", "sends = .hidden", "sends = a b", "sends = share\nsends = share",
+        "permission = notification",
+    ] {
+        assert!(parse_manifest(&std::format!("{base}{bad}\n")).is_err(), "{bad:?} should be refused");
+    }
+    // the longest action is 32 characters
+    let long = "a".repeat(MAX_ACTION);
+    assert!(parse_manifest(&std::format!("{base}sends = {long}\n")).is_ok());
+    assert!(parse_manifest(&std::format!("{base}sends = {long}a\n")).is_err());
+    let many: std::string::String = (0..=MAX_SENDS).map(|i| std::format!("sends = s{i}\n")).collect();
+    assert!(parse_manifest(&std::format!("{base}{many}")).is_err());
+    let many: std::string::String = (0..=MAX_HANDLES).map(|i| std::format!("handles = h{i} main\n")).collect();
+    assert!(parse_manifest(&std::format!("{base}{many}")).is_err());
+}

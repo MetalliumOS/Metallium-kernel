@@ -1,0 +1,8 @@
+id = inbox
+name = Intent inbox (sample)
+version = 1.0.0
+heap_pages = 64
+handles = view main
+handles = slow main
+handles = ping main
+ability = main ui bin/inbox

@@ -204,7 +204,7 @@ program!("progctl", |c| {
 
     // The data partition outlives a boot (and `make test` boots several times on one disk image): start from nothing, and
     // leave nothing (the programs are uninstalled at the end, which removes their directories).
-    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc"];
+    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc", "inbox", "intsend", "badmsg"];
     for id in ids {
         ask(OP_STOP, 0, id);
     }
@@ -284,7 +284,12 @@ program!("progctl", |c| {
     let n_r = saved("counter", 0).0;
     let moving = until(100, || saved("counter", 0).0 > n_r);
     check("... and the pages it gave up come back when it runs again (it keeps counting); a running ability is not reclaimed", moving && ask(OP_RECLAIM, 0, "counter")[0] != 0, "");
-    check("... and resumed (on_resume, back in the background, ticking again); asking for the foreground of a suspended one resumes it too", res_ok && moving && ask(OP_SUSPEND, 0, "counter")[0] == 0 && ask(OP_FOREGROUND, 0, "counter")[0] == 0 && until(100, || state("counter", 0).state == FG), "");
+    check("... and resumed (on_resume, back in the background, ticking again)", res_ok && moving, "");
+    let susp_again = ask(OP_SUSPEND, 0, "counter")[0] == 0 && until(100, || frozen_tasks() >= 1);
+    let fg_ok = ask(OP_FOREGROUND, 0, "counter")[0] == 0 && until(100, || state("counter", 0).state == FG);
+    let n_f = saved("counter", 0).0;
+    let runs_again = until(100, || saved("counter", 0).0 > n_f);
+    check("asking for the foreground of a suspended (frozen) one resumes it too: the kernel lets it run again and it keeps counting", susp_again && fg_ok && frozen_tasks() == 0 && runs_again, &alloc::format!("(held {}, count {n_f} -> {})", frozen_tasks(), saved("counter", 0).0));
 
     check("the ability's own work (on_tick) runs between lifecycle changes", until(200, || saved("counter", 0).0 > n0 + 3), &alloc::format!("(count {} -> {})", n0, saved("counter", 0).0));
 
@@ -373,20 +378,6 @@ program!("progctl", |c| {
     ask(OP_START, 0, "badsvc");
     let cheated = until(300, || saved("badsvc", 0).1 == 0xFEED);
     check("the registry believes nothing a provider says about its slot: claims for slots it never granted (the manager's own control endpoint among them) and an endpoint granted with the right to receive are all refused", cheated && saved("badsvc", 0).0 == 3, &alloc::format!("(answer {:#x} of 0x3)", saved("badsvc", 0).0));
-    ask(OP_STOP, 0, "notes");
-    until(300, || !state("notes", 0).running);
-    let sn2 = ask(OP_START, 0, "notes");
-    let answered_n2 = until(300, || state("notes", 0).running && saved("notes", 0).1 == 0xFEED);
-    let (note, prefs) = (fs::read("/data/programdata/notes/note").unwrap_or_default(), fs::read("/data/programdata/notes/preferences").unwrap_or_default());
-    let restored_ok = until(300, || saved("notes", 0).0 & 0x3BFF == 0x3BFF);
-    check("... the state it saved at the end (save_state) is handed back to the next instance (restore_state)", restored_ok, &alloc::format!("(answer {:#x} of 0x3bff)", saved("notes", 0).0));
-    ask(OP_BACKGROUND, 0, "notes");
-    until(100, || state("notes", 0).state == BG);
-    let ns = ask(OP_SUSPEND, 0, "notes")[0] == 0 && until(100, || saved("notes", 0).0 & 1024 == 1024);
-    ask(OP_RESUME, 0, "notes");
-    check("an SDK application is told when it is suspended (on_suspend) and resumed", ns && until(100, || state("notes", 0).state == BG), "");
-    check("... what it stored is where the manager keeps the program's directory, and survives a restart (the launch counter went from 1 to 2)", sn2[0] == 0 && answered_n2 && note == b"remember the milk" && prefs == b"launches=2\n", &alloc::format!("(prefs {:?})", core::str::from_utf8(&prefs).unwrap_or("?")));
-    check("uninstalling a program removes its data", ask(OP_UNINSTALL, 0, "fsa")[0] == 0 && fs::read_dir("/data/programdata/fsa").is_err() && fs::read("/data/programdata/fsb/note.txt").is_ok(), "");
 
     // ---- programs the image brings with `# smoke` in /system/etc/program-defaults (what `cargo metallium` writes: an application built outside this tree, put in the image through
     // METALLIUM_EXTRA_PACKAGES, installed and started by the manager at its start): running, never crashed, and it wrote its `started` blob to its own directory ----
@@ -409,6 +400,61 @@ program!("progctl", |c| {
     check("a program can be installed again after being uninstalled, and starts fresh", ask(OP_INSTALL, 0, "crasher")[0] == 0 && ask(OP_START, 0, "crasher")[0] == 0, "");
     ask(OP_STOP, 0, "crasher");
     until(300, || !state("crasher", 0).running);
+    // ---- intents (programs/src/intents.rs): the manager delivers them, along what the manifests declare ----
+    for id in ["counter", "crasher", "hog", "notes", "ticker", "eventer", "echod", "echoc", "fsa", "fsb", "fsq"] {
+        ask(OP_STOP, 0, id); // (the earlier checks leave their samples running: the machine has room for only so many programs at once)
+    }
+    until(500, || ["counter", "crasher", "hog", "notes", "ticker", "eventer", "echod", "echoc"].iter().all(|id| !state(id, 0).running));
+    ask(OP_START, 0, "badmsg");
+    let raw_done = until(300, || saved("badmsg", 0).1 == 0xFEED);
+    let want_raw = [14u64, 0, 14, 14, 14, 4, 14, 0, 4, 4].iter().enumerate().fold(0u64, |a, (i, v)| a | v << (4 * i));
+    check("the message calls refuse what is not valid, whatever a program sends raw: a send with no draft, a field or chunk that does not exist, an action the program never declared (`sends`), an unknown operation, a notification without the permission", raw_done && saved("badmsg", 0).0 == want_raw, &alloc::format!("(answers {:#x} of {want_raw:#x})", saved("badmsg", 0).0));
+    let before_inbox = state("inbox", 0).running;
+    let si = ask(OP_START, 0, "intsend");
+    let sent_done = until(900, || saved("intsend", 0).1 & 0xFFFF == 0xFEED);
+    let (iw0, iw1) = saved("intsend", 0);
+    let want_i = [2u64, 3, 1, 4, 4, 6, 1].iter().enumerate().fold(0u64, |a, (i, v)| a | v << (4 * i));
+    check("intents: one to a program that is not running starts it; one whose action the sender did not declare, one nobody handles, one to a program that does not handle it, one with a field too long are all refused; one to the sender's own program needs no declaration", !before_inbox && si[0] == 0 && sent_done && iw0 & 0x0FFF_FFFF == want_i, &alloc::format!("(outcomes {:#x} of {want_i:#x})", iw0 & 0x0FFF_FFFF));
+    let (ok, busy, last_ok) = ((iw1 >> 16) & 0xFF, (iw1 >> 24) & 0xFF, (iw1 >> 40) & 0xFF);
+    // (one in the mailbox and eight waiting is nine; a slow machine may have answered one of them before the last was sent)
+    check("... twelve in a row for a slow receiver: the inbox holds at most eight (and one is in the mailbox), the rest are refused as busy", (9..=10).contains(&ok) && ok + busy == 12, &alloc::format!("({ok} accepted, {busy} busy)"));
+    let last = metallium_programs::intents::Intent { action: "slow".into(), data: alloc::format!("n{last_ok}"), from: "intsend".into(), ..Default::default() }.digest();
+    let drained = until(1500, || { let (a, d) = saved("inbox", 0); a & 0xFFFF == 2 + ok && d == last });
+    check("... what was accepted all arrives, one at a time and in order, exactly as sent and with the sender's name from the manager (the last one's digest matches)", drained, &alloc::format!("(count {}, digest {:016x} of {last:016x})", saved("inbox", 0).0 & 0xFFFF, saved("inbox", 0).1));
+    check("... and the intent an application sends to itself arrives", until(300, || saved("intsend", 0).1 >> 32 & 1 == 1), "");
+    use metallium_programs::intents::{send_through, Intent as I, IntentError as IE};
+    let ping = send_through(0, &I::new("ping").data("pong").extras(1, 2));
+    let want_ping = I { action: "ping".into(), data: "pong".into(), from: "shell".into(), extras: (1, 2), ..Default::default() }.digest();
+    check("the shell may send an intent no program declared, and the receiver is told it came from the shell", ping.is_ok() && until(300, || saved("inbox", 0).1 == want_ping), "");
+    check("... but an action nobody handles, or a program that does not handle it, is refused for the shell too", send_through(0, &I::new("nosuch2")) == Err(IE::NoHandler) && send_through(0, &I::new("ping").to("notes")) == Err(IE::NoHandler), "");
+    // a suspended application is resumed by an intent, and brought to the foreground when the intent asks for it
+    ask(OP_BACKGROUND, 0, "inbox");
+    until(100, || state("inbox", 0).state == BG);
+    let susp = ask(OP_SUSPEND, 0, "inbox")[0] == 0 && until(100, || frozen_tasks() >= 1);
+    let wake = send_through(0, &I::new("view").data("wake").foreground(true));
+    let want_wake = I { action: "view".into(), data: "wake".into(), from: "shell".into(), foreground: true, ..Default::default() }.digest();
+    let arrived = until(400, || saved("inbox", 0).1 == want_wake);
+    let (aw, _) = saved("inbox", 0);
+    check("an intent for a suspended application resumes it (the kernel lets it run again), and with `foreground` it is in the foreground when the intent arrives", susp && wake.is_ok() && arrived && aw & (1 << 16) != 0 && aw & (1 << 17) != 0 && state("inbox", 0).state == FG && frozen_tasks() == 0, &alloc::format!("(suspended {susp}, count {:#x}, held {})", aw, frozen_tasks()));
+    ask(OP_STOP, 0, "inbox");
+    until(300, || !state("inbox", 0).running);
+    ask(OP_STOP, 0, "intsend");
+    ask(OP_STOP, 0, "badmsg");
+    ask(OP_STOP, 0, "notes");
+    until(300, || !state("notes", 0).running);
+    let sn2 = ask(OP_START, 0, "notes");
+    let answered_n2 = until(300, || state("notes", 0).running && saved("notes", 0).1 == 0xFEED);
+    let (note, prefs) = (fs::read("/data/programdata/notes/note").unwrap_or_default(), fs::read("/data/programdata/notes/preferences").unwrap_or_default());
+    let restored_ok = until(300, || saved("notes", 0).0 & 0x3BFF == 0x3BFF);
+    check("... the state it saved at the end (save_state) is handed back to the next instance (restore_state)", restored_ok, &alloc::format!("(answer {:#x} of 0x3bff)", saved("notes", 0).0));
+    ask(OP_BACKGROUND, 0, "notes");
+    until(100, || state("notes", 0).state == BG);
+    let ns = ask(OP_SUSPEND, 0, "notes")[0] == 0 && until(100, || saved("notes", 0).0 & 1024 == 1024);
+    ask(OP_RESUME, 0, "notes");
+    check("an SDK application is told when it is suspended (on_suspend) and resumed", ns && until(100, || state("notes", 0).state == BG), "");
+    check("... what it stored is where the manager keeps the program's directory, and survives a restart (the launch counter went from 1 to 2)", sn2[0] == 0 && answered_n2 && note == b"remember the milk" && prefs == b"launches=2\n", &alloc::format!("(prefs {:?})", core::str::from_utf8(&prefs).unwrap_or("?")));
+    check("uninstalling a program removes its data", ask(OP_UNINSTALL, 0, "fsa")[0] == 0 && fs::read_dir("/data/programdata/fsa").is_err() && fs::read("/data/programdata/fsb/note.txt").is_ok(), "");
+
     // leave the disk as found: the programs and their data go
     for id in ids {
         ask(OP_STOP, 0, id);

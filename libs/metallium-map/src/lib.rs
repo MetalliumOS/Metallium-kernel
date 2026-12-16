@@ -27,9 +27,12 @@
 //! quota      = 12                 # files and directories the program may have in its own directory, 1..=1024 (default 12)
 //! class      = interactive        # interactive | background | heavy
 //! role = desktop                  # the desktop's main program: the manager gives the compositor its role; implies shell
-//! permission = files              # files | network | display | shell | allfiles | admin | spawn (repeatable)
+//! permission = files              # files | network | display | shell | allfiles | admin | spawn | notifications (repeatable)
 //! spawn_pages = 4096               # with `spawn`: pages the program may hand down to the programs it starts (default 4096, max 16384)
 //! ability    = main ui bin/counter.pie     # name, kind (ui | service), entry file in the package
+//! handles    = view main          # an intent action this program accepts, and the ability that gets it (repeatable, at most 8)
+//! sends      = view               # an intent action this program may send to other programs (repeatable, at most 8)
+//! permission = notifications      # may post notifications
 //! ```
 //! A signed package is accepted if its key is in the system's trust store (`/system/etc/program-keys`, lines `name = <64 hex digits of
 //! the public key>`) and the signature verifies; a package without one only if the policy (`/system/etc/program-policy`,
@@ -98,6 +101,8 @@ pub enum Permission {
     /// The programs it starts never get more than it has: file access only if it has `allfiles`, network only if it has `network`,
     /// and they cannot start programs themselves.
     Spawn,
+    /// May post notifications (the notification service of the program manager keeps them for the shade).
+    Notifications,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +149,18 @@ pub struct ServiceRef {
 pub const MAX_PROVIDES: usize = 4;
 pub const MAX_USES: usize = 8;
 
+/// An intent action a program accepts (`handles = ACTION ABILITY`): the program manager delivers an intent with that action to the named ability, starting it if it is not running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handler {
+    pub action: String,
+    pub ability: String,
+}
+
+/// Longest intent action: `[a-z0-9_.-]`, not starting with a dot.
+pub const MAX_ACTION: usize = 32;
+pub const MAX_HANDLES: usize = 8;
+pub const MAX_SENDS: usize = 8;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub id: String,
@@ -170,6 +187,12 @@ pub struct Manifest {
     pub provides: Vec<ServiceRef>,
     /// The services it may connect to (at most `MAX_USES`).
     pub uses: Vec<ServiceRef>,
+    /// `permission = notifications`: it may post notifications.
+    pub notifications: bool,
+    /// The intent actions it accepts, and the ability each goes to (at most `MAX_HANDLES`).
+    pub handles: Vec<Handler>,
+    /// The intent actions it may send to other programs (at most `MAX_SENDS`); an intent to itself needs no declaration.
+    pub sends: Vec<String>,
     pub abilities: Vec<Ability>,
 }
 
@@ -186,8 +209,14 @@ impl Manifest {
             Permission::AllFiles => self.allfiles,
             Permission::Admin => self.admin,
             Permission::Spawn => self.spawn,
+            Permission::Notifications => self.notifications,
         }
     }
+}
+
+/// An intent action: the characters of an identifier, up to `MAX_ACTION` of them.
+pub fn action_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= MAX_ACTION && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.')) && !s.starts_with('.')
 }
 
 fn ident_ok(s: &str) -> bool {
@@ -225,6 +254,9 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
         desktop: false,
         provides: Vec::new(),
         uses: Vec::new(),
+        notifications: false,
+        handles: Vec::new(),
+        sends: Vec::new(),
         abilities: Vec::new(),
     };
     let mut spawn_pages: Option<u32> = None;
@@ -239,7 +271,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
         if v.is_empty() {
             return Err(bad("empty value"));
         }
-        if !matches!(k, "permission" | "ability" | "provides" | "uses") {
+        if !matches!(k, "permission" | "ability" | "provides" | "uses" | "handles" | "sends") {
             if seen.contains(&k) {
                 return Err(bad("duplicate key"));
             }
@@ -311,6 +343,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
                 "allfiles" => m.allfiles = true,
                 "admin" => m.admin = true,
                 "spawn" => m.spawn = true,
+                "notifications" => m.notifications = true,
                 "shell" => {
                     m.shell = true;
                     m.display = true;
@@ -343,6 +376,34 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
                     return Err(bad("too many services"));
                 }
                 list.push(ServiceRef { name: name.into(), version });
+            }
+            "handles" => {
+                let mut it = v.split_whitespace();
+                let (Some(action), Some(ability), None) = (it.next(), it.next(), it.next()) else {
+                    return Err(bad("handles needs: action ability"));
+                };
+                if !action_ok(action) || !ident_ok(ability) {
+                    return Err(bad("bad action or ability name"));
+                }
+                if m.handles.iter().any(|h| h.action == action) {
+                    return Err(bad("an action is handled twice"));
+                }
+                if m.handles.len() == MAX_HANDLES {
+                    return Err(bad("too many handles"));
+                }
+                m.handles.push(Handler { action: action.into(), ability: ability.into() });
+            }
+            "sends" => {
+                if !action_ok(v) {
+                    return Err(bad("bad action name"));
+                }
+                if m.sends.iter().any(|a| a == v) {
+                    return Err(bad("an action is sent twice"));
+                }
+                if m.sends.len() == MAX_SENDS {
+                    return Err(bad("too many sends"));
+                }
+                m.sends.push(v.into());
             }
             "ability" => {
                 let mut it = v.split_whitespace();
@@ -379,6 +440,9 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
     }
     if m.abilities.is_empty() {
         return Err(bad("no ability"));
+    }
+    if m.handles.iter().any(|h| !m.abilities.iter().any(|a| a.name == h.ability)) {
+        return Err(bad("handles names an ability the package does not have"));
     }
     m.spawn_pages = match (m.spawn, spawn_pages) {
         (true, n) => n.unwrap_or(DEFAULT_SPAWN_PAGES),
