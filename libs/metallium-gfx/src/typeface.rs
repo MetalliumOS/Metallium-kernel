@@ -65,28 +65,31 @@ impl Canvas<'_> {
     pub fn label(&mut self, x: i32, y: i32, face: &Face, color: u32, alpha: u32, s: &str) -> i32 {
         let mut pen = x * 16;
         let clip = self.clip();
+        // coverage of each of the 16 glyph levels at this opacity (what `nibble * 17 * alpha / 255` was worked out as per pixel)
+        let mut cov_of = [0u32; 16];
+        for (n, c) in cov_of.iter_mut().enumerate() {
+            *c = n as u32 * 17 * alpha.min(255) / 255;
+        }
         for ch in s.chars() {
             let Some(g) = face.glyph(ch).or_else(|| face.glyph('?')) else { continue };
             if g.w > 0 && g.h > 0 {
                 let (gx, gy) = (((pen + 8) >> 4) + g.bx as i32, y + g.by as i32);
                 let (w, h) = (g.w as i32, g.h as i32);
                 if crate::Rect::new(gx, gy, w, h).overlaps(&clip) {
-                    for row in 0..h {
+                    // the glyph's rows and columns inside the clip, worked out once
+                    let (r0, r1) = ((clip.y - gy).max(0), (clip.bottom() - gy).min(h));
+                    let (c0, c1) = ((clip.x - gx).max(0), (clip.right() - gx).min(w));
+                    for row in r0..r1 {
                         let py = gy + row;
-                        if py < clip.y || py >= clip.bottom() {
-                            continue;
-                        }
-                        for col in 0..w {
-                            let px = gx + col;
-                            if px < clip.x || px >= clip.right() {
-                                continue;
-                            }
-                            let i = (row * w + col) as usize;
+                        let base = (row * w) as usize;
+                        let o = (py * self.stride + gx) as usize;
+                        for col in c0..c1 {
+                            let i = base + col as usize;
                             let byte = face.data[g.off as usize + i / 2];
-                            let cov = (if i % 2 == 0 { byte & 15 } else { byte >> 4 }) as u32 * 17;
-                            if cov != 0 {
-                                let p = self.at(px, py);
-                                *p = blend(*p, color, cov * alpha.min(255) / 255);
+                            let nib = (if i % 2 == 0 { byte & 15 } else { byte >> 4 }) as usize;
+                            if nib != 0 {
+                                let p = &mut self.px[o + col as usize];
+                                *p = blend(*p, color, cov_of[nib]);
                             }
                         }
                     }

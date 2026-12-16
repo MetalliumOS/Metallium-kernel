@@ -603,6 +603,13 @@ impl<'a> Canvas<'a> {
             let band = dy.min(dst.h - 1 - dy);
             let so = (sy * ss) as usize;
             let o = (y * self.stride + vis.x) as usize;
+            // a row that reads the same source row as the one above it (an enlargement) is a copy of it
+            let same_as_above = y > vis.y && sy == ((((dy - 1) as i64 * sh as i64) / dst.h as i64).clamp(0, sh as i64 - 1) as i32) && (dy - 1).min(dst.h - 1 - (dy - 1)) >= radius;
+            if same_as_above && band >= radius && alpha == 255 {
+                let prev = o - self.stride as usize;
+                self.px.copy_within(prev..prev + vis.w as usize, o);
+                continue;
+            }
             let row = &mut self.px[o..o + vis.w as usize];
             if band >= radius {
                 // no corner on this row: every pixel has full coverage
