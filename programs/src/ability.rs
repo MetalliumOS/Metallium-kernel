@@ -67,6 +67,9 @@ pub trait Ability {
 
 /// Keep two words for the next instance of this ability: if it is restarted after a crash, `on_create` receives them.
 /// (Kept in `progmgr`'s memory, so they survive a crash of the ability but not a restart of the manager.)
+/// The program manager's op that says "on_suspend has run": it freezes the program (`FREEZE`) when it still wants it suspended.
+const OP_SUSPENDED: u64 = 20;
+
 pub fn save(a: u64, b: u64) -> bool {
     matches!(crate::call(PROGRAM_EP_SLOT, [OP_SAVE, a, b]), (0, r) if r[0] == 0)
 }
@@ -104,6 +107,8 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
             ST_SUSPENDED if !suspended => {
                 suspended = true;
                 a.on_suspend();
+                // now the manager may stop the program for good (the kernel holds back every thread until it resumes it); an answer comes when it goes on
+                let _ = crate::call(PROGRAM_EP_SLOT, [OP_SUSPENDED, 0, 0]);
             }
             st @ (ST_FOREGROUND | ST_BACKGROUND) if suspended => {
                 suspended = false;

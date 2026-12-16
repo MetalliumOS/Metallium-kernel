@@ -47,6 +47,11 @@ fn state(id: &str, ab: u64) -> State {
     State { state: r[1] & 0xFF, restarts: (r[1] >> 8) & 0xFFFF, running: (r[1] >> 24) & 1 == 1, exit: r[2] }
 }
 
+/// How many tasks the kernel holds back (`FREEZE`; state code 11 in the task table).
+fn frozen_tasks() -> usize {
+    (0..64u64).filter(|&t| { let r = svc(SYSINFO, 3, t, 0, 0, 0); r[0] == 0 && r[3] == 11 }).count()
+}
+
 fn saved(id: &str, ab: u64) -> (u64, u64) {
     let r = ask(OP_SAVED, ab, id);
     (r[1], r[2])
@@ -264,7 +269,10 @@ program!("progctl", |c| {
     sleep(60);
     let frozen = saved("counter", 0).0 == n_s;
     check("a background ability can be suspended: it is told (on_suspend), its ticks stop, and a foreground one is refused", sus_refused_fg && sus_ok && frozen, &alloc::format!("(count {n_s} -> {})", saved("counter", 0).0));
+    let held = until(100, || frozen_tasks() >= 1);
+    check("... and once it has said so the kernel holds all its threads back (FREEZE: task state 11), not only the ability's good manners", held, &alloc::format!("({} held)", frozen_tasks()));
     let res_ok = ask(OP_RESUME, 0, "counter")[0] == 0 && until(100, || saved("counter", 0).1 & 32 == 32) && state("counter", 0).state == BG;
+    check("... and resuming lets the kernel schedule it again", frozen_tasks() == 0, "");
     let n_r = saved("counter", 0).0;
     let moving = until(100, || saved("counter", 0).0 > n_r);
     check("... and resumed (on_resume, back in the background, ticking again); asking for the foreground of a suspended one resumes it too", res_ok && moving && ask(OP_SUSPEND, 0, "counter")[0] == 0 && ask(OP_FOREGROUND, 0, "counter")[0] == 0 && until(100, || state("counter", 0).state == FG), "");

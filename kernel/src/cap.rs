@@ -66,6 +66,9 @@ pub const R_REVOKE: Rights = 1 << 10; // (rights mean what the kind says: this o
 pub const R_RT: Rights = 1 << 11;
 /// Switch the machine off or restart it (`POWER`). A right of the `Admin` kind (like `R_REVOKE` and `R_KILL`), sharing a bit with `R_RT` which belongs to `Sched`.
 pub const R_POWER: Rights = 1 << 11;
+/// Administrative right: may hold back and release the threads of a program started at run time (`FREEZE`). A right of the `Admin` kind (bit 12 means spawn for a `Spawn`
+/// capability); held by the program manager, to suspend programs for real.
+pub const R_FREEZE: Rights = 1 << 12;
 /// May create programs (SPAWN). Delegated with the grant right so that programs can start programs.
 pub const R_SPAWN: Rights = 1 << 12;
 /// On a Spawn capability: programs it starts may be given file-system access.

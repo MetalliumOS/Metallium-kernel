@@ -31,6 +31,9 @@ const OP_RESUME: u64 = 17;
 /// endpoint into), `w1`, `w2` = the service name (16 bytes); CONNECT: `w0 = op | minimum version << 16`, name as before: replies `[OK, slot in the caller's table, provider's version]`.
 const OP_SVC_REGISTER: u64 = 18;
 const OP_SVC_CONNECT: u64 = 19;
+/// An ability tells the manager that `on_suspend` has run: the manager has the kernel hold back all its threads (`FREEZE`) until the manager resumes it.
+const OP_SUSPENDED: u64 = 20;
+const FREEZE: u64 = 57;
 const OP_LIST: u64 = 8;
 const OP_INFO: u64 = 10;
 const OP_SAVED: u64 = 11;
@@ -99,6 +102,8 @@ struct Inst {
     kill_at: u64,
     restart_at: Option<u64>,
     saved: Option<(u64, u64)>,
+    /// The kernel holds its threads back (`FREEZE`): set when it was suspended and said so.
+    frozen: bool,
     /// Permissions the program was started without (bit 0 files, 1 network, 2 display, 3 shell, 4 allfiles, 5 admin, 6 spawn): a launch can only narrow what the manifest declares.
     off: u8,
 }
@@ -435,7 +440,7 @@ impl Mgr {
             }
             None => {
                 let Some(entry) = (0..ENTRIES).find(|e| !self.insts.iter().any(|i| i.entry == *e)) else { return [E_NOSLOT, 0, 0] };
-                self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, off: 0 });
+                self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, frozen: false, off: 0 });
                 self.insts.len() - 1
             }
         };
@@ -456,6 +461,7 @@ impl Mgr {
         let Some(ix) = self.inst(id, ab) else { return if self.program(id).is_some() { E_STATE } else { E_NOAPP } };
         let entry = self.insts[ix].entry;
         if self.insts[ix].child.is_some() {
+            self.unfreeze(ix); // (it has to run to hear on_destroy)
             self.set_state(entry, ST_DESTROYING);
             self.insts[ix].state = ST_DESTROYING;
             self.insts[ix].kill_at = now + GRACE;
@@ -477,9 +483,20 @@ impl Mgr {
         if self.insts[ix].state != from || self.insts[ix].child.is_none() {
             return E_STATE;
         }
+        self.unfreeze(ix);
         self.insts[ix].state = to;
         self.set_state(self.insts[ix].entry, to);
         OK
+    }
+
+    /// Let the kernel schedule the program's threads again (a no-op when it is not frozen).
+    fn unfreeze(&mut self, ix: usize) {
+        if self.insts[ix].frozen {
+            if let Some(c) = &self.insts[ix].child {
+                let _ = svc(FREEZE, ADMIN_SLOT as u64, c.id() as u64, 0, 0, 0);
+            }
+            self.insts[ix].frozen = false;
+        }
     }
 
     fn switch(&mut self, id: &str, ab: usize, to: u32) -> u64 {
@@ -647,6 +664,16 @@ impl Mgr {
         match w[0] & 0xFF {
             OP_SVC_REGISTER => return self.svc_register(sender, w),
             OP_SVC_CONNECT => return self.svc_connect(sender, w),
+            OP_SUSPENDED => {
+                if let Some(ix) = self.sender_inst(sender) {
+                    if self.insts[ix].state == ST_SUSPENDED {
+                        // (the reply is sent from the kernel's side while it is frozen: it reads it when it goes on)
+                        let r = svc(FREEZE, ADMIN_SLOT as u64, sender, 1, 0, 0)[0] as i64;
+                        self.insts[ix].frozen = r > 0;
+                    }
+                }
+                return [OK, 0, 0];
+            }
             _ => {}
         }
         if w[0] != OP_SAVE {
@@ -743,6 +770,7 @@ impl Mgr {
 
     fn ended(&mut self, ix: usize, code: u64, now: u64) {
         // the compositor drops the task's windows now: a restart may get the same task number, and its old windows must not stay behind
+        self.insts[ix].frozen = false; // (its threads are gone; a restart starts free)
         if let Some(c) = self.insts[ix].child.take() {
             self.drop_services(c.id() as u64);
         }

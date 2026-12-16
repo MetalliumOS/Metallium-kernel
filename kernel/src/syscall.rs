@@ -127,6 +127,9 @@ pub const IOMMU_SETUP: u64 = 55;
 /// which memory and which ids. 0 when done; `E_NOSYS` where the machine has no secure side to ask; `E_INVAL` for a bad range; `E_PERM` when the platform refuses the ids; the secure monitor's
 /// own refusal comes back as `E_FULL`.
 pub const MEM_ASSIGN: u64 = 56;
+/// FREEZE(admin slot, task, on) -> how many tasks (threads) were held back or released: while a program is frozen none of its threads is scheduled (its sleeps and replies still
+/// complete underneath, and it goes on from where it was at release). Needs an `Admin` capability with `R_FREEZE`; only programs started at run time can be named, never the caller's own.
+pub const FREEZE: u64 = 57;
 pub const SC_RT_SET: u64 = 1;
 pub const SC_RT_WAIT: u64 = 2;
 pub const SC_RT_CLEAR: u64 = 3;
@@ -209,6 +212,7 @@ fn run(cur: usize) -> (u64, Out) {
         SYSINFO => sysinfo(cur, a1, a2),
         KILL_ROLE => kill_role(cur, a1, a2),
         REVOKE_OF => revoke_of(cur, a1, a2, a3),
+        FREEZE => freeze_call(cur, a1, a2, a3),
         RESTORE_OF => restore_of(cur, a1, a2, a3),
         POWER => power(cur, a1, a2, a3),
         SCHED => sched_call(cur, [a1, a2, a3, a4, f.x[5]]),
@@ -723,6 +727,7 @@ fn sysinfo(cur: usize, page: u64, arg: u64) -> Out {
                 State::ChildWait(_) => 8,
                 State::Embryo => 9,
                 State::WordWait(_) => 10,
+                State::Frozen => 11,
             };
             let nm = info(t).name;
             let name = nm.as_bytes();
@@ -1128,6 +1133,24 @@ fn is_creator_root(t: usize, slot: usize, c: &Cap) -> bool {
         _ => false,
     };
     object_root || (crate::cap::parent_of(c.node).is_none() && !crate::spawn::session_cap_ok(t, slot, c.kind, c.obj, c.rights))
+}
+
+/// Hold back or release every thread of another program (see `FREEZE`).
+fn freeze_call(cur: usize, admin: u64, target: u64, on: u64) -> Out {
+    if let Err(e) = lookup(cur, admin, Kind::Admin, R_FREEZE) {
+        return Out::Ret(e);
+    }
+    let t = target as usize;
+    if t >= task::limit() || t < task::FIRST_DYNAMIC_TASK || task::aspace(t) == task::aspace(cur) || matches!(sched::state(t), State::Free | State::Dead | State::Embryo) {
+        return Out::Ret(E_INVAL);
+    }
+    let leader = task::aspace(t);
+    let mut n = 0;
+    for m in task::members(leader) {
+        sched::freeze(m, on != 0);
+        n += 1;
+    }
+    Out::Ret(n)
 }
 
 /// Revoke one capability of another program (see `REVOKE_OF`).

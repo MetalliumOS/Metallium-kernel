@@ -123,6 +123,8 @@ pub enum State {
     WordWait(u64),
     /// A program created by SPAWN whose code is still being loaded by its parent (spawn.rs); never scheduled.
     Embryo,
+    /// Ready, but held back by `FREEZE` (the program is suspended): a view of the scheduler, never stored (see `sched::state`); a wakeup still makes the task Ready underneath.
+    Frozen,
     Dead,
 }
 
@@ -377,7 +379,7 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
                 install(t, tid, 26, Kind::Spawn, 0, R_SPAWN | R_SPAWN_FS | R_SPAWN_NET | R_GRANT);
                 install(t, tid, 12, Kind::Factory, 0, R_EP_CREATE | R_GRANT);
                 install(t, tid, 27, Kind::Endpoint, ipc::EP_DRIVER, R_SEND | R_GRANT);
-                install(t, tid, 28, Kind::Admin, 0, R_REVOKE | R_GRANT | R_POWER); // (the console session hands a copy to the program manager for the task manager, and one with only `R_POWER` to the console)
+                install(t, tid, 28, Kind::Admin, 0, R_REVOKE | R_GRANT | R_POWER | R_FREEZE); // (the console session hands a copy to the program manager for the task manager, and one with only `R_POWER` to the console)
             }
             if crate::platform::chaos_seed() != 0 {
                 // chaos mode: the conductor drives a workload against every service and starts the monkey

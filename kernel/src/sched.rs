@@ -66,6 +66,7 @@ fn encode(s: State) -> u64 {
         State::ChildWait(c) => 8 | (c as u64) << 8,
         State::Embryo => 9,
         State::WordWait(d) => 10 | d << 8,
+        State::Frozen => 1, // (a view, never stored: what would be stored is Ready)
     }
 }
 
@@ -188,6 +189,9 @@ static IRQ_DEADLINE: crate::table::Table<AtomicU64> = crate::table::Table::new()
 pub fn doom(tid: usize, why: Doom) {
     DOOM_WHY[tid].store(why as u8, Ordering::SeqCst);
     DOOMED[tid].store(true, Ordering::SeqCst);
+    if is_frozen(tid) {
+        freeze(tid, false); // (a condemned task must run to be killed)
+    }
     let s = state(tid);
     if matches!(s, State::RecvWait(_) | State::CallWait | State::Sleep(_) | State::IrqWait(_) | State::RingWait(_) | State::ChildWait(_) | State::Embryo | State::WordWait(_)) {
         let _ = wake_if(tid, s);
@@ -211,7 +215,38 @@ pub fn clear_doom(tid: usize) {
 }
 
 pub fn state(tid: usize) -> State {
-    decode(SLOT[tid].state.load(Ordering::Acquire))
+    let s = decode(SLOT[tid].state.load(Ordering::Acquire));
+    // (a frozen task that is runnable reads as Frozen: every place that looks for runnable tasks looks for Ready, so none of them takes it)
+    if s == State::Ready && FROZEN[tid].load(Ordering::SeqCst) {
+        return State::Frozen;
+    }
+    s
+}
+
+/// Tasks held back by `FREEZE`: their run state goes on as usual underneath (a sleep ends, a reply arrives), but none is scheduled until `freeze(.., false)`.
+static FROZEN: crate::table::Table<AtomicBool> = crate::table::Table::new();
+
+/// Hold back (or release) one task. A task running on another core is interrupted so that it stops at once.
+pub fn freeze(tid: usize, on: bool) {
+    FROZEN[tid].store(on, Ordering::SeqCst);
+    publish(tid);
+    if on {
+        let mut mask = 0u32;
+        for c in 0..MAX_CPUS {
+            if CURRENT[c].load(Ordering::Relaxed) == tid {
+                mask |= 1 << c;
+            }
+        }
+        if mask != 0 {
+            crate::gic::send_sgi_to(mask, 0); // (SGI_WAKE: the core looks at what it should run)
+        }
+    } else {
+        unstamp(tid); // (runnable again: a core is to be found for it)
+    }
+}
+
+pub fn is_frozen(tid: usize) -> bool {
+    FROZEN[tid].load(Ordering::SeqCst)
 }
 
 /// Which tasks are worth looking at, so the scheduler need not look at all of them: bit `i` of the
@@ -353,6 +388,9 @@ fn each(m: impl Into<u64>) -> impl Iterator<Item = usize> {
 pub fn set_state(tid: usize, s: State) {
     if s == State::Ready {
         unstamp(tid);
+    }
+    if matches!(s, State::Free | State::Dead | State::Embryo) {
+        FROZEN[tid].store(false, Ordering::SeqCst); // (a slot's next task must not start frozen)
     }
     // SeqCst: pairs with the idle protocol (a core checks for work after announcing itself idle)
     SLOT[tid].state.store(encode(s), Ordering::SeqCst);
@@ -1790,6 +1828,7 @@ pub fn semihost_exit(code: u32) -> ! {
 pub fn init_tables(n: usize) {
     SLOT.init(n, |_| Slot::NEW);
     DOOMED.init(n, |_| const { AtomicBool::new(false) });
+    FROZEN.init(n, |_| const { AtomicBool::new(false) });
     DOOM_WHY.init(n, |_| const { AtomicU8::new(0) });
     IRQ_DEADLINE.init(n, |_| const { AtomicU64::new(0) });
     TPIDR.init(n, |_| const { AtomicU64::new(0) });
