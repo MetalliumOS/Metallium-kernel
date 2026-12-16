@@ -11,6 +11,8 @@ description = "Programs that run on Metallium-OS as ordinary tasks (started with
 metallium-loader = { path = "../libs/metallium-loader" }
 metallium-map = { path = "../libs/metallium-map" }
 metallium-crypt = { path = "../libs/metallium-crypt" }
+# TLS for HTTPS (stacks live in their own repositories)
+metallium-tls = { path = "../../Metallium-networking/crates/metallium-tls" }
 
 # The network programs (tests and tools for the network service) are in the networking repository, checked out next to this one.
 [[bin]]
@@ -20,6 +22,10 @@ path = "../../Metallium-networking/programs/nettest.rs"
 [[bin]]
 name = "netcheck"
 path = "../../Metallium-networking/programs/netcheck.rs"
+
+[[bin]]
+name = "tlstest"
+path = "../../Metallium-networking/programs/tlstest.rs"
 
 [[bin]]
 name = "fetch"

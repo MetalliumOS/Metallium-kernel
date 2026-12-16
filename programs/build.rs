@@ -10,7 +10,7 @@ fn main() {
             }
         }
         // (the network programs are built from the networking repository, see Cargo.toml)
-        for n in ["nettest", "netcheck", "fetch"] {
+        for n in ["nettest", "netcheck", "fetch", "tlstest"] {
             println!("cargo:rustc-link-arg-bin={n}=-soname={n}");
         }
     }

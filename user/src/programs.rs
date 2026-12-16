@@ -1540,6 +1540,11 @@ pub fn net_tests() {
         println!("[client] TEST the network test program is in the system image: FAIL");
         return;
     }
+    // (reading a program image fills the file cache: the small programs' images are read once before the count, so it measures what the tests leave behind, not the cache)
+    for name in ["netcheck", "fetch", "tlstest"] {
+        let _ = v.read_file(&alloc::format!("/system/bin/{name}"));
+    }
+    sleep(20);
     let frames0 = sysinfo(0)[3];
     let nodes0 = sysinfo(1)[5];
     let run = |mode: u64| -> (i64, String, String) {
@@ -1583,6 +1588,14 @@ pub fn net_tests() {
     println!("[client] net: fetch got {} bytes, errors {:?}", out.len(), String::from_utf8_lossy(&err));
     println!("[client] TEST net: the fetch program gets a web page from the host (exit {code}): {}",
         verdict(code == 0 && text.starts_with("HTTP/1.0 200 OK") && text.contains("hello from the host, you asked for /hello")));
+    let tlstest = v.read_file("/system/bin/tlstest").unwrap_or_default();
+    let (code, out, err) = run_with_console3(Req::new().net().heap(1200).args(b"tlstest\0"), &tlstest, b"");
+    let text = String::from_utf8_lossy(&out).into_owned();
+    for l in text.lines().filter(|l| l.starts_with("tlstest ")) {
+        println!("[client] net: {l}");
+    }
+    println!("[client] net: tlstest errors {:?}", String::from_utf8_lossy(&err));
+    println!("[client] TEST net: HTTPS: a good certificate is accepted; a wrong name, an expired certificate and an unknown authority are each refused (exit {code}): {}", verdict(code == 0 && text.matches(": PASS").count() >= 6));
     let (code, _, _) = run(13);
     println!("[client] TEST net: when the network service dies its clients are told, and it comes back (exit {code}): {}", verdict(code == 0));
     sleep(60);

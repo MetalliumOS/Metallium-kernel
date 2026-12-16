@@ -43,6 +43,8 @@ pub mod ipc;
 // the network client API (sockets, name lookup, ping) lives in the networking repository, checked out next to this one
 #[path = "../../../Metallium-networking/client/net.rs"]
 pub mod net;
+#[path = "../../../Metallium-networking/client/tls.rs"]
+pub mod tls;
 pub mod process;
 pub mod random;
 pub mod rt;
