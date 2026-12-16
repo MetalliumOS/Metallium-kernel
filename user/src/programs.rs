@@ -1540,11 +1540,10 @@ pub fn net_tests() {
         println!("[client] TEST the network test program is in the system image: FAIL");
         return;
     }
-    // (reading a program image fills the file cache: the small programs' images are read once before the count, so it measures what the tests leave behind, not the cache)
-    for name in ["netcheck", "fetch", "tlstest"] {
-        let _ = v.read_file(&alloc::format!("/system/bin/{name}"));
-    }
-    sleep(20);
+    // (the images of the small programs are read first: they stay in the conductor's heap, and the count below is of what the tests leave behind)
+    let netcheck = v.read_file("/system/bin/netcheck").unwrap_or_default();
+    let fetch = v.read_file("/system/bin/fetch").unwrap_or_default();
+    let tlstest = v.read_file("/system/bin/tlstest").unwrap_or_default();
     let frames0 = sysinfo(0)[3];
     let nodes0 = sysinfo(1)[5];
     let run = |mode: u64| -> (i64, String, String) {
@@ -1576,8 +1575,6 @@ pub fn net_tests() {
         println!("[client] TEST net: {what} (exit {code}): {}", verdict(code == 0));
     }
     // the little programs a person would use
-    let netcheck = v.read_file("/system/bin/netcheck").unwrap_or_default();
-    let fetch = v.read_file("/system/bin/fetch").unwrap_or_default();
     let (code, out, _) = run_with_console3(Req::new().net().args(b"netcheck\0localhost\0"), &netcheck, b"");
     let text = String::from_utf8_lossy(&out).into_owned();
     println!("[client] net: netcheck says {text:?}");
@@ -1588,7 +1585,6 @@ pub fn net_tests() {
     println!("[client] net: fetch got {} bytes, errors {:?}", out.len(), String::from_utf8_lossy(&err));
     println!("[client] TEST net: the fetch program gets a web page from the host (exit {code}): {}",
         verdict(code == 0 && text.starts_with("HTTP/1.0 200 OK") && text.contains("hello from the host, you asked for /hello")));
-    let tlstest = v.read_file("/system/bin/tlstest").unwrap_or_default();
     let (code, out, err) = run_with_console3(Req::new().net().heap(1200).args(b"tlstest\0"), &tlstest, b"");
     let text = String::from_utf8_lossy(&out).into_owned();
     for l in text.lines().filter(|l| l.starts_with("tlstest ")) {
