@@ -48,6 +48,11 @@ pub trait Ability {
     fn tick_interval(&self) -> u64 {
         10
     }
+    /// Run the application's pending work (its async tasks, see `async_rt`) and say when it needs to run next: `Some(deadline)` in ticks, or `None` for "when woken". Called
+    /// after every callback and before every sleep.
+    fn poll(&mut self) -> Option<u64> {
+        None
+    }
     /// Checked after every callback: `true` makes the ability end (after `on_destroy`), as if the manager had stopped it.
     fn wants_exit(&self) -> bool {
         false
@@ -74,8 +79,10 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
     let (state, seq) = (word(O_STATE), word(O_SEQ));
     // SAFETY: as above: O_SAVED0/O_SAVED1 (8 and 16) are 8-aligned offsets inside this 32-byte entry of the mapped page, read-only here; progmgr wrote them before releasing O_RESTORED, which was just Acquire-loaded.
     let restored = (word(O_RESTORED).load(Ordering::Acquire) != 0).then(|| unsafe { (*(e.add(O_SAVED0) as *const u64), *(e.add(O_SAVED1) as *const u64)) });
+    crate::async_rt::set_wake_also(seq);
     a.on_create(restored);
     let mut shown = 0u32;
+    let mut last_tick = crate::ticks();
     loop {
         if a.wants_exit() {
             a.on_destroy();
@@ -97,8 +104,12 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
             }
             _ => {}
         }
-        // sleep until the manager changes something or a tick is due
-        if wait_word(seq, s, a.tick_interval().max(1)) == crate::thread::E_TIMEDOUT {
+        // the application's own work (async tasks) runs before every sleep; the sleep ends at the next tick or the next timer, whichever is first
+        let next_tick = last_tick + a.tick_interval().max(1);
+        let wake = a.poll().map_or(next_tick, |d| d.min(next_tick));
+        wait_word(seq, s, wake.saturating_sub(crate::ticks()).max(1));
+        if crate::ticks() >= next_tick {
+            last_tick = crate::ticks();
             a.on_tick();
         }
     }

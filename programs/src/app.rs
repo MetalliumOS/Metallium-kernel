@@ -163,6 +163,14 @@ impl AppContext {
     pub fn preferences(&self) -> Preferences {
         Preferences(())
     }
+    /// Start an async task (`async_rt`): it runs between the callbacks, on the application's thread, and the application sleeps while no task is ready. See `async_rt::spawn`.
+    pub fn spawn<F, T>(&self, f: F) -> crate::async_rt::JoinHandle<T>
+    where
+        F: core::future::Future<Output = T> + 'static,
+        T: 'static,
+    {
+        crate::async_rt::spawn(f)
+    }
     /// Keep two words for the next instance, if this one crashes (kept by the manager, not on the storage).
     pub fn save_state(&self, a: u64, b: u64) -> bool {
         ability::save(a, b)
@@ -249,6 +257,9 @@ impl<A: UIAbility> Ability for UiAdapter<A> {
     fn tick_interval(&self) -> u64 {
         self.app.tick_interval()
     }
+    fn poll(&mut self) -> Option<u64> {
+        crate::async_rt::run_until_idle()
+    }
     fn wants_exit(&self) -> bool {
         self.app.wants_exit()
     }
@@ -268,6 +279,9 @@ impl<A: ServiceAbility> Ability for ServiceAdapter<A> {
     }
     fn tick_interval(&self) -> u64 {
         self.app.tick_interval()
+    }
+    fn poll(&mut self) -> Option<u64> {
+        crate::async_rt::run_until_idle()
     }
     fn wants_exit(&self) -> bool {
         self.app.wants_exit()

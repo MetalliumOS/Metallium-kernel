@@ -33,6 +33,7 @@ pub const SYSINFO: u64 = 21;
 
 pub mod ability;
 pub mod app;
+pub mod async_rt;
 pub mod env;
 pub mod fs;
 pub mod ctl;

@@ -188,7 +188,7 @@ program!("progctl", |c| {
 
     // The data partition outlives a boot (and `make test` boots several times on one disk image): start from nothing, and
     // leave nothing (the programs are uninstalled at the end, which removes their directories).
-    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes"];
+    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker"];
     for id in ids {
         ask(OP_STOP, 0, id);
     }
@@ -307,6 +307,11 @@ program!("progctl", |c| {
     let answered_n = until(300, || saved("notes", 0).1 == 0xFEED);
     let an = saved("notes", 0).0;
     check("an application written for the SDK (UIAbility, AppContext) runs under the manager: identity, API level, lifecycle, private storage and preferences work, bad names are refused", sn[0] == 0 && answered_n && an == 0x1FF, &alloc::format!("(answer {an:#x} of 0x1ff)"));
+    // ---- the async executor (programs/src/async_rt.rs): tasks, timers, a timeout, a join, yields, and an idle application that does not poll ----
+    let st = ask(OP_START, 0, "ticker");
+    let answered_t = until(600, || saved("ticker", 0).1 == 0xFEED);
+    let at = saved("ticker", 0).0;
+    check("an application's async tasks run under the manager: sleeps take their time, timeouts elapse or not, a join delivers, yields take turns, and a sleeping application does not poll while on_tick goes on", st[0] == 0 && answered_t && at == 0x7F, &alloc::format!("(answer {at:#x} of 0x7f)"));
     ask(OP_STOP, 0, "notes");
     until(300, || !state("notes", 0).running);
     let sn2 = ask(OP_START, 0, "notes");
