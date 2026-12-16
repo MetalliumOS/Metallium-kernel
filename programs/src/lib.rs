@@ -46,6 +46,7 @@ pub mod net;
 pub mod process;
 pub mod random;
 pub mod rt;
+pub mod services;
 pub mod sync;
 pub mod thread;
 pub mod time;

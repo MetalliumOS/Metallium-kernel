@@ -133,6 +133,17 @@ pub struct Ability {
     pub entry: String,
 }
 
+/// A service a program provides (`provides = NAME VERSION`) or declares that it uses (`uses = NAME MINIMUM-VERSION`): the service registry of the program manager hands a
+/// connection (a send capability) only to a program that declared the use, and only of a provider whose version is at least the minimum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceRef {
+    pub name: String,
+    pub version: u32,
+}
+
+pub const MAX_PROVIDES: usize = 4;
+pub const MAX_USES: usize = 8;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub id: String,
@@ -155,6 +166,10 @@ pub struct Manifest {
     pub spawn_pages: u32,
     /// `role = desktop`: the program is the desktop's main program; the manager tells the compositor so after it starts it.
     pub desktop: bool,
+    /// The services it provides (at most `MAX_PROVIDES`): it gets an endpoint factory to make the endpoint it registers.
+    pub provides: Vec<ServiceRef>,
+    /// The services it may connect to (at most `MAX_USES`).
+    pub uses: Vec<ServiceRef>,
     pub abilities: Vec<Ability>,
 }
 
@@ -208,6 +223,8 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
         spawn: false,
         spawn_pages: 0,
         desktop: false,
+        provides: Vec::new(),
+        uses: Vec::new(),
         abilities: Vec::new(),
     };
     let mut spawn_pages: Option<u32> = None;
@@ -222,7 +239,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
         if v.is_empty() {
             return Err(bad("empty value"));
         }
-        if !matches!(k, "permission" | "ability") {
+        if !matches!(k, "permission" | "ability" | "provides" | "uses") {
             if seen.contains(&k) {
                 return Err(bad("duplicate key"));
             }
@@ -309,6 +326,24 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
                 }
                 _ => return Err(bad("unknown role")),
             },
+            "provides" | "uses" => {
+                let mut it = v.split_whitespace();
+                let (Some(name), Some(ver), None) = (it.next(), it.next(), it.next()) else {
+                    return Err(bad("provides and uses need: name version"));
+                };
+                let version: u32 = ver.parse().map_err(|_| bad("bad service version"))?;
+                if !ident_ok(name) || version == 0 || version > 0xFFFF {
+                    return Err(bad("bad service name or version (1..=65535)"));
+                }
+                let list = if k == "provides" { &mut m.provides } else { &mut m.uses };
+                if list.iter().any(|x| x.name == name) {
+                    return Err(bad("a service is named twice"));
+                }
+                if list.len() == if k == "provides" { MAX_PROVIDES } else { MAX_USES } {
+                    return Err(bad("too many services"));
+                }
+                list.push(ServiceRef { name: name.into(), version });
+            }
             "ability" => {
                 let mut it = v.split_whitespace();
                 let (Some(name), Some(kind), Some(entry), None) = (it.next(), it.next(), it.next(), it.next()) else {

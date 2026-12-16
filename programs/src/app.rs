@@ -7,6 +7,7 @@
 //! with the services behind it):
 //! * [`AppContext::identity`], [`AppContext::lifecycle`], [`AppContext::api_level`];
 //! * [`AppContext::storage`]: named byte blobs in the application's private directory (`/data`, which is the application's own: the manager's file session is scoped to it);
+//! * [`AppContext::services`]: the capability-aware service registry (connect to a declared service, offer a declared one, reconnect after the provider restarts);
 //! * [`AppContext::preferences`]: small text settings kept in one of those blobs;
 //! * [`AppContext::save_state`] / [`AppContext::restored_state`]: two words that the manager keeps for the next instance after a crash;
 //! * state restoration: an application that implements `save_state` / `restore_state` gets its bytes written to the storage when it goes to the background, is suspended or ends, and
@@ -169,6 +170,10 @@ impl AppContext {
     }
     pub fn preferences(&self) -> Preferences {
         Preferences(())
+    }
+    /// The service registry (`services.rs`): connect to a service the manifest says this application uses, or offer one it says it provides.
+    pub fn services(&self) -> crate::services::Services {
+        crate::services::Services(())
     }
     fn keep_state(&self, bytes: Option<Vec<u8>>) {
         let p = alloc::format!("/data/{STATE_BLOB}");

@@ -1517,7 +1517,7 @@ pub fn tests() {
         let ctl = mk();
         // the manager: control endpoint (receive + send) as slot 0, the endpoint factory and the spawn capability as 5 and 6 (with the right
         // to hand a narrowed copy to a program with `permission = spawn`), file access, and a budget of pages for the programs it starts
-        let mgr = Req::new().fs().budget(800).give_masked(0, ctl as u8, 0b11).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).go(&progmgr);
+        let mgr = Req::new().fs().budget(800).give_masked(0, ctl as u8, 0b11).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0xFFFF & !0x800).go(&progmgr); // (the service registry looks at who made an endpoint: that is the admin capability's)
         // the driver holds only the right to send to the control endpoint (and file access, to look at where the programs keep their data)
         let drv = if mgr > 0 { Req::new().fs().give_masked(0, ctl as u8, 0b01).go(&progctl) } else { -1 };
         let failures = if drv > 0 { wait(drv, false) } else { -1 };

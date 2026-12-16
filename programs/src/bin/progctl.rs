@@ -193,7 +193,7 @@ program!("progctl", |c| {
 
     // The data partition outlives a boot (and `make test` boots several times on one disk image): start from nothing, and
     // leave nothing (the programs are uninstalled at the end, which removes their directories).
-    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer"];
+    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc"];
     for id in ids {
         ask(OP_STOP, 0, id);
     }
@@ -325,7 +325,7 @@ program!("progctl", |c| {
     let sn = ask(OP_START, 0, "notes");
     let answered_n = until(300, || saved("notes", 0).1 == 0xFEED);
     let an = saved("notes", 0).0;
-    check("an application written for the SDK (UIAbility, AppContext) runs under the manager: identity, API level, lifecycle, private storage and preferences work, bad names are refused", sn[0] == 0 && answered_n && an == 0x1FF, &alloc::format!("(answer {an:#x} of 0x1ff)"));
+    check("an application written for the SDK (UIAbility, AppContext) runs under the manager: identity, API level, lifecycle, private storage and preferences work, bad names are refused", sn[0] == 0 && answered_n && an == 0x9FF, &alloc::format!("(answer {an:#x} of 0x9ff)"));
     // ---- the async executor (programs/src/async_rt.rs): tasks, timers, a timeout, a join, yields, and an idle application that does not poll ----
     let st = ask(OP_START, 0, "ticker");
     let answered_t = until(600, || saved("ticker", 0).1 == 0xFEED);
@@ -335,13 +335,34 @@ program!("progctl", |c| {
     let answered_e = until(600, || saved("eventer", 0).1 == 0xFEED);
     let ae = saved("eventer", 0).0;
     check("async event sources: IPC calls through the kernel ring, four in flight at once, inside a timeout, with a kernel error, a watcher that notices a change within a tick, and an executor that goes quiet when nothing is outstanding", ev[0] == 0 && answered_e && ae == 0x1F, &alloc::format!("(answer {ae:#x} of 0x1f)"));
+    // ---- the service registry: a provider, a client that declared the service, a program that did not ----
+    let count = |id: &str| -> (u64, u64) {
+        let w = saved(id, 0).0;
+        ((w >> 8) & 0xFF_FFFF, w >> 32)
+    };
+    let sd = ask(OP_START, 0, "echod");
+    let sc = ask(OP_START, 0, "echoc");
+    let up = until(600, || saved("echod", 0).1 == 0xFEED && saved("echoc", 0).1 == 0xFEED && saved("echoc", 0).0 & 7 == 7 && count("echoc").0 >= 3);
+    check("service registry: a provider registers `echo` with the manager, a client that declared it connects and is answered, a service it did not declare is refused, and so is a version the provider lacks (and a program that declared nothing was refused: notes' bit 0x800)", sd[0] == 0 && sc[0] == 0 && up, &alloc::format!("(client {:#x}, answered {})", saved("echoc", 0).0 & 7, count("echoc").0));
+    ask(OP_STOP, 0, "echod");
+    until(300, || !state("echod", 0).running);
+    let f0 = count("echoc").1;
+    let failing = until(300, || count("echoc").1 > f0);
+    check("... when the provider is stopped the client's calls fail, and the registry has forgotten it", failing, &alloc::format!("(failed calls {} -> {})", f0, count("echoc").1));
+    ask(OP_START, 0, "echod");
+    let ok0 = count("echoc").0;
+    let back = until(600, || count("echoc").0 >= ok0 + 3);
+    check("... and when it is started again the client finds the new provider without doing anything", back, &alloc::format!("(answered {} -> {})", ok0, count("echoc").0));
+    ask(OP_START, 0, "badsvc");
+    let cheated = until(300, || saved("badsvc", 0).1 == 0xFEED);
+    check("the registry believes nothing a provider says about its slot: claims for slots it never granted (the manager's own control endpoint among them) and an endpoint granted with the right to receive are all refused", cheated && saved("badsvc", 0).0 == 3, &alloc::format!("(answer {:#x} of 0x3)", saved("badsvc", 0).0));
     ask(OP_STOP, 0, "notes");
     until(300, || !state("notes", 0).running);
     let sn2 = ask(OP_START, 0, "notes");
     let answered_n2 = until(300, || state("notes", 0).running && saved("notes", 0).1 == 0xFEED);
     let (note, prefs) = (fs::read("/data/programdata/notes/note").unwrap_or_default(), fs::read("/data/programdata/notes/preferences").unwrap_or_default());
-    let restored_ok = until(300, || saved("notes", 0).0 == 0x3FF);
-    check("... the state it saved at the end (save_state) is handed back to the next instance (restore_state)", restored_ok, &alloc::format!("(answer {:#x} of 0x3ff)", saved("notes", 0).0));
+    let restored_ok = until(300, || saved("notes", 0).0 == 0xBFF);
+    check("... the state it saved at the end (save_state) is handed back to the next instance (restore_state)", restored_ok, &alloc::format!("(answer {:#x} of 0xbff)", saved("notes", 0).0));
     ask(OP_BACKGROUND, 0, "notes");
     until(100, || state("notes", 0).state == BG);
     let ns = ask(OP_SUSPEND, 0, "notes")[0] == 0 && until(100, || saved("notes", 0).0 & 1024 == 1024);

@@ -308,3 +308,21 @@ fn the_spawn_permission_and_its_budget() {
     assert!(parse_manifest(&std::format!("{base}permission = spawn\nspawn_pages = 16384\n")).is_ok());
     assert!(parse_manifest(&std::format!("{base}permission = spawn\nspawn_pages = 1\nspawn_pages = 2\n")).is_err(), "duplicate key");
 }
+
+#[test]
+fn services_are_declared_with_a_version() {
+    let m = parse_manifest("id = echod\nversion = 1.0.0\nability = main service bin/echod\nprovides = echo 2\nprovides = audio 1\nuses = clock 1\n").unwrap();
+    assert_eq!(m.provides, vec![ServiceRef { name: "echo".into(), version: 2 }, ServiceRef { name: "audio".into(), version: 1 }]);
+    assert_eq!(m.uses, vec![ServiceRef { name: "clock".into(), version: 1 }]);
+    // none by default
+    let m = parse_manifest("id = a\nversion = 1.0.0\nability = main ui bin/a\n").unwrap();
+    assert!(m.provides.is_empty() && m.uses.is_empty());
+    // refused: no version, a bad version, version 0, a duplicate name, a bad name, an extra word, too many
+    for bad in ["provides = echo", "provides = echo x", "uses = echo 0", "uses = echo 65536", "provides = echo 1\nprovides = echo 2", "uses = Echo 1", "uses = echo 1 2"] {
+        assert!(parse_manifest(&std::format!("id = a\nversion = 1.0.0\nability = main ui bin/a\n{bad}\n")).is_err(), "{bad}");
+    }
+    let many: std::string::String = (0..=MAX_USES).map(|i| std::format!("uses = s{i} 1\n")).collect();
+    assert!(parse_manifest(&std::format!("id = a\nversion = 1.0.0\nability = main ui bin/a\n{many}")).is_err());
+    let many: std::string::String = (0..=MAX_PROVIDES).map(|i| std::format!("provides = s{i} 1\n")).collect();
+    assert!(parse_manifest(&std::format!("id = a\nversion = 1.0.0\nability = main ui bin/a\n{many}")).is_err());
+}

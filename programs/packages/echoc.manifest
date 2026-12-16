@@ -1,0 +1,6 @@
+id = echoc
+name = Echo client
+version = 1.0.0
+heap_pages = 64
+uses = echo 1
+ability = main ui bin/echoc

@@ -1,0 +1,6 @@
+id = echod
+name = Echo service
+version = 1.0.0
+heap_pages = 64
+provides = echo 1
+ability = main service bin/echod

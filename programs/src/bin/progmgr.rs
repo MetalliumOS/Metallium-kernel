@@ -27,6 +27,10 @@ const OP_FOREGROUND: u64 = 6;
 const OP_BACKGROUND: u64 = 7;
 const OP_SUSPEND: u64 = 16;
 const OP_RESUME: u64 = 17;
+/// What an ability may ask the manager (its program endpoint, next to `OP_SAVE`): the service registry. REGISTER: `w0 = op | slot << 8` (the slot of the manager's table the provider just granted its
+/// endpoint into), `w1`, `w2` = the service name (16 bytes); CONNECT: `w0 = op | minimum version << 16`, name as before: replies `[OK, slot in the caller's table, provider's version]`.
+const OP_SVC_REGISTER: u64 = 18;
+const OP_SVC_CONNECT: u64 = 19;
 const OP_LIST: u64 = 8;
 const OP_INFO: u64 = 10;
 const OP_SAVED: u64 = 11;
@@ -48,6 +52,8 @@ const E_UNSIGNED: u64 = 6; // INSTALL: not signed, and unsigned programs are not
 const E_UNTRUSTED: u64 = 8; // INSTALL: signed with a key the system does not trust
 const E_BADSIG: u64 = 9; // INSTALL: the signature does not match the package
 const E_NOSLOT: u64 = 7; // all 16 board entries are in use
+const E_UNAVAIL: u64 = 10; // (service registry) nobody provides that service now
+const E_VERSION: u64 = 11; // (service registry) the provider's version is lower than the one asked for; w2 = the provider's
 
 const CTL: Endpoint = Endpoint(0);
 /// The display endpoint (the console's), if the manager was given one: abilities with `permission = display` get a send-only copy.
@@ -97,10 +103,19 @@ struct Inst {
     off: u8,
 }
 
+/// A registered service: the provider's endpoint, as a capability in the manager's own table (send and grant, never receive).
+struct Svc {
+    name: String,
+    version: u32,
+    slot: u64,
+    provider: u64,
+}
+
 struct Mgr {
     board_slot: u64,
     board: *mut u8,
     program_ep: Endpoint,
+    services: Vec<Svc>,
     programs: Vec<Program>,
     insts: Vec<Inst>,
     keys: Vec<TrustedKey>,
@@ -128,6 +143,14 @@ fn id_of(w1: u64, w2: u64) -> String {
     b[8..].copy_from_slice(&w2.to_le_bytes());
     let n = b.iter().position(|&c| c == 0).unwrap_or(16);
     String::from_utf8_lossy(&b[..n]).into_owned()
+}
+
+fn unpack_name(a: u64, b: u64) -> String {
+    let mut v = [0u8; 16];
+    v[..8].copy_from_slice(&a.to_le_bytes());
+    v[8..].copy_from_slice(&b.to_le_bytes());
+    let n = v.iter().position(|&c| c == 0).unwrap_or(16);
+    String::from_utf8_lossy(&v[..n]).into_owned()
 }
 
 fn pack(id: &str) -> (u64, u64) {
@@ -361,6 +384,10 @@ impl Mgr {
             // confined to the program's directory, so a confined program must not hand one out. Network only with `network`. No grant right:
             // the children cannot start programs of their own. The pages it may hand down come out of the manager's budget.
             cmd.give(FACTORY as u8, FACTORY_PROGRAM_SLOT, R_EP_CREATE).give(SPAWN as u8, SPAWN_PROGRAM_SLOT, spawn_rights(allfiles, network)).budget_pages(m.spawn_pages);
+        }
+        if !spawn && !m.provides.is_empty() {
+            // a provider makes the endpoint of its service itself (the creator ends it by leaving): the factory, and nothing else of what `permission = spawn` brings
+            cmd.give(FACTORY as u8, FACTORY_PROGRAM_SLOT, R_EP_CREATE);
         }
         cmd.give(self.board_slot as u8, BOARD_SLOT as u8, 8 /* map, not write */).give(self.program_ep.0 as u8, PROGRAM_EP_SLOT as u8, 1 /* send */);
         if display {
@@ -617,6 +644,11 @@ impl Mgr {
 
     /// What an ability may ask for: to keep two words (only for itself: the caller is told apart by its task id).
     fn program_call(&mut self, sender: u64, w: [u64; 3]) -> [u64; 3] {
+        match w[0] & 0xFF {
+            OP_SVC_REGISTER => return self.svc_register(sender, w),
+            OP_SVC_CONNECT => return self.svc_connect(sender, w),
+            _ => {}
+        }
         if w[0] != OP_SAVE {
             return [E_REFUSED, 0, 0];
         }
@@ -627,6 +659,64 @@ impl Mgr {
             }
             None => [E_NOAPP, 0, 0],
         }
+    }
+
+    fn sender_inst(&self, sender: u64) -> Option<usize> {
+        self.insts.iter().position(|i| i.child.as_ref().is_some_and(|c| c.id() as u64 == sender))
+    }
+
+    /// A provider registers its service: its manifest says it provides it, and the slot it names holds an endpoint that *it* made, which it granted with the right to send and to
+    /// pass on but not to receive. (The slot number is the provider's word; the manager's own table also holds its control endpoint and more, so the claim is checked against
+    /// the kernel's view: what the slot is, and who made it.)
+    fn svc_register(&mut self, sender: u64, w: [u64; 3]) -> [u64; 3] {
+        let Some(ix) = self.sender_inst(sender) else { return [E_NOAPP, 0, 0] };
+        let name = unpack_name(w[1], w[2]);
+        let Some(version) = self.program(&self.insts[ix].program).and_then(|m| m.provides.iter().find(|p| p.name == name)).map(|p| p.version) else { return [E_REFUSED, 0, 0] };
+        let slot = (w[0] >> 8) & 0xFF;
+        let me = svc(SYSINFO, 8, 0, 0, 0, 0)[1];
+        let cap = svc(SYSINFO, 10, me | slot << 16, 0, 0, 0);
+        let (kind, obj, rights) = (cap[1], cap[2], cap[3]);
+        let made_by = if cap[0] == 0 && kind == 1 { svc(SYSINFO, 12, 1 | obj << 8, 0, 0, 0)[5] } else { u64::MAX };
+        if cap[0] != 0 || kind != 1 || made_by != sender || rights & 0b101 != 0b101 || rights & 0b010 != 0 {
+            // (an endpoint of its own that was granted with the wrong rights is let go; anything else may be the manager's own and is left alone)
+            if kind == 1 && made_by == sender {
+                let _ = revoke_self(slot);
+            }
+            return [E_REFUSED, 0, 0];
+        }
+        if let Some(old) = self.services.iter().position(|s| s.name == name) {
+            let o = self.services.remove(old);
+            if o.slot != slot {
+                let _ = revoke_self(o.slot);
+            }
+        }
+        self.services.push(Svc { name, version, slot, provider: sender });
+        [OK, 0, 0]
+    }
+
+    /// A program asks for a connection to a service: it must have declared that it uses it, and the provider must be of at least the version it declared (or asked for). It gets a
+    /// send-only copy of the provider's endpoint, in the first free slot of its table.
+    fn svc_connect(&mut self, sender: u64, w: [u64; 3]) -> [u64; 3] {
+        let Some(ix) = self.sender_inst(sender) else { return [E_NOAPP, 0, 0] };
+        let name = unpack_name(w[1], w[2]);
+        let Some(declared) = self.program(&self.insts[ix].program).and_then(|m| m.uses.iter().find(|u| u.name == name)).map(|u| u.version) else { return [E_REFUSED, 0, 0] };
+        let need = declared.max(((w[0] >> 16) & 0xFFFF) as u32);
+        let Some(s) = self.services.iter().find(|s| s.name == name) else { return [E_UNAVAIL, 0, 0] };
+        if s.version < need {
+            return [E_VERSION, 0, s.version as u64];
+        }
+        match ipc::grant(s.slot, sender, 1 /* send only */) {
+            Ok(slot) => [OK, slot, s.version as u64],
+            Err(_) => [E_FAILED, 0, 0],
+        }
+    }
+
+    /// The provider is gone (its endpoint ended with it): the registry forgets what it provided and lets go of the manager's copy.
+    fn drop_services(&mut self, provider: u64) {
+        for s in self.services.iter().filter(|s| s.provider == provider) {
+            let _ = revoke_self(s.slot);
+        }
+        self.services.retain(|s| s.provider != provider);
     }
 
     fn supervise(&mut self, now: u64) {
@@ -654,6 +744,7 @@ impl Mgr {
     fn ended(&mut self, ix: usize, code: u64, now: u64) {
         // the compositor drops the task's windows now: a restart may get the same task number, and its old windows must not stay behind
         if let Some(c) = self.insts[ix].child.take() {
+            self.drop_services(c.id() as u64);
         }
         self.insts[ix].last_exit = code;
         let entry = self.insts[ix].entry;
@@ -697,7 +788,7 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, programs: Vec::new(), insts: Vec::new(), keys, policy };
+    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), programs: Vec::new(), insts: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // the installed programs are the packages in /data/programs
     if let Ok(list) = fs::read_dir("/data/programs") {

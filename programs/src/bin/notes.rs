@@ -10,6 +10,7 @@ use metallium_programs::*;
 //   3 the API level is the SDK's                         4 a storage name that leaves the directory is refused
 //   5 the lifecycle was Created in on_create             6 on_foreground ran                    7 the lifecycle was Foreground there
 //   8 the launch counter in the preferences is at least 1 (it counts starts of the application)
+//   11 a service it did not declare (`echo`) is refused by the registry
 //   9 `restore_state` handed back the state the previous instance saved (only from the second start on)   10 `on_suspend` ran (word 1 is saved again then)
 #[derive(Default)]
 struct Notes {
@@ -40,6 +41,9 @@ impl UIAbility for Notes {
         }
         if st.load("../note") == Err(StorageError::BadName) && st.save("a/b", b"x") == Err(StorageError::BadName) {
             self.bits |= 16;
+        }
+        if ctx.services().connect("echo", 1).err() == Some(metallium_programs::services::ServiceError::Refused) {
+            self.bits |= 2048;
         }
         if ctx.lifecycle() == State::Created {
             self.bits |= 32;
