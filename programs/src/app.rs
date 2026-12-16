@@ -10,7 +10,7 @@
 //! * [`AppContext::services`]: the capability-aware service registry (connect to a declared service, offer a declared one, reconnect after the provider restarts);
 //! * [`AppContext::preferences`]: small text settings kept in one of those blobs;
 //! * [`AppContext::save_state`] / [`AppContext::restored_state`]: two words that the manager keeps for the next instance after a crash;
-//! * state restoration: an application that implements `save_state` / `restore_state` gets its bytes written to the storage when it goes to the background, is suspended or ends, and
+//! * state restoration (versioned, checksummed, at most [`STATE_MAX`] bytes; [`AppContext::checkpoint`] writes it at once, [`AppContext::start`] says whether this start follows a crash): an application that implements `save_state` / `restore_state` gets its bytes written to the storage when it goes to the background, is suspended or ends, and
 //!   handed back after the next `on_create` (also after a crash that came after one of those points).
 //!
 //! Applications need the `files` permission in their manifest to use storage and preferences.
@@ -58,6 +58,47 @@ pub struct Storage(());
 
 /// The blob the runtime keeps the application's saved state in (names starting with `_` are reserved for the runtime).
 const STATE_BLOB: &str = "_state";
+
+/// The most state an application may keep (bytes): bigger is refused and the previous state stays. Keep to what is needed to get the user back where they were.
+pub const STATE_MAX: usize = 64 * 1024;
+const STATE_MAGIC: [u8; 4] = *b"MST1";
+
+/// How an application instance was started.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Start {
+    /// Nothing was kept: the first start (or the state was dropped).
+    Fresh,
+    /// Started again after a crash (the manager restarted it, and `restored_state()` has the words it saved).
+    AfterCrash,
+    /// Started again after it ended or was stopped on purpose (or was evicted): state was kept, nothing crashed.
+    Relaunch,
+}
+
+fn state_crc(b: &[u8]) -> u32 {
+    let mut h: u32 = 0x811C_9DC5;
+    for &x in b {
+        h = (h ^ x as u32).wrapping_mul(0x0100_0193);
+    }
+    h
+}
+/// Magic, version, length, checksum of the payload, payload.
+fn state_encode(version: u32, payload: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(16 + payload.len());
+    v.extend_from_slice(&STATE_MAGIC);
+    v.extend_from_slice(&version.to_le_bytes());
+    v.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    v.extend_from_slice(&state_crc(payload).to_le_bytes());
+    v.extend_from_slice(payload);
+    v
+}
+fn state_decode(raw: &[u8]) -> Option<(u32, Vec<u8>)> {
+    if raw.len() < 16 || raw[..4] != STATE_MAGIC {
+        return None;
+    }
+    let (version, len, crc) = (u32::from_le_bytes(raw[4..8].try_into().ok()?), u32::from_le_bytes(raw[8..12].try_into().ok()?) as usize, u32::from_le_bytes(raw[12..16].try_into().ok()?));
+    let payload = raw.get(16..)?;
+    (payload.len() == len && len <= STATE_MAX && state_crc(payload) == crc).then(|| (version, payload.to_vec()))
+}
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('_') && name.len() <= 48 && !name.starts_with('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
@@ -148,12 +189,15 @@ pub struct AppContext {
     id: Identity,
     state: Cell<State>,
     restored: Cell<Option<(u64, u64)>>,
+    start: Cell<Start>,
+    checkpoint_wanted: Cell<bool>,
+    last_state_crc: Cell<Option<u32>>,
 }
 
 impl AppContext {
     #[doc(hidden)]
     pub fn new(name: &str, entry: u64) -> AppContext {
-        AppContext { id: Identity { name: String::from(name), entry }, state: Cell::new(State::Created), restored: Cell::new(None) }
+        AppContext { id: Identity { name: String::from(name), entry }, state: Cell::new(State::Created), restored: Cell::new(None), start: Cell::new(Start::Fresh), checkpoint_wanted: Cell::new(false), last_state_crc: Cell::new(None) }
     }
     pub fn identity(&self) -> &Identity {
         &self.id
@@ -175,21 +219,55 @@ impl AppContext {
     pub fn services(&self) -> crate::services::Services {
         crate::services::Services(())
     }
-    fn keep_state(&self, bytes: Option<Vec<u8>>) {
+    fn keep_state(&self, bytes: Option<Vec<u8>>, version: u32) {
         let p = alloc::format!("/data/{STATE_BLOB}");
         match bytes {
-            Some(b) => {
-                let _ = crate::fs::write(&p, &b);
+            Some(b) if b.len() <= STATE_MAX => {
+                let e = state_encode(version, &b);
+                if self.last_state_crc.get() != Some(state_crc(&e)) {
+                    if crate::fs::write(&p, &e).is_ok() {
+                        self.last_state_crc.set(Some(state_crc(&e)));
+                    }
+                }
             }
+            // too big: refused, and the previous state stays (a state that does not fit is the application's bug, not a reason to lose the last good one)
+            Some(_) => {}
             None => {
+                self.last_state_crc.set(None);
                 if crate::fs::exists(&p) {
                     let _ = crate::fs::remove_file(&p);
                 }
             }
         }
     }
-    fn kept_state(&self) -> Option<Vec<u8>> {
-        crate::fs::read(&alloc::format!("/data/{STATE_BLOB}")).ok()
+    /// The kept state, if there is a valid one: (version, bytes). A file that is damaged (torn write, bad checksum, unknown format) is removed.
+    fn kept_state(&self) -> Option<(u32, Vec<u8>)> {
+        let p = alloc::format!("/data/{STATE_BLOB}");
+        let raw = crate::fs::read(&p).ok()?;
+        match state_decode(&raw) {
+            Some(v) => {
+                self.last_state_crc.set(Some(state_crc(&raw)));
+                Some(v)
+            }
+            None => {
+                let _ = crate::fs::remove_file(&p);
+                None
+            }
+        }
+    }
+    /// Ask the runtime to write the application's state to the storage now (right after the current callback returns), instead of waiting for the background, suspension or the end:
+    /// an application must not count on `on_destroy` (a crash or a kill never runs it), so it checkpoints at its own save points. Unchanged state is not written again.
+    pub fn checkpoint(&self) {
+        self.checkpoint_wanted.set(true);
+    }
+    /// How this instance came to be: see [`Start`].
+    pub fn start(&self) -> Start {
+        self.start.get()
+    }
+    /// (version, length in bytes) of the state kept on the storage right now, if it is valid.
+    pub fn kept_state_info(&self) -> Option<(u32, usize)> {
+        let raw = crate::fs::read(&alloc::format!("/data/{STATE_BLOB}")).ok()?;
+        state_decode(&raw).map(|(v, b)| (v, b.len()))
     }
     /// Start an async task (`async_rt`): it runs between the callbacks, on the application's thread, and the application sleeps while no task is ready. See `async_rt::spawn`.
     pub fn spawn<F, T>(&self, f: F) -> crate::async_rt::JoinHandle<T>
@@ -224,7 +302,18 @@ pub trait UIAbility {
         None
     }
     /// What `save_state` last returned, handed over right after `on_create` when there is something (a restart, or after a crash that came after a save point).
+    /// Only called for state of the current `state_version()`; older state goes to `restore_state_from`.
     fn restore_state(&mut self, _ctx: &AppContext, _state: &[u8]) {}
+    /// The version of the bytes `save_state` returns: raise it when the format changes.
+    fn state_version(&self) -> u32 {
+        1
+    }
+    /// State of another version than `state_version()` (an older release wrote it): convert it or drop it. The default drops it.
+    fn restore_state_from(&mut self, ctx: &AppContext, version: u32, state: &[u8]) {
+        if version == self.state_version() {
+            self.restore_state(ctx, state);
+        }
+    }
     /// Every `tick_interval()` ticks (100 per second) while nothing else happens.
     fn on_tick(&mut self, _ctx: &AppContext) {}
     fn tick_interval(&self) -> u64 {
@@ -246,6 +335,16 @@ pub trait ServiceAbility {
     }
     /// As `UIAbility::restore_state`.
     fn restore_state(&mut self, _ctx: &AppContext, _state: &[u8]) {}
+    /// As `UIAbility::state_version`.
+    fn state_version(&self) -> u32 {
+        1
+    }
+    /// As `UIAbility::restore_state_from`.
+    fn restore_state_from(&mut self, ctx: &AppContext, version: u32, state: &[u8]) {
+        if version == self.state_version() {
+            self.restore_state(ctx, state);
+        }
+    }
     fn on_tick(&mut self, _ctx: &AppContext) {}
     fn tick_interval(&self) -> u64 {
         10
@@ -268,11 +367,23 @@ pub struct ServiceAdapter<A: ServiceAbility> {
 }
 
 impl<A: UIAbility> UiAdapter<A> {
+    fn flush_checkpoint(&mut self) {
+        if self.ctx.checkpoint_wanted.replace(false) {
+            let b = self.app.save_state(&self.ctx);
+            self.ctx.keep_state(b, self.app.state_version());
+        }
+    }
     pub fn new(app: A, c: &crate::Ctx) -> Self {
         UiAdapter { app, ctx: AppContext::new(c.argv(1).or(c.argv(0)).unwrap_or("?"), c.arg) }
     }
 }
 impl<A: ServiceAbility> ServiceAdapter<A> {
+    fn flush_checkpoint(&mut self) {
+        if self.ctx.checkpoint_wanted.replace(false) {
+            let b = self.app.save_state(&self.ctx);
+            self.ctx.keep_state(b, self.app.state_version());
+        }
+    }
     pub fn new(app: A, c: &crate::Ctx) -> Self {
         ServiceAdapter { app, ctx: AppContext::new(c.argv(1).or(c.argv(0)).unwrap_or("?"), c.arg) }
     }
@@ -281,45 +392,53 @@ impl<A: ServiceAbility> ServiceAdapter<A> {
 impl<A: UIAbility> Ability for UiAdapter<A> {
     fn on_create(&mut self, restored: Option<(u64, u64)>) {
         self.ctx.restored.set(restored);
+        let kept = self.ctx.kept_state();
+        self.ctx.start.set(if restored.is_some() { Start::AfterCrash } else if kept.is_some() { Start::Relaunch } else { Start::Fresh });
         self.app.on_create(&self.ctx);
-        if let Some(b) = self.ctx.kept_state() {
-            self.app.restore_state(&self.ctx, &b);
+        if let Some((v, b)) = kept {
+            self.app.restore_state_from(&self.ctx, v, &b);
         }
+        self.flush_checkpoint();
     }
     fn on_suspend(&mut self) {
         self.ctx.state.set(State::Suspended);
         self.app.on_suspend(&self.ctx);
         let b = self.app.save_state(&self.ctx);
-        self.ctx.keep_state(b);
+        self.ctx.keep_state(b, self.app.state_version());
     }
     fn on_resume(&mut self) {
         self.ctx.state.set(State::Background);
         self.app.on_resume(&self.ctx);
+        self.flush_checkpoint();
     }
     fn on_foreground(&mut self) {
         self.ctx.state.set(State::Foreground);
         self.app.on_foreground(&self.ctx);
+        self.flush_checkpoint();
     }
     fn on_background(&mut self) {
         self.ctx.state.set(State::Background);
         self.app.on_background(&self.ctx);
         let b = self.app.save_state(&self.ctx);
-        self.ctx.keep_state(b);
+        self.ctx.keep_state(b, self.app.state_version());
     }
     fn on_destroy(&mut self) {
         self.ctx.state.set(State::Destroying);
         self.app.on_destroy(&self.ctx);
         let b = self.app.save_state(&self.ctx);
-        self.ctx.keep_state(b);
+        self.ctx.keep_state(b, self.app.state_version());
     }
     fn on_tick(&mut self) {
         self.app.on_tick(&self.ctx);
+        self.flush_checkpoint();
     }
     fn tick_interval(&self) -> u64 {
         self.app.tick_interval()
     }
     fn poll(&mut self) -> Option<u64> {
-        crate::async_rt::run_until_idle()
+        let r = crate::async_rt::run_until_idle();
+        self.flush_checkpoint();
+        r
     }
     fn wants_exit(&self) -> bool {
         self.app.wants_exit()
@@ -329,25 +448,31 @@ impl<A: UIAbility> Ability for UiAdapter<A> {
 impl<A: ServiceAbility> Ability for ServiceAdapter<A> {
     fn on_create(&mut self, restored: Option<(u64, u64)>) {
         self.ctx.restored.set(restored);
+        let kept = self.ctx.kept_state();
+        self.ctx.start.set(if restored.is_some() { Start::AfterCrash } else if kept.is_some() { Start::Relaunch } else { Start::Fresh });
         self.app.on_create(&self.ctx);
-        if let Some(b) = self.ctx.kept_state() {
-            self.app.restore_state(&self.ctx, &b);
+        if let Some((v, b)) = kept {
+            self.app.restore_state_from(&self.ctx, v, &b);
         }
+        self.flush_checkpoint();
     }
     fn on_destroy(&mut self) {
         self.ctx.state.set(State::Destroying);
         self.app.on_destroy(&self.ctx);
         let b = self.app.save_state(&self.ctx);
-        self.ctx.keep_state(b);
+        self.ctx.keep_state(b, self.app.state_version());
     }
     fn on_tick(&mut self) {
         self.app.on_tick(&self.ctx);
+        self.flush_checkpoint();
     }
     fn tick_interval(&self) -> u64 {
         self.app.tick_interval()
     }
     fn poll(&mut self) -> Option<u64> {
-        crate::async_rt::run_until_idle()
+        let r = crate::async_rt::run_until_idle();
+        self.flush_checkpoint();
+        r
     }
     fn wants_exit(&self) -> bool {
         self.app.wants_exit()

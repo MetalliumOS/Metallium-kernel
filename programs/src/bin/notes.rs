@@ -11,9 +11,11 @@ use metallium_programs::*;
 //   5 the lifecycle was Created in on_create             6 on_foreground ran                    7 the lifecycle was Foreground there
 //   8 the launch counter in the preferences is at least 1 (it counts starts of the application)
 //   11 a service it did not declare (`echo`) is refused by the registry
+//   12 `start()` matches (Fresh the first time, Relaunch after: no crash)   13 a checkpoint reached the storage as version 1 (checked in on_tick)
 //   9 `restore_state` handed back the state the previous instance saved (only from the second start on)   10 `on_suspend` ran (word 1 is saved again then)
 #[derive(Default)]
 struct Notes {
+    checked: bool,
     bits: u64,
     launches: u64,
 }
@@ -45,16 +47,32 @@ impl UIAbility for Notes {
         if ctx.services().connect("echo", 1).err() == Some(metallium_programs::services::ServiceError::Refused) {
             self.bits |= 2048;
         }
+        let want = if n == 1 { Start::Fresh } else { Start::Relaunch };
+        if ctx.start() == want {
+            self.bits |= 4096;
+        }
         if ctx.lifecycle() == State::Created {
             self.bits |= 32;
         }
     }
     fn on_foreground(&mut self, ctx: &AppContext) {
         self.bits |= 64;
+        ctx.checkpoint();
         if ctx.lifecycle() == State::Foreground {
             self.bits |= 128;
         }
         ctx.save_state(self.bits, 0xFEED);
+    }
+    fn on_tick(&mut self, ctx: &AppContext) {
+        if !self.checked && ctx.lifecycle() == State::Foreground {
+            if let Some((1, n)) = ctx.kept_state_info() {
+                if n > 0 {
+                    self.bits |= 8192;
+                    self.checked = true;
+                    ctx.save_state(self.bits, 0xFEED);
+                }
+            }
+        }
     }
     fn on_suspend(&mut self, ctx: &AppContext) {
         self.bits |= 1024;

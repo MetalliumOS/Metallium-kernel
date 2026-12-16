@@ -340,9 +340,9 @@ program!("progctl", |c| {
 
     // ---- the application SDK (programs/src/app.rs): an application that uses AppContext ----
     let sn = ask(OP_START, 0, "notes");
-    let answered_n = until(300, || saved("notes", 0).1 == 0xFEED);
+    let answered_n = until(300, || saved("notes", 0).1 == 0xFEED && saved("notes", 0).0 & 0x2000 != 0);
     let an = saved("notes", 0).0;
-    check("an application written for the SDK (UIAbility, AppContext) runs under the manager: identity, API level, lifecycle, private storage and preferences work, bad names are refused", sn[0] == 0 && answered_n && an == 0x9FF, &alloc::format!("(answer {an:#x} of 0x9ff)"));
+    check("an application written for the SDK (UIAbility, AppContext) runs under the manager: identity, API level, lifecycle, private storage and preferences work, bad names are refused", sn[0] == 0 && answered_n && an & 0x39FF == 0x39FF, &alloc::format!("(answer {an:#x} of 0x39ff)"));
     // ---- the async executor (programs/src/async_rt.rs): tasks, timers, a timeout, a join, yields, and an idle application that does not poll ----
     let st = ask(OP_START, 0, "ticker");
     let answered_t = until(600, || saved("ticker", 0).1 == 0xFEED);
@@ -378,8 +378,8 @@ program!("progctl", |c| {
     let sn2 = ask(OP_START, 0, "notes");
     let answered_n2 = until(300, || state("notes", 0).running && saved("notes", 0).1 == 0xFEED);
     let (note, prefs) = (fs::read("/data/programdata/notes/note").unwrap_or_default(), fs::read("/data/programdata/notes/preferences").unwrap_or_default());
-    let restored_ok = until(300, || saved("notes", 0).0 == 0xBFF);
-    check("... the state it saved at the end (save_state) is handed back to the next instance (restore_state)", restored_ok, &alloc::format!("(answer {:#x} of 0xbff)", saved("notes", 0).0));
+    let restored_ok = until(300, || saved("notes", 0).0 & 0x3BFF == 0x3BFF);
+    check("... the state it saved at the end (save_state) is handed back to the next instance (restore_state)", restored_ok, &alloc::format!("(answer {:#x} of 0x3bff)", saved("notes", 0).0));
     ask(OP_BACKGROUND, 0, "notes");
     until(100, || state("notes", 0).state == BG);
     let ns = ask(OP_SUSPEND, 0, "notes")[0] == 0 && until(100, || saved("notes", 0).0 & 1024 == 1024);
