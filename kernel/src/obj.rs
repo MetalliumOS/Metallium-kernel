@@ -14,6 +14,11 @@ pub enum ObjKind {
     Shared,
 }
 
+/// A DMA object's `aux` flag: programs map it write-combining (normal non-cacheable memory, `mmu::Perm::WriteCombine`) instead of cached. For buffers the CPU writes
+/// and a device reads (the screen's buffers): no cache maintenance at all, which was most of the cost of the GPU's draws into them. Every mapping of the object must
+/// agree, so the flag is the object's, not the mapper's; the kernel's own direct map of the memory stays cached and is not to be used for it.
+pub const AUX_WRITE_COMBINE: usize = 1;
+
 #[derive(Clone, Copy)]
 pub struct MemObj {
     pub kind: ObjKind,

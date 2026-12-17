@@ -578,6 +578,8 @@ fn mem_map(cur: usize, slot: u64, va: usize, writable: bool) -> Out {
     let Some(rec) = t.maps.iter().position(|m| !m.used) else { return Out::Ret(E_NOMEM) };
     let perm = match (o.kind, writable) {
         (ObjKind::Mmio, _) => Perm::Device, // MMIO is never read-only: reads have side effects too
+        (ObjKind::Dma, true) if o.aux & obj::AUX_WRITE_COMBINE != 0 => Perm::WriteCombine,
+        (ObjKind::Dma, false) if o.aux & obj::AUX_WRITE_COMBINE != 0 => Perm::WriteCombineRo,
         (_, true) => Perm::Rw,
         (_, false) => Perm::Ro,
     };
@@ -1218,6 +1220,8 @@ fn remap(space: usize, c: Cap, va: usize) -> bool {
     let Some(rec) = t.maps.iter().position(|m| !m.used) else { return false };
     let perm = match (o.kind, c.rights & R_WRITE != 0) {
         (ObjKind::Mmio, _) => Perm::Device,
+        (ObjKind::Dma, true) if o.aux & obj::AUX_WRITE_COMBINE != 0 => Perm::WriteCombine,
+        (ObjKind::Dma, false) if o.aux & obj::AUX_WRITE_COMBINE != 0 => Perm::WriteCombineRo,
         (_, true) => Perm::Rw,
         (_, false) => Perm::Ro,
     };
@@ -1314,7 +1318,7 @@ fn cap_info(cur: usize, slot: u64) -> Out {
             let mut f = frame(cur);
             f.x[1] = o.pa as u64;
             f.x[2] = o.pages as u64;
-            f.x[3] = o.aux as u64;
+            f.x[3] = if o.kind == ObjKind::Mmio { o.aux as u64 } else { 0 }; // (a DMA object's `aux` holds flags, not an offset)
             Out::Ret(0)
         }
         _ => Out::Ret(E_PERM),

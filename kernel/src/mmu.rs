@@ -20,6 +20,8 @@ const AF: u64 = 1 << 10;
 const SH_INNER: u64 = 3 << 8;
 const ATTR_NORMAL: u64 = 0 << 2;
 const ATTR_DEVICE: u64 = 1 << 2;
+/// MAIR attribute 2: normal memory, inner and outer non-cacheable (write-combining: stores are gathered, nothing is kept in the caches).
+const ATTR_NC: u64 = 2 << 2;
 const AP_EL0: u64 = 1 << 6; // AP[1]: EL0 may access
 const AP_RO: u64 = 1 << 7; // AP[2]: read-only
 const NG: u64 = 1 << 11;
@@ -42,6 +44,11 @@ pub enum Perm {
     Ro,
     /// read + write device memory (nGnRnE), never executable
     Device,
+    /// read + write normal non-cacheable memory (write-combining), never executable: buffers the CPU writes and another bus master (the GPU, the display) reads,
+    /// with no cache maintenance; reads by the CPU are slow
+    WriteCombine,
+    /// the same, read only
+    WriteCombineRo,
 }
 
 #[repr(C, align(4096))]
@@ -206,7 +213,7 @@ fn build_direct_map(l1: &mut [u64; 512], l2: &mut [u64; 512], ram: usize) {
 
 /// Turn the MMU on for the calling core with the shared kernel tables.
 pub fn enable_this_cpu() {
-    let mair: u64 = 0x00FF; // attr0 = normal write-back, attr1 = device-nGnRnE
+    let mair: u64 = 0x44_00FF; // attr0 = normal write-back, attr1 = device-nGnRnE, attr2 = normal non-cacheable
     let parange: u64;
     // SAFETY: reads ID_AA64MMFR0_EL1, a read-only feature register; no memory is accessed.
     unsafe { asm!("mrs {}, id_aa64mmfr0_el1", out(reg) parange) };
@@ -394,11 +401,15 @@ pub fn map_user(l1: usize, va: usize, pa: usize, perm: Perm, owner: mem::Owner) 
         return Err(());
     }
     let mut pte = pa as u64 | VALID_TABLE | AF | NG | PXN;
-    pte |= if perm == Perm::Device { ATTR_DEVICE | (2 << 8) } else { ATTR_NORMAL | SH_INNER };
+    pte |= match perm {
+        Perm::Device => ATTR_DEVICE | (2 << 8),
+        Perm::WriteCombine | Perm::WriteCombineRo => ATTR_NC | SH_INNER,
+        _ => ATTR_NORMAL | SH_INNER,
+    };
     pte |= match perm {
         Perm::Rx => AP_EL0 | AP_RO,
-        Perm::Rw => AP_EL0 | UXN,
-        Perm::Ro => AP_EL0 | AP_RO | UXN,
+        Perm::Rw | Perm::WriteCombine => AP_EL0 | UXN,
+        Perm::Ro | Perm::WriteCombineRo => AP_EL0 | AP_RO | UXN,
         Perm::Device => AP_EL0 | UXN,
     };
     let slot = leaf(l1, va, Some(owner)).ok_or(())?;
