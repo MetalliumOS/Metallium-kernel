@@ -39,7 +39,7 @@ You need `qemu-system-aarch64`, a Rust toolchain with the `aarch64-unknown-none-
 
 With the desktop and login screen next to this folder:
 
-    make run-window DESKTOP=../Eclipse-shell GREETER=../Metallium-greeter
+    make run-window DESKTOP=../Metallium-window-service GREETER=../Metallium-greeter
 
 ## The pieces
 
@@ -49,8 +49,8 @@ The kernel and its system programs are in this repository. The rest is separate,
 |---|---|
 | [Metallium-OS](https://github.com/MetalliumOS/Metallium-OS) | Everything pinned together as submodules: clone this one to build the whole system |
 | **Metallium-kernel** (this one) | Kernel, drivers, storage, services, libraries, program manager, tools |
-| [Eclipse-ui](https://github.com/MetalliumOS/Eclipse-ui) | The Metro-style toolkit: protocol, client library, themes, fonts, on-screen keyboard |
-| [Eclipse-shell](https://github.com/MetalliumOS/Eclipse-shell) | The desktop: start screen, program list, action centre, and Settings, Files, Terminal and other programs |
+| [Metallium-window-service](https://github.com/MetalliumOS/Metallium-window-service) | The desktop: window protocol, compositor with blur and glass, client library, home screen |
+| [Metallium-graphics](https://github.com/MetalliumOS/Metallium-graphics) | Drawing: command lists, the software renderer, surfaces and swapchains, glass |
 | [Metallium-greeter](https://github.com/MetalliumOS/Metallium-greeter) | The login screen: unlock the data volume, first-boot setup, log in, recovery key |
 | [Metallium-networking](https://github.com/MetalliumOS/Metallium-networking) | The IP stack, network service, virtio-net driver, HTTP client and tests |
 | [Metallium-entropy](https://github.com/MetalliumOS/Metallium-entropy) | The virtio-rng driver that feeds the kernel's random generator |

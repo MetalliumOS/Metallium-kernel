@@ -1,12 +1,12 @@
 # Desktop interface
 
 Metallium-OS has no desktop in its tree. A desktop environment is a separate repository that the OS image can be built with; the one that exists
-is [Eclipse-shell](https://github.com/MetalliumOS/Eclipse-shell). Without one the screen task (role 13, `user/src/screen.rs`) is the built-in terminal console.
+is [Metallium-window-service](https://github.com/MetalliumOS/Metallium-window-service). Without one the screen task (role 13, `user/src/screen.rs`) is the built-in terminal console.
 
 ## Using one
 
 ```sh
-make run-window DESKTOP=../Eclipse-shell
+make run-window DESKTOP=../Metallium-window-service
 ```
 
 `DESKTOP` is the path of a repository that contains a crate `metallium-desktop-boot` (below). The Makefile builds that crate for

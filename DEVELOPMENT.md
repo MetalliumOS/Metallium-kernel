@@ -10,7 +10,8 @@ Clone the repositories side by side in one folder, because the Cargo manifests r
     Metallium-kernel/                this repository (the build runs from here)
     Metallium-networking/            network service and driver (required)
     Metallium-entropy/               entropy driver
-    Eclipse-ui/  Eclipse-shell/      the desktop (optional: DESKTOP=)
+    Metallium-window-service/        the desktop (optional: DESKTOP=)
+    Metallium-graphics/              drawing, used by the desktop and the greeter (path dependency of the greeter)
     Metallium-greeter/               the login screen (optional: GREETER=)
 
 You need:
@@ -33,7 +34,7 @@ You need:
 A desktop and a login screen are linked in at build time by pointing at their repositories
 ([docs/DESKTOP-INTERFACE.md](docs/DESKTOP-INTERFACE.md), [docs/GREETER-INTERFACE.md](docs/GREETER-INTERFACE.md)):
 
-    make run-window DESKTOP=../Eclipse-shell GREETER=../Metallium-greeter
+    make run-window DESKTOP=../Metallium-window-service GREETER=../Metallium-greeter
 
 To build just the pieces: `make desktop-programs DESKTOP=...`, `make desktop-lib DESKTOP=...`, `make greeter-lib GREETER=...`.
 

@@ -1,8 +1,8 @@
 # Roadmap (early plan)
 
 This is the plan the project started from, kept as it was written (2026-11). Parts of it have since been built, and they live in separate
-repositories: the Metro shell, its settings and the toolkit are [Eclipse-shell](https://github.com/MetalliumOS/Eclipse-shell) and
-[Eclipse-ui](https://github.com/MetalliumOS/Eclipse-ui), and the lock/login screen is
+repositories: the desktop is [Metallium-window-service](https://github.com/MetalliumOS/Metallium-window-service) (it replaced the earlier Metro shell,
+Eclipse-shell and Eclipse-ui, which are retired), drawing is [Metallium-graphics](https://github.com/MetalliumOS/Metallium-graphics), and the lock/login screen is
 [Metallium-greeter](https://github.com/MetalliumOS/Metallium-greeter). The rest is still a plan.
 
 ## Where this is going
