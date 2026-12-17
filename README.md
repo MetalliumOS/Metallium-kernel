@@ -6,8 +6,8 @@ A mobile operating system written in Rust: a capability microkernel for AArch64 
 It targets phones and tablets (touch first, small screens, programs that must not trust each other). It boots today on QEMU `virt`; real boards
 come through separate board-port repositories.
 
-> **Status: early.** The kernel and user space below boot and pass their tests on QEMU. The desktop, toolkit and login screen are separate
-> repositories (see [The pieces](#the-pieces), and the [organization page](https://github.com/MetalliumOS) for screenshots). Nothing here is audited or has run on a phone yet: see [Limits](#limits).
+> **Status: early.** The kernel and user space below boot and pass their tests on QEMU. The desktop, drawing and login screen are separate
+> repositories (see [The pieces](#the-pieces)). It also runs on a phone, the OnePlus 6T, through [Metallium-fajita](https://github.com/MetalliumOS/Metallium-fajita). Nothing here is audited: see [Limits](#limits).
 
 ## What is in it
 
@@ -80,10 +80,10 @@ A desktop plugs in through a small contract ([docs/DESKTOP-INTERFACE.md](docs/DE
 
 Stated plainly, as the detailed status in [docs/KERNEL.md](docs/KERNEL.md#status-what-is-real-what-is-not) does:
 
-- The kernel is **unaudited**, and has only run on QEMU (the board port is early).
+- The kernel is **unaudited**. It runs on QEMU and on one phone (the OnePlus 6T, [Metallium-fajita](https://github.com/MetalliumOS/Metallium-fajita)); the ROCK 3C port is earlier.
 - There are **no side-channel mitigations** (Spectre-style speculation, cache and TLB timing, rowhammer). Isolation is page tables, capabilities and
   the IOMMU, nothing more.
-- No verified or secure boot, and no real mobile hardware drivers yet (radio, camera, sensors, power management).
+- No verified or secure boot. Real mobile hardware drivers are only starting (on the 6T: display, touch, storage, the GPU and the modem's boot; no mobile data, camera, sensors or power management yet).
 - User programs cannot use floating point or SIMD registers yet.
 - The storage layer has limits: `/data` holds at most 1024 files and directories, with paths under 128 bytes.
 
