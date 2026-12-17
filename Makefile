@@ -166,7 +166,7 @@ kernel: user
 PROGRAM_BINS := racetest guardtest pager pagetest hello crash ping mem burn spawner cat fswrite ls fdprobe kv kvc blocker argdump upper threads stdtest nettest netcheck fetch tlstest quotatest shmtest pietest progmgr progctl counter crasher hog probe fsprog sessiond homeprobe fsbench notes ticker eventer echod echoc badsvc inbox intsend badmsg notifier shadecheck
 FP_TARGET := aarch64-unknown-none
 # the desktop's programs (bin names in its `os/` workspace) built for hardware floating point; the others stay soft-float
-FP_DESKTOP_PROGRAMS ?= triangle
+FP_DESKTOP_PROGRAMS ?=
 PIE_FLAGS := -C relocation-model=pic -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=-znorelro --cfg getrandom_backend=\"custom\"
 programs:
 	rm -rf programs/build; mkdir -p programs/build
