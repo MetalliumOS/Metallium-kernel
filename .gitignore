@@ -20,7 +20,7 @@ programs/target*/
 user/target/
 programs/build/
 *.img
-# private signing keys (tools/mkmap.py makes them on first use) and the board port (its own repository: Metallium-os-rock3c)
+# private signing keys (tools/mkmap.py makes them on first use) and the board port (its own repository: MetalliumOS-rock3c)
 *.seed
 
 # Private working notes (kept locally, not published)

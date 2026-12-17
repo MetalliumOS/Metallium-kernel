@@ -1,4 +1,4 @@
-# Metallium-OS userspace ABI (version 1)
+# MetalliumOS userspace ABI (version 1)
 
 What a program can rely on. Everything here is tested (`make test`); the kernel is the reference.
 

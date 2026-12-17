@@ -1,4 +1,4 @@
-# Developing Metallium-OS
+# Developing MetalliumOS
 
 How to build, run and test the system, and the conventions that keep it working. For what the system contains, see the [README](README.md) and
 [docs/KERNEL.md](docs/KERNEL.md).
@@ -82,5 +82,5 @@ Library tests also run under Miri. The long ones run reduced there (`cfg!(miri)`
   `touch user/link.ld programs/link.ld programs/link-pie.ld kernel/linker.ld` and build again.
 - **QEMU's devices are cache-coherent.** DMA cache maintenance can be run under QEMU but not proven; see "DMA cache maintenance" in
   [docs/KERNEL.md](docs/KERNEL.md).
-- **Some old names were kept on purpose.** The project was renamed from Metal OS to Metallium-OS in November 2026, and the crates are now `metallium-*`.
+- **Some old names were kept on purpose.** The project was renamed from Metal OS to MetalliumOS in November 2026, and the crates are now `metallium-*`.
   Only names that would invalidate existing data stayed: the disk marker `METAL-OS-DISK v1` and the signed-package magic `METALMAP`.

@@ -24,10 +24,10 @@ come through separate board-port repositories.
 
 ## Quick start
 
-The easiest way is the top-level [Metallium-OS](https://github.com/MetalliumOS/Metallium-OS) repository, which has this one and the others as submodules:
+The easiest way is the top-level [MetalliumOS](https://github.com/MetalliumOS/MetalliumOS) repository, which has this one and the others as submodules:
 
-    git clone --recursive https://github.com/MetalliumOS/Metallium-OS
-    cd Metallium-OS && make run
+    git clone --recursive https://github.com/MetalliumOS/MetalliumOS
+    cd MetalliumOS && make run
 
 Or build from this repository alone. 
 You need `qemu-system-aarch64`, a Rust toolchain with the `aarch64-unknown-none-softfloat` target, and `aarch64-linux-gnu-objcopy`
@@ -47,7 +47,7 @@ The kernel and its system programs are in this repository. The rest is separate,
 
 | Repository | What it is |
 |---|---|
-| [Metallium-OS](https://github.com/MetalliumOS/Metallium-OS) | Everything pinned together as submodules: clone this one to build the whole system |
+| [MetalliumOS](https://github.com/MetalliumOS/MetalliumOS) | Everything pinned together as submodules: clone this one to build the whole system |
 | **Metallium-kernel** (this one) | Kernel, drivers, storage, services, libraries, program manager, tools |
 | [Metallium-window-service](https://github.com/MetalliumOS/Metallium-window-service) | The desktop: window protocol, compositor with blur and glass, client library, home screen |
 | [Metallium-graphics](https://github.com/MetalliumOS/Metallium-graphics) | Drawing: command lists, the software renderer, surfaces and swapchains, glass |
@@ -55,7 +55,7 @@ The kernel and its system programs are in this repository. The rest is separate,
 | [Metallium-networking](https://github.com/MetalliumOS/Metallium-networking) | The IP stack, network service, virtio-net driver, HTTP client and tests |
 | [Metallium-entropy](https://github.com/MetalliumOS/Metallium-entropy) | The virtio-rng driver that feeds the kernel's random generator |
 
-The board ports ([Metallium-os-rock3c](https://github.com/MetalliumOS/Metallium-os-rock3c) for the Radxa ROCK 3C, [Metallium-fajita](https://github.com/MetalliumOS/Metallium-fajita) for the OnePlus 6T) are separate GPL-2.0-only repositories, because their drivers are ported from Linux and U-Boot.
+The board ports ([MetalliumOS-rock3c](https://github.com/MetalliumOS/MetalliumOS-rock3c) for the Radxa ROCK 3C, [Metallium-fajita](https://github.com/MetalliumOS/Metallium-fajita) for the OnePlus 6T) are separate GPL-2.0-only repositories, because their drivers are ported from Linux and U-Boot.
 
 A desktop plugs in through a small contract ([docs/DESKTOP-INTERFACE.md](docs/DESKTOP-INTERFACE.md)) and so does a login screen
 ([docs/GREETER-INTERFACE.md](docs/GREETER-INTERFACE.md)). Without either, the image boots to a built-in terminal and a text prompt.

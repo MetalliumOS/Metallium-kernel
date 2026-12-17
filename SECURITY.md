@@ -1,4 +1,4 @@
-# Metallium-OS kernel security audit
+# MetalliumOS kernel security audit
 
 Date: 2026-11-18. Commit audited: `6406422`. Auditor: Claude (code review).
 

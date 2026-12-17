@@ -1,4 +1,4 @@
-# Metallium-OS: kernel and user space in detail
+# MetalliumOS: kernel and user space in detail
 
 This is the detailed reference that used to be the README: what the kernel and its user space contain, how each part works, and what is tested
 and what is not. It was written as of 2026-11-23, section by section, as the parts were built. For an overview start at the [README](../README.md);
@@ -20,7 +20,7 @@ servers, a VFS, and host-tested storage / memory libraries. Licensed Apache-2.0 
     make run RAM_MIB=32     # choose the RAM size (passed to the kernel via QEMU fw_cfg)
 
 See `PROVENANCE.md` for where every component comes from (no GPL-derived code). The Radxa ROCK 3C board port, whose drivers are
-ported from Linux and U-Boot, is a separate GPL-2.0-only repository: [Metallium-os-rock3c](https://github.com/MetalliumOS/Metallium-os-rock3c).
+ported from Linux and U-Boot, is a separate GPL-2.0-only repository: [MetalliumOS-rock3c](https://github.com/MetalliumOS/MetalliumOS-rock3c).
 
 ## Layout
 | path | what |
@@ -236,7 +236,7 @@ tasks 500 times through one word, time out waits, crash and kill programs whose 
 through the shared session, start 150 threads in a row and check that every frame and capability node comes back.
 
 ## The std-like layer
-`programs/src/` (the library `metallium_programs`) is what a Metallium-OS program links: a native API shaped like Rust's `std` where that
+`programs/src/` (the library `metallium_programs`) is what a MetalliumOS program links: a native API shaped like Rust's `std` where that
 fits. `heap` is the allocator (a coalescing free list over `HEAP_GROW`), so `Vec`, `String`, `Box`,
 `BTreeMap` and `Arc` work; `io` has `Read`/`Write`, `stdin`/`stdout`/`stderr` (standard error is its own operation on the
 console endpoint) and `print!`/`println!`/`eprintln!`; `fs` has `File`, `OpenOptions`, `read`/`write`, `metadata`,

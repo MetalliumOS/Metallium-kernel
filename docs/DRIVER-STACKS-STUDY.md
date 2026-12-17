@@ -1,4 +1,4 @@
-# Drivers and their stacks in HarmonyOS NEXT (HongMeng), and what fits Metallium-OS (study, 2026-12-09)
+# Drivers and their stacks in HarmonyOS NEXT (HongMeng), and what fits MetalliumOS (study, 2026-12-09)
 
 Status: **study only**. Nothing here is decided or built.
 
@@ -183,9 +183,9 @@ The best-documented stack:
 - **File system:** in the kernel (IC1), merged with the memory manager on phones.
 - **Page cache:** one shared cache instead of one in each service. Page-cache faults are 30% faster, and memory use is 37% lower (190 to 120 MB).
 
-## 4. Against Metallium-OS
+## 4. Against MetalliumOS
 
-| Topic | HarmonyOS NEXT | Metallium-OS today |
+| Topic | HarmonyOS NEXT | MetalliumOS today |
 |---|---|---|
 | Where drivers come from | 700+ unmodified Linux drivers in user-space containers | Our own Rust drivers (`blk`, `gpu`, `kbd`, `netdrv`, xHCI, audio) |
 | Isolation of a driver | User-space LDC; critical ones in separate LDCs | Each driver its own task, with only its device's capabilities (`kernel/src/devices.rs` grants) |
