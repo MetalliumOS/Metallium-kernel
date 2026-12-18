@@ -10,6 +10,7 @@ extern crate alloc;
 
 pub mod font;
 mod font_data;
+mod font_mono;
 pub mod typeface;
 pub use typeface::Face;
 
@@ -660,7 +661,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Draw `text` with its top-left at `(x, y)` of a 9-pixel line, as the whole system has always placed small text. At `scale` 1 it is the interface's
-    /// proportional typeface (IBM Plex Sans, 13 px) with its capitals on the same rows the old 5 x 9 bitmap font used, so layouts that centre text on a
+    /// proportional typeface (Creato Display, the caption face) with its capitals on the same rows the old 5 x 9 bitmap font used, so layouts that centre text on a
     /// 9-pixel box still do; at larger scales it is the bitmap font, each font pixel `scale` x `scale` pixels (big numbers, the terminal's cells). Returns the
     /// width drawn.
     pub fn text(&mut self, x: i32, y: i32, scale: i32, color: u32, alpha: u32, s: &str) -> i32 {

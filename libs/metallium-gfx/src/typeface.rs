@@ -1,4 +1,5 @@
-//! The typeface: IBM Plex, rasterised at fixed sizes (data in `font_data.rs`; the generator script is gone, see PROVENANCE.md),
+//! The typeface: Creato Display, rasterised at fixed sizes by `tools/mkfont.py` (data in `font_data.rs`; the monospaced face is IBM Plex Mono, in `font_mono.rs`;
+//! both SIL Open Font License 1.1, the licences in `fonts/`),
 //! anti-aliased, proportional. A `Face` is one size and weight. Coordinates: `label` takes the top-left of the *line box*; the text
 //! sits on its baseline `ascent` pixels below it, and the box is `line_height()` tall.
 use crate::{blend, Canvas};
@@ -23,7 +24,8 @@ pub struct Face {
     pub data: &'static [u8],
 }
 
-pub use super::font_data::{BODY, CAPTION, DIGITS, DISPLAY, LABEL, LARGE, MONO, TITLE};
+pub use super::font_data::{BODY, CAPTION, DIGITS, DISPLAY, LABEL, LARGE, TITLE};
+pub use super::font_mono::MONO;
 
 impl Face {
     pub fn glyph(&self, ch: char) -> Option<&Glyph> {
