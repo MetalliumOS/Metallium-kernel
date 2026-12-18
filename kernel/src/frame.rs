@@ -359,7 +359,7 @@ pub mod cpu {
 
     /// Hand `[pa, pa + len)` from the execution environments `srcs` to `dests` (id, permissions; an id of 0 is an unused entry) on the machine's secure side (`MEM_ASSIGN`; the range is
     /// already checked against the caller's capability).
-    pub fn mem_assign(pa: u64, len: u64, srcs: [u32; 2], dests: [(u32, u32); 2]) -> i64 {
+    pub fn mem_assign(pa: u64, len: u64, srcs: [u32; 2], dests: [(u32, u32); 3]) -> i64 {
         crate::platform::mem_assign(pa, len, srcs, dests)
     }
 

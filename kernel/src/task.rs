@@ -60,6 +60,8 @@ pub const MAX_HEAP_PAGES: usize = 512;
 pub const STORAGE_HEAP_PAGES: usize = 2048;
 /// The console (role 13): its own heap and the window surfaces of its clients (about 47 MiB in all: the wallpaper and its frosted copy, the shade snapshot, caches, and up to four 3 MiB fullscreen surfaces; a cap, not a reservation).
 pub const CONSOLE_HEAP_PAGES: usize = crate::platform::CONSOLE_HEAP_PAGES;
+/// The firmware store (role 26): it holds an unpacked copy of every image a client asked for (the modem's WLAN domain image alone is 3 MB), 16 MiB in all.
+pub const FIRMWARE_STORE_HEAP_PAGES: usize = 4096;
 /// Where this program's stack starts: a random page-aligned top with `STACK_PAGES` pages below it, an unmapped page
 /// below those and an unmapped page at the top and above.
 pub fn random_stack_top() -> usize {
@@ -653,6 +655,7 @@ pub fn spawn(role: u8, name: &'static str, class: Class, restartable: bool) -> u
             0 => CONDUCTOR_HEAP_PAGES,
             // the console holds its clients' window surfaces (shared memory it creates, charged to it) as well as its own heap
             13 | 22 => CONSOLE_HEAP_PAGES,
+            26 => FIRMWARE_STORE_HEAP_PAGES,
             6 | 7 => STORAGE_HEAP_PAGES,
             _ => MAX_HEAP_PAGES,
         },
