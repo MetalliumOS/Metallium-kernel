@@ -1298,6 +1298,16 @@ program!("progmgr", |_c| {
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
     let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
+    // a package pushed from a debugging host (`<id>.dev` beside its copy: user/src/programs.rs, `DevPush`) lasts until the manager starts again: then the installed one is back
+    if let Ok(list) = fs::read_dir("/data/programs") {
+        for e in list {
+            if let Some(id) = e.name.strip_suffix(".dev") {
+                let _ = fs::remove_file(&pkg_path(id));
+                let _ = fs::remove_file(&format!("/data/programs/{id}.dev"));
+                println!("[progmgr] {id}: the pushed copy is dropped, the installed package is back");
+            }
+        }
+    }
     // the installed programs are the packages in /data/programs
     if let Ok(list) = fs::read_dir("/data/programs") {
         for e in list {

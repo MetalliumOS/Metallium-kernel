@@ -500,6 +500,8 @@ pub fn console_session() -> ! {
         }
     }
     let mut mgr = if with_sessions { 0 } else { mgr };
+    // (the conductor's own copy of the first session's manager endpoint)
+    let mut first_slot = 0u64;
     if with_sessions {
         // The console is not started until somebody has logged in (the greeter has the screen until then, and the conductor's call below would wait for the screen task anyway): the session
         // service made that user's program manager and gave this task a send copy of its control endpoint (a program may grant only to its parent), which goes on to the screen task.
@@ -516,6 +518,7 @@ pub fn console_session() -> ! {
             mgr = m as i64;
         }
         println!("[client] interactive session: session {id}'s program manager is task {mgr}, control endpoint in the console's slot {ctl_slot}");
+        first_slot = slot;
     }
     // (bit 24: the console makes its own display endpoint for this session's manager: see `screen::desktop`)
     let own = if with_sessions { 1u64 << 24 } else { 0 };
@@ -537,13 +540,20 @@ pub fn console_session() -> ! {
     let (mut started, mut started0) = (alloc::vec![false; tty_consoles.len()], true);
     // the conductor's slot holding each console's session manager endpoint (0: none): released when the session ends, so a login does not leave a dead slot behind
     let (mut held, mut held0) = (alloc::vec![0u64; tty_consoles.len()], 0u64);
+    // packages the host pushes in a debugging build (see `dev_push`): the manager of tty 0's session restarts them
+    let mut push = DevPush::attach();
+    let mut push_mgr = if with_sessions { first_slot } else { 0 };
     loop {
+        if let Some(p) = push.as_mut() {
+            p.poll(&v, push_mgr);
+        }
         if let (Some(d), true) = (desk, with_sessions) {
             let (st, r) = call(29, [6, d, 0]);
             let live = st == 0 && r[0] & 0xFF == 0;
             let (id, m, slot) = ((r[0] >> 8) & 0xFFFF, (r[0] >> 24) & 0xFFFF, (r[0] >> 40) & 0xFF);
             if started0 && !live {
                 started0 = false;
+                push_mgr = 0;
                 if held0 != 0 {
                     svc(CAP_REVOKE, held0, 1, 0, 0, 0); // (the console's copy is derived from it and ends with the session anyway)
                     held0 = 0;
@@ -556,6 +566,7 @@ pub fn console_session() -> ! {
                 println!("[client] tty 0: session {id}'s program manager is task {m}, control endpoint in the console's slot {ctl}; its console started (status {st})");
                 started0 = true;
                 held0 = slot;
+                push_mgr = slot;
             }
         }
         for (i, &c) in tty_consoles.iter().enumerate() {
@@ -583,6 +594,105 @@ pub fn console_session() -> ! {
             held[i] = slot;
         }
         sleep(20);
+    }
+}
+
+/// Where a debugging build gives the conductor the buffer its host pushes packages into (a platform's own: `Metallium-fajita`'s FAJITA_USB_PUSH, the USB serial port's `load`), read-only.
+/// The buffer: a page of header, words [magic "LOAD", state (1: complete), length low, length high, CRC-32 of the data, completed loads since boot], then the data. The data of a push:
+/// "MPKG", version 1 (u32), the program's id (16 bytes, zero padded), the package's length (u32), the package (a `.map`, signed: the manager checks it before it starts it).
+const DEV_PUSH_SLOT: u64 = 31;
+const DEV_PUSH_VA: usize = 0xA000_0000;
+
+/// A program updated without a new boot (debugging builds only; see [`DEV_PUSH_SLOT`]): the package goes into the session's `/data/programs` (`/data/home/<user>/programs`) as
+/// `<id>.map` with a `<id>.dev` note beside it, which the manager prefers to the system image's package; then the manager stops the program and starts it again. The note makes the
+/// manager drop the copy when it next starts (a new boot or login), so a pushed program never hides the one a newer image brings.
+struct DevPush {
+    seen: u32,
+}
+
+impl DevPush {
+    fn attach() -> Option<DevPush> {
+        if mem_map(DEV_PUSH_SLOT, DEV_PUSH_VA, false) < 0 {
+            return None;
+        }
+        println!("[push] packages pushed over the debugging port are installed for the session and restarted");
+        Some(DevPush { seen: Self::word(5) })
+    }
+
+    fn word(i: usize) -> u32 {
+        // SAFETY: the header page is mapped at DEV_PUSH_VA (read-only) by `attach`.
+        unsafe { core::ptr::read_volatile((DEV_PUSH_VA + 4 * i) as *const u32) }
+    }
+
+    fn poll(&mut self, v: &Vfs, mgr: u64) {
+        let done = Self::word(5);
+        if Self::word(0) != 0x4441_4F4C || Self::word(1) != 1 || done == self.seen {
+            return;
+        }
+        self.seen = done;
+        let len = Self::word(2) as usize;
+        if len < 28 || len > 64 << 20 {
+            println!("[push] refused: {len} bytes is no package");
+            return;
+        }
+        // SAFETY: `len` bytes after the header page, inside the mapped buffer (the platform refuses a load larger than it).
+        let data = unsafe { core::slice::from_raw_parts((DEV_PUSH_VA + 4096) as *const u8, len) };
+        let mut c = !0u32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        if !c != Self::word(4) {
+            println!("[push] refused: the data does not match its CRC-32 (sent again while it was read?)");
+            return;
+        }
+        let n = u32::from_le_bytes([data[24], data[25], data[26], data[27]]) as usize;
+        let raw_id = &data[8..24];
+        let id_len = raw_id.iter().position(|&b| b == 0).unwrap_or(16);
+        let id = core::str::from_utf8(&raw_id[..id_len]).unwrap_or("");
+        if &data[..4] != b"MPKG" || data[4..8] != 1u32.to_le_bytes() || n != len - 28 || id.is_empty() || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
+            println!("[push] refused: not a package push (version 1)");
+            return;
+        }
+        let pkg = &data[28..];
+        // every account whose session has the program from the system image (installed by a link: dropping the pushed copy brings that back): the copy goes into its programs
+        let homes = v.list("/data/home").unwrap_or_default();
+        let mut put = 0;
+        for name in homes.lines().filter_map(|l| l.strip_suffix('/')) {
+            let dir = alloc::format!("/data/home/{name}/programs");
+            if v.stat(&alloc::format!("{dir}/{id}.sys")).is_err() {
+                continue;
+            }
+            match (v.write_file(&alloc::format!("{dir}/{id}.map"), pkg), v.write_file(&alloc::format!("{dir}/{id}.dev"), b"pushed")) {
+                (Ok(()), Ok(())) => put += 1,
+                _ => println!("[push] {id}: cannot write it into {name}'s programs (the account's data is locked while nobody is logged in to it)"),
+            }
+        }
+        if put == 0 {
+            println!("[push] {id}: no account has this program installed from the system image: nothing replaced");
+            return;
+        }
+        if mgr == 0 {
+            println!("[push] {id}: {} bytes installed; no session is running, so it starts at the next login", pkg.len());
+            return;
+        }
+        // stopped (it gets a moment to end by itself), then started again: the manager reads the package anew at every start
+        let mut b = [0u8; 16];
+        b[..id.len()].copy_from_slice(id.as_bytes());
+        let (w1, w2) = (u64::from_le_bytes(b[..8].try_into().unwrap()), u64::from_le_bytes(b[8..].try_into().unwrap()));
+        let stop = call(mgr, [4, w1, w2]);
+        let mut started = None;
+        for _ in 0..100 {
+            let r = call(mgr, [3, w1, w2]);
+            if r.0 == 0 && r.1[0] != 3 {
+                started = Some(r.1[0]);
+                break;
+            }
+            sleep(5);
+        }
+        println!("[push] {id}: {} bytes installed; stopped (status {}), started again ({})", pkg.len(), if stop.0 == 0 { stop.1[0] as i64 } else { stop.0 }, match started { Some(0) => alloc::format!("ok"), Some(e) => alloc::format!("status {e}"), None => alloc::format!("it did not stop in time") });
     }
 }
 
