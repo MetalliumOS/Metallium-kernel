@@ -661,13 +661,13 @@ impl<'a> Canvas<'a> {
     }
 
     /// Draw `text` with its top-left at `(x, y)` of a 9-pixel line, as the whole system has always placed small text. At `scale` 1 it is the interface's
-    /// proportional typeface (Creato Display, the caption face) with its capitals on the same rows the old 5 x 9 bitmap font used, so layouts that centre text on a
+    /// proportional typeface (Creato Display, its small face) with its capitals on the same rows the old 5 x 9 bitmap font used, so layouts that centre text on a
     /// 9-pixel box still do; at larger scales it is the bitmap font, each font pixel `scale` x `scale` pixels (big numbers, the terminal's cells). Returns the
     /// width drawn.
     pub fn text(&mut self, x: i32, y: i32, scale: i32, color: u32, alpha: u32, s: &str) -> i32 {
         let scale = scale.clamp(1, 16);
         if scale == 1 {
-            let face = &typeface::CAPTION;
+            let face = &typeface::SMALL;
             // (the baseline is the 8th row of the 9-pixel box)
             return self.label(x, y + 8 - face.ascent, face, color, alpha, s);
         }
@@ -691,7 +691,7 @@ impl<'a> Canvas<'a> {
 /// The width `text` takes at `scale` (the same face `Canvas::text` draws with).
 pub fn text_width(s: &str, scale: i32) -> i32 {
     if scale <= 1 {
-        return typeface::CAPTION.width(s);
+        return typeface::SMALL.width(s);
     }
     s.len() as i32 * font::ADVANCE * scale.clamp(1, 16)
 }

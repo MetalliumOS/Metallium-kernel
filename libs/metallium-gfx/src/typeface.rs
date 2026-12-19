@@ -24,7 +24,7 @@ pub struct Face {
     pub data: &'static [u8],
 }
 
-pub use super::font_data::{BODY, CAPTION, DIGITS, DISPLAY, LABEL, LARGE, TITLE};
+pub use super::font_data::{BODY, CAPTION, DIGITS, DISPLAY, LABEL, LARGE, SMALL, TITLE};
 pub use super::font_mono::MONO;
 
 impl Face {

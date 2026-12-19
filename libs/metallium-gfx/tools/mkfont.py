@@ -14,14 +14,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FONTS = os.path.join(HERE, "..", "fonts")
 OUT = os.path.join(HERE, "..", "src", "font_data.rs")
 
-# name, weight, size in pixels (fractional sizes keep the old line boxes), first and last character
+# name, weight, size in pixels, first and last character. The interface's type scale is the phone's (420 dpi, 2.625 pixels a dp), in Android's roles: CAPTION a label
+# (12 sp), BODY running text (16 sp), LABEL (14 sp), TITLE headings, buttons and menus (17 sp, bold), LARGE a big title, a key (22 sp), DISPLAY a screen's title (30 sp).
+# SMALL is the old caption (14 px, the size the old 5 x 9 bitmap font's layouts need): the small text the kernel draws (`Canvas::text`).
 FACES = [
-    ("CAPTION", "Regular", 14.0, 32, 126),
-    ("BODY", "Regular", 17.0, 32, 126),
-    ("LABEL", "Medium", 17.0, 32, 126),
-    ("TITLE", "Bold", 21.5, 32, 126),
-    ("LARGE", "Bold", 29.5, 32, 126),
-    ("DISPLAY", "Medium", 42.5, 32, 126),
+    ("SMALL", "Regular", 14.0, 32, 126),
+    ("CAPTION", "Regular", 32.0, 32, 126),
+    ("BODY", "Regular", 42.0, 32, 126),
+    ("LABEL", "Medium", 37.0, 32, 126),
+    ("TITLE", "Bold", 45.0, 32, 126),
+    ("LARGE", "Bold", 58.0, 32, 126),
+    ("DISPLAY", "Medium", 79.0, 32, 126),
     ("DIGITS", "Medium", 92.5, 48, 58),
 ]
 

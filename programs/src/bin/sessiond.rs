@@ -45,6 +45,8 @@ use metallium_programs::*;
 // RESET (the 16 recovery-key bytes: opens the account's domain for a following SETPASS), SETPASS (the new passphrase: after a RESET, or by the user's own session `acting`),
 // CHANGE (the user's own screen task, the task that logged the session in: the secret is the length of the current passphrase in one byte, the current passphrase, then the new one; the
 // current one is checked against the domain's key slot first, so a session that is left open cannot have its passphrase taken over; the user name in BEGIN is not used).
+/// The session's program manager's heap, in pages.
+const MANAGER_HEAP_PAGES: u32 = 1024;
 const OP_BEGIN: u64 = 1;
 const OP_SECRET: u64 = 2;
 const OP_LOGOUT: u64 = 3;
@@ -296,7 +298,8 @@ impl Svc {
                 let _ = store_call(LFS_DOMAIN_LOCK, uid, 0, &[]);
                 return [E_FAILED, 0, 0];
             };
-            cmd.files(true).scope(&home).quota(HOME_QUOTA).budget_pages(SESSION_PAGES);
+            // (a heap of 4 MiB: the manager reads a whole package to check and install it, and an app with the interface's typefaces in it is over 400 KiB)
+            cmd.files(true).scope(&home).quota(HOME_QUOTA).budget_pages(SESSION_PAGES).heap_pages(MANAGER_HEAP_PAGES);
             cmd.give(ep.0 as u8, 0, 0b111);
             // (no display endpoint here: the console of the tty the user logged in on makes its own and grants a send copy straight to this manager, slot 3 --
             // the conductor's capability table has no room for one more slot per session, see docs/MULTIUSER-PLAN.md)
