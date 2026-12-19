@@ -531,6 +531,18 @@ impl Mgr {
         }
         let m = pkg.manifest.clone();
         let a = m.abilities.get(ab).ok_or(E_NOABILITY)?;
+        // what the manifest declares, less what this start gave up
+        // (the user's stored policy joins what this start gave up)
+        let off = (self.insts[ix].off | policy_of(&id)) & PERMISSION_BITS;
+        self.insts[ix].off = off;
+        let (files, network, display, shell, allfiles, admin) = (m.files && off & 1 == 0, m.network && off & 2 == 0, m.display && off & 4 == 0, m.shell && off & 8 == 0, m.allfiles && off & 16 == 0, m.admin && off & 32 == 0);
+        let spawn = m.spawn && off & 64 == 0;
+        if (m.desktop || m.launcher || m.lockscreen) && display && DISPLAY.call([0, 0, 0]).is_err() {
+            // (the session's console has not given the manager the display endpoint yet: the caller asks again. Asked before anything below makes a capability:
+            // a new one goes into the first free slot, which can be the display's (3), and a resource bundle is kept, so the console's grant would find the slot full
+            // and the session would have no desktop)
+            return Err(E_FAILED);
+        }
         // the program's image is cut out of the package where it lies (a package can be several MiB: no second copy, the manager's heap is not that big)
         let (start, len) = {
             let f = pkg.file(&a.entry).ok_or(E_FAILED)?;
@@ -557,16 +569,6 @@ impl Mgr {
         let st = if self.insts[ix].state == ST_BACKGROUND { ST_BACKGROUND } else if a.kind == Kind::Ui { ST_FOREGROUND } else { ST_CREATED };
         self.set_state(entry, st);
         self.insts[ix].state = st;
-        // what the manifest declares, less what this start gave up
-        // (the user's stored policy joins what this start gave up)
-        let off = (self.insts[ix].off | policy_of(&id)) & PERMISSION_BITS;
-        self.insts[ix].off = off;
-        let (files, network, display, shell, allfiles, admin) = (m.files && off & 1 == 0, m.network && off & 2 == 0, m.display && off & 4 == 0, m.shell && off & 8 == 0, m.allfiles && off & 16 == 0, m.admin && off & 32 == 0);
-        let spawn = m.spawn && off & 64 == 0;
-        if (m.desktop || m.launcher || m.lockscreen) && display && DISPLAY.call([0, 0, 0]).is_err() {
-            // (the session's console has not given the manager the display endpoint yet: the caller asks again; nothing of ours may take the slot it is going to be given in)
-            return Err(E_FAILED);
-        }
         let mut cmd = Command::new(&a.name);
         if files && !allfiles {
             // the program's own directory is all of /data to it: made now, entered before the program runs its first instruction
