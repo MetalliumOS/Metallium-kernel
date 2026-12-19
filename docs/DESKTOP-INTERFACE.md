@@ -57,8 +57,9 @@ on the same screen, and does not return.
 
 The consoles of the other ttys (role 22) call it too, when the conductor asks them for a login screen (`INFO_GREETER`): each user's session has a tty of its own, with the same
 window service and lock screen on that tty's buffer (drawn by the CPU: only tty 0 has the second buffer the GPU's scenes need). Switch user, on the lock and login screens
-where somebody has a session, is the input driver's `INPUT_SWITCH`: the next tty comes to the front, the one left stays locked behind it. The session service lets a user have
-one session; a login of somebody who has one is answered "logged in already".
+where somebody has a session, is the input driver's `INPUT_SWITCH` with a target: from a session's lock screen, a tty nobody is logged in at (`INPUT_TTYS` gives each tty's
+task, the session service's `FROM` whether a session was logged in there); from a login screen, back to the tty that was in front before (`SWITCH_BACK`). The one left
+stays locked behind. The session service lets a user have one session: a login of somebody who has one brings that user's screen (its lock screen) to the front.
 
 Notes for a desktop's author:
 - The screen task is a boot task: the kernel refuses fixed mapping addresses. A crate that has its own copy of `metallium-driver-rt` (the usual case)

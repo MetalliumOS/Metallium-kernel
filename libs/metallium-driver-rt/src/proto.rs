@@ -185,9 +185,14 @@ pub mod input {
     pub const INPUT_ASSIGN: u64 = 73;
     /// Which tty is in front (the driver switches on Ctrl+Alt+F1..F12 and tells the display driver): reply [tty, 0, 0].
     pub const INPUT_ACTIVE: u64 = 74;
-    /// Bring the next tty that has a screen to the front (what Ctrl+Alt+F<n> does, for a desktop's "switch user" button). Only a task of the tty in front may ask. Reply [0, tty, 0] when it
-    /// switched, [1, 0, 0] when there is nowhere to go.
+    /// Bring another tty that has a screen to the front (what Ctrl+Alt+F<n> does, for a desktop's "switch user" button). Only a task of the tty in front may ask. `w1`: 0 the next
+    /// one (in order, wrapping), 1 + n tty n, `SWITCH_BACK` the one that was in front before this one. Reply [0, tty, 0] when it switched, [1, 0, 0] when there is nowhere to go.
     pub const INPUT_SWITCH: u64 = 75;
+    /// `INPUT_SWITCH`'s `w1`: back to the tty that was in front before.
+    pub const SWITCH_BACK: u64 = 0x100;
+    /// Which task each tty belongs to (whose input it is; tty 0: the screen task's): reply three words of four 16-bit task ids each, tty n at bits 16 * (n % 4) of word n / 4
+    /// (`0xFFFF` none). Anyone may ask. Added without a version change: a driver that does not know it answers all zeros (read as none).
+    pub const INPUT_TTYS: u64 = 79;
     /// A call: "I speak version `w1` of the input protocol." Reply as `gpu::GPU_HELLO`; answered whoever asks, on any tty.
     pub const INPUT_HELLO: u64 = 76;
     /// The battery and the charger, as the machine's input driver knows them (the driver of a machine with a battery answers; any task on any tty may ask, the answer is the

@@ -141,6 +141,8 @@ struct Kbd {
     slot: usize,
     /// The tty in front (its tasks get the input), the switch Ctrl+Alt+F<n> asked for that the main loop has not done yet, and the F-keys whose release is to be swallowed too.
     active: usize,
+    /// The tty that was in front before the one that is (`INPUT_SWITCH`'s `SWITCH_BACK`).
+    prev: usize,
     switch: Option<usize>,
     swallow: u16,
     /// Which tty each task's input belongs to (`INPUT_ASSIGN`); a task that is not here is on tty 0.
@@ -189,6 +191,9 @@ impl Kbd {
 
     /// Whatever is pending belongs to the tty that was in front: drop it, and tell the one coming to the front (so a desktop repaints).
     fn switched(&mut self, tty: usize) {
+        if tty != self.active {
+            self.prev = self.active;
+        }
         self.active = tty;
         (self.head, self.tail, self.ev_head, self.ev_len) = (0, 0, 0, 0);
         self.push_event(ev::pack(ev::FRONT, 0, tty as i32));
@@ -517,6 +522,7 @@ fn kbd_init() -> Result<Kbd, &'static str> {
         fingers: [Finger { tid: u32::MAX, ..Finger::default() }; MT_SLOTS],
         slot: 0,
         active: 0,
+        prev: 0,
         switch: None,
         swallow: 0,
         assigned: [(u16::MAX, 0); 16],
@@ -601,18 +607,31 @@ pub fn kbd_driver() -> ! {
             POWER_STATUS => reply([0, 0, 0]),
             // (a machine without a vibration motor; the phone's build replaces this line with its haptics driver's answer)
             VIBRATE => reply([1, 0, 0]),
-            INPUT_SWITCH if mine => {
-                // the next tty (in order, wrapping) the display driver has a buffer for
-                let from = k.active;
-                let mut to = None;
-                for d in 1..12 {
-                    let t = (from + d) % 12;
-                    let (st, r) = call(GPU_SLOT, [crate::proto::gpu::GPU_SCANOUT, t as u64, 0]);
-                    if st == 0 && r[0] == 0 {
-                        to = Some(t);
-                        break;
-                    }
+            INPUT_TTYS => {
+                // tty 0 is the screen task's (role 13: it is not assigned a tty, its input is tty 0's)
+                let mut w = [0u64; 3];
+                for tty in 0..12usize {
+                    let task = if tty == 0 {
+                        (0..128u64).find(|&t| { let r = sysinfo_at(3, t); r[0] as i64 == 0 && r[3] != 0 && r[5] == 13 }).unwrap_or(0xFFFF)
+                    } else {
+                        k.assigned.iter().find(|a| a.0 != u16::MAX && a.1 as usize == tty).map_or(0xFFFF, |a| a.0 as u64)
+                    };
+                    w[tty / 4] |= (task & 0xFFFF) << (16 * (tty % 4));
                 }
+                reply(w)
+            }
+            INPUT_SWITCH if mine => {
+                // a tty the display driver has a buffer for: the one asked for, the one before, or the next (in order, wrapping)
+                let from = k.active;
+                let has_screen = |t: usize| matches!(call(GPU_SLOT, [crate::proto::gpu::GPU_SCANOUT, t as u64, 0]), (0, r) if r[0] == 0);
+                let want = m.w[1];
+                let to = if want == SWITCH_BACK {
+                    Some(k.prev).filter(|&t| t != from && has_screen(t))
+                } else if (1..=12).contains(&want) {
+                    Some(want as usize - 1).filter(|&t| t != from && has_screen(t))
+                } else {
+                    (1..12).map(|d| (from + d) % 12).find(|&t| has_screen(t))
+                };
                 match to {
                     Some(t) => {
                         k.switched(t);
