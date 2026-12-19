@@ -1625,16 +1625,20 @@ pub fn tests() {
         let (progmgr, progctl) = (load("progmgr"), load("progctl"));
         let (frames0, nodes0, busy0) = (sysinfo(0)[3], sysinfo(1)[5], live_dynamic());
         let ctl = mk();
-        // the manager: control endpoint (receive + send) as slot 0, the endpoint factory and the spawn capability as 5 and 6 (with the right
-        // to hand a narrowed copy to a program with `permission = spawn`), file access, and a budget of pages for the programs it starts
-        let mgr = Req::new().fs().budget(800).give_masked(0, ctl as u8, 0b111).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0xFFFF & !0x800).go(&progmgr); // (the service registry looks at who made an endpoint: that is the admin capability's)
-        // the driver holds only the right to send to the control endpoint (and file access, to look at where the programs keep their data)
-        let drv = if mgr > 0 { Req::new().fs().give_masked(0, ctl as u8, 0b01).go(&progctl) } else { -1 };
+        // a display endpoint as a session's console gives one, but served by the driver: it stands in for the window service and hears which app the manager puts in front
+        let disp = mk();
+        // the manager: control endpoint (receive + send) as slot 0, the display endpoint (send, and the right to hand a send-only copy on) as slot 3, the endpoint factory and the
+        // spawn capability as 5 and 6 (with the right to hand a narrowed copy to a program with `permission = spawn`), file access, and a budget of pages for the programs it starts
+        let mgr = Req::new().fs().budget(800).give_masked(0, ctl as u8, 0b111).give_masked(3, disp as u8, 0b101).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0xFFFF & !0x800).go(&progmgr); // (the service registry looks at who made an endpoint: that is the admin capability's)
+        // the driver holds only the right to send to the control endpoint (and file access, to look at where the programs keep their data), and receives on the display endpoint
+        // (slot 1) in a thread of its own
+        let drv = if mgr > 0 { Req::new().fs().threads(1).give_masked(0, ctl as u8, 0b01).give_masked(1, disp as u8, 0b10).go(&progctl) } else { -1 };
         let failures = if drv > 0 { wait(drv, false) } else { -1 };
         println!("[client] TEST the program manager scenario ran to its end (program packages, lifecycle, crash restart, limits, permissions) with {failures} failed checks: {}", verdict(failures == 0));
         kill(mgr);
         wait(mgr, false);
         destroy(ctl as i64);
+        destroy(disp as i64);
         sleep(30);
         let (frames1, nodes1, busy1) = (sysinfo(0)[3], sysinfo(1)[5], live_dynamic());
         println!("[client] TEST nothing is left behind once the program manager is gone (tasks {busy0} -> {busy1}, frames {frames0} -> {frames1}, capability nodes {nodes0} -> {nodes1}): {}", verdict(busy1 == busy0 && frames1 + 8 >= frames0 && nodes1 <= nodes0 + 1));

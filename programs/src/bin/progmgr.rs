@@ -60,6 +60,22 @@ const OP_UPDATE: u64 = 46;
 const OP_ROLLBACK: u64 = 47;
 const OP_VERSION: u64 = 48;
 const OP_UPDATE_INFO: u64 = 49;
+/// Apps on the screen (the window service shows the app in front; see `docs/PROGRAMS.md`, "Apps on the screen"). Control endpoint: HOME sends the app in front to the background
+/// (the gesture bar's swipe up), FRONT answers which program is in front (`[OK, id, id]`, `E_STATE` none). Program endpoint: TO_BACK sends the caller's own UI ability to the
+/// background (the SDK's answer to back); the launcher's (and the desktop's) APP_AT `w1 = n` the n-th program it can show (`[OK, id, id]`, `E_NOAPP` past the end), APP_NAME its name,
+/// APP_LAUNCH starts it, or brings it to the front when it runs.
+const OP_HOME: u64 = 50;
+const OP_TO_BACK: u64 = 51;
+const OP_APP_AT: u64 = 52;
+const OP_APP_LAUNCH: u64 = 53;
+const OP_APP_NAME: u64 = 54;
+const OP_FRONT: u64 = 55;
+/// The launcher's and the desktop's (recents): the `w1`-th running app, the one in front last first: `[OK, task, n]` (`n`: its place in `APP_AT`'s order); `E_NOAPP` past the end.
+const OP_RECENT_AT: u64 = 56;
+/// The launcher's and the desktop's: end the app `w1, w2` (as `STOP`: it hears `on_destroy`).
+const OP_APP_CLOSE: u64 = 57;
+/// The window service's call that names the program whose app is in front (`MGR_SET_FRONT`; `w1` = its task, 0 none).
+const MGR_SET_FRONT: u64 = 98;
 
 const OK: u64 = 0;
 const E_NOAPP: u64 = 1; // not installed (or: INSTALL found no package)
@@ -234,6 +250,10 @@ struct Mgr {
     bundles: Vec<Bundle>,
     /// Updates on trial: the program, how long it has run since the update, and when that was last counted.
     trials: Vec<(String, u64, u64)>,
+    /// The app in front (program, ability): the one UI ability of a program with windows that is in the foreground. The window service shows it.
+    front: Option<(String, usize)>,
+    /// The apps that came in front, the last first (recents' order; ones that ended are skipped when it is read).
+    recent: Vec<String>,
     keys: Vec<TrustedKey>,
     policy: Policy,
 }
@@ -610,6 +630,9 @@ impl Mgr {
                     }
                 }
                 self.insts[ix].child = Some(c);
+                if st == ST_FOREGROUND {
+                    self.came_forward(ix); // (an app that starts in the foreground is in front)
+                }
                 Ok(())
             }
             Err(e) => {
@@ -745,6 +768,91 @@ impl Mgr {
         self.insts[ix].reclaimed = false;
     }
 
+    // ---- apps on the screen ----
+
+    /// A program that is an app on the screen: it has windows (`permission = display`) and is none of the system's own (the desktop, the launcher, the lock screen).
+    fn is_app(m: &Manifest) -> bool {
+        m.display && !m.desktop && !m.launcher && !m.lockscreen
+    }
+
+    /// The first UI ability of an app: the one the launcher starts.
+    fn app_ability(m: &Manifest) -> Option<usize> {
+        if !Self::is_app(m) {
+            return None;
+        }
+        m.abilities.iter().position(|a| a.kind == Kind::Ui)
+    }
+
+    /// Instance `ix` came to the foreground: if it is an app's, it is the one in front now, the one before goes to the background, and the window service is told.
+    fn came_forward(&mut self, ix: usize) {
+        let (id, ab) = (self.insts[ix].program.clone(), self.insts[ix].ability);
+        if !self.program(&id).is_some_and(Self::is_app) {
+            return;
+        }
+        if self.front.as_ref().is_some_and(|f| f.0 == id && f.1 == ab) {
+            return self.tell_front();
+        }
+        if let Some((pid, pab)) = self.front.take() {
+            if let Some(px) = self.inst(&pid, pab) {
+                if self.insts[px].state == ST_FOREGROUND && self.insts[px].child.is_some() {
+                    self.insts[px].state = ST_BACKGROUND;
+                    self.set_state(self.insts[px].entry, ST_BACKGROUND);
+                }
+            }
+        }
+        self.recent.retain(|r| *r != id);
+        self.recent.insert(0, id.clone());
+        self.front = Some((id, ab));
+        self.tell_front();
+    }
+
+    /// Instance `ix` left the foreground (or ended): if it was in front, nothing is now, and the home screen shows.
+    fn went_back(&mut self, ix: usize) {
+        if self.front.as_ref().is_some_and(|f| f.0 == self.insts[ix].program && f.1 == self.insts[ix].ability) {
+            self.front = None;
+            self.tell_front();
+        }
+    }
+
+    fn tell_front(&self) {
+        let task = self.front.as_ref().and_then(|(id, ab)| self.inst(id, *ab)).and_then(|ix| self.insts[ix].child.as_ref()).map_or(0, |c| c.id() as u64);
+        let _ = DISPLAY.call([MGR_SET_FRONT, task, 0]); // (no window service, no screen: nothing to tell)
+    }
+
+    /// The launcher's view: the `n`-th installed app.
+    fn app_at(&self, n: usize) -> Option<&Manifest> {
+        self.programs.iter().map(|p| &p.m).filter(|m| Self::app_ability(m).is_some()).nth(n)
+    }
+
+    /// Recents: the running apps (their UI ability has a task), the one in front last first, then those that never were in front; each with its task and its place in
+    /// `app_at`'s order.
+    fn running_apps(&self) -> Vec<(u64, usize)> {
+        let apps: Vec<&str> = self.programs.iter().map(|p| &p.m).filter(|m| Self::app_ability(m).is_some()).map(|m| m.id.as_str()).collect();
+        let mut order: Vec<&str> = self.recent.iter().map(|s| s.as_str()).collect();
+        order.extend(apps.iter().copied().filter(|a| !self.recent.iter().any(|r| r == a)));
+        let mut v = Vec::new();
+        for id in order {
+            let (Some(n), Some(ab)) = (apps.iter().position(|a| *a == id), self.program(id).and_then(Self::app_ability)) else { continue };
+            let Some(ix) = self.inst(id, ab) else { continue };
+            if !matches!(self.insts[ix].state, ST_FOREGROUND | ST_BACKGROUND | ST_SUSPENDED) {
+                continue;
+            }
+            if let Some(c) = self.insts[ix].child.as_ref() {
+                v.push((c.id() as u64, n));
+            }
+        }
+        v
+    }
+
+    /// The launcher starts an app, or brings it to the front when it runs (also out of suspension).
+    fn app_launch(&mut self, id: &str) -> [u64; 3] {
+        let Some(ab) = self.program(id).and_then(Self::app_ability) else { return [E_NOAPP, 0, 0] };
+        match self.inst(id, ab) {
+            Some(ix) if self.insts[ix].child.is_some() => [self.switch(id, ab, ST_FOREGROUND), 0, 0],
+            _ => self.start(id, ab, 0),
+        }
+    }
+
     fn switch(&mut self, id: &str, ab: usize, to: u32) -> u64 {
         let Some(m) = self.program(id) else { return E_NOAPP };
         if m.abilities.get(ab).map(|a| a.kind) != Some(Kind::Ui) {
@@ -756,6 +864,9 @@ impl Mgr {
             return E_STATE;
         }
         if self.insts[ix].state == to {
+            if to == ST_FOREGROUND {
+                self.came_forward(ix); // (in the foreground already, but maybe not in front: an app the launcher asks for again)
+            }
             return OK; // (nothing changes: and the console must not hear an echo of what it just asked for)
         }
         if self.insts[ix].state == ST_SUSPENDED {
@@ -763,6 +874,11 @@ impl Mgr {
         }
         self.insts[ix].state = to;
         self.set_state(self.insts[ix].entry, to);
+        if to == ST_FOREGROUND {
+            self.came_forward(ix);
+        } else {
+            self.went_back(ix);
+        }
         OK
     }
 
@@ -931,6 +1047,17 @@ impl Mgr {
             },
             OP_TASK_RUN => [self.run_task(&id, ab, 0, now), 0, 0],
             OP_UPDATE => self.update(&id),
+            OP_HOME => match self.front.clone() {
+                Some((fid, fab)) => [self.switch(&fid, fab, ST_BACKGROUND), 0, 0],
+                None => [OK, 0, 0], // (the home screen shows already)
+            },
+            OP_FRONT => match &self.front {
+                Some((fid, _)) => {
+                    let (a, b) = pack(fid);
+                    [OK, a, b]
+                }
+                None => [E_STATE, 0, 0],
+            },
             OP_ROLLBACK => [self.rollback(&id, false), 0, 0],
             OP_VERSION => match self.program(&id) {
                 Some(m) => {
@@ -1370,6 +1497,49 @@ impl Mgr {
             OP_NOTIFY_CANCEL => return self.notify_cancel(sender, w),
             OP_TASK_SCHEDULE => return self.task_schedule(sender, w),
             OP_TASK_CANCEL => return self.task_cancel(sender, w),
+            OP_TO_BACK => {
+                let Some(ix) = self.sender_inst(sender) else { return [E_NOAPP, 0, 0] };
+                let (id, ab) = (self.insts[ix].program.clone(), self.insts[ix].ability);
+                return [self.switch(&id, ab, ST_BACKGROUND), 0, 0];
+            }
+            OP_APP_AT | OP_APP_NAME | OP_APP_LAUNCH | OP_RECENT_AT | OP_APP_CLOSE => {
+                // the launcher's (and the desktop's): which apps there are, and starting one
+                let allowed = self.sender_inst(sender).and_then(|ix| self.program(&self.insts[ix].program)).is_some_and(|m| m.launcher || m.desktop);
+                if !allowed {
+                    return [E_REFUSED, 0, 0];
+                }
+                let op = w[0] & 0xFF;
+                if op == OP_APP_AT {
+                    return match self.app_at(w[1] as usize) {
+                        Some(m) => {
+                            let (a, b) = pack(&m.id);
+                            [OK, a, b]
+                        }
+                        None => [E_NOAPP, 0, 0],
+                    };
+                }
+                if op == OP_RECENT_AT {
+                    return match self.running_apps().get(w[1] as usize) {
+                        Some(&(task, n)) => [OK, task, n as u64],
+                        None => [E_NOAPP, 0, 0],
+                    };
+                }
+                let id = id_of(w[1], w[2]);
+                if op == OP_APP_CLOSE {
+                    let Some(ab) = self.program(&id).and_then(Self::app_ability) else { return [E_NOAPP, 0, 0] };
+                    return [self.stop(&id, ab, ticks()), 0, 0];
+                }
+                if op == OP_APP_NAME {
+                    return match self.program(&id).filter(|m| Self::app_ability(m).is_some()) {
+                        Some(m) => {
+                            let (a, b) = pack(&m.name);
+                            [OK, a, b]
+                        }
+                        None => [E_NOAPP, 0, 0],
+                    };
+                }
+                return self.app_launch(&id);
+            }
             OP_INTENT_ACK => {
                 if let Some(ix) = self.sender_inst(sender) {
                     self.insts[ix].mail_busy = false;
@@ -1838,6 +2008,7 @@ impl Mgr {
         }
         self.insts[ix].mail_busy = false; // (what was in the mailbox died with the instance)
         let app = self.insts[ix].program.clone();
+        self.went_back(ix);
         self.drop_notifs(&app, true); // (an ongoing notification belongs to the instance that posted it)
         self.insts[ix].last_exit = code;
         let entry = self.insts[ix].entry;
@@ -1908,7 +2079,7 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), keys, policy };
+    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), front: None, recent: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // a package pushed from a debugging host (`<id>.dev` beside its copy: user/src/programs.rs, `DevPush`) lasts until the manager starts again: then the installed one is back
     if let Ok(list) = fs::read_dir("/data/programs") {

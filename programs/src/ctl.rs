@@ -48,6 +48,13 @@ pub fn start(id: &str) -> bool {
     ask([OP_START, a, b]).is_some()
 }
 
+const OP_HOME: u64 = 50;
+
+/// Home (the gesture bar's swipe up): the app in front goes to the background and the home screen shows. Returns whether the manager did (also when no app was in front).
+pub fn home() -> bool {
+    ask([OP_HOME, 0, 0]).is_some()
+}
+
 const OP_POLICY_GET: u64 = 13;
 const OP_POLICY_SET: u64 = 14;
 

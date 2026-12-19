@@ -1,0 +1,7 @@
+id = lnch
+name = Launcher (test)
+version = 1.0.0
+heap_pages = 64
+role = launcher
+permission = files
+ability = main ui bin/lnch

@@ -253,7 +253,7 @@ program!("progctl", |c| {
 
     // The data partition outlives a boot (and `make test` boots several times on one disk image): start from nothing, and
     // leave nothing (the programs are uninstalled at the end, which removes their directories).
-    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc", "inbox", "intsend", "badmsg", "notifier", "shadecheck", "syncer", "polyglot", "upd"];
+    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc", "inbox", "intsend", "badmsg", "notifier", "shadecheck", "syncer", "polyglot", "upd", "wina", "winb", "lnch"];
     for id in ids {
         ask(OP_STOP, 0, id);
     }
@@ -268,6 +268,22 @@ program!("progctl", |c| {
             let _ = fs::remove_dir(&alloc::format!("/data/programdata/{id}"));
         }
     }
+
+    // the stand-in window service (slot 1): it answers every call, and keeps the task the manager last said is in front (MGR_SET_FRONT, 98) and how often it said so
+    static FRONT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(u64::MAX);
+    static FRONT_TOLD: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    let have_display = metallium_programs::thread::Builder::new().spawn(|| {
+        let ep = metallium_programs::ipc::Endpoint(1);
+        while let Ok(r) = ep.recv() {
+            if r.words[0] & 0xFF == 98 {
+                FRONT.store(r.words[1], core::sync::atomic::Ordering::Release);
+                FRONT_TOLD.fetch_add(1, core::sync::atomic::Ordering::Release);
+            }
+            if r.is_call {
+                let _ = metallium_programs::ipc::reply([0, 0, 0]);
+            }
+        }
+    }).is_ok();
 
     let mut failed = 0u64;
     let mut check = |name: &str, ok: bool, detail: &str| {
@@ -659,6 +675,46 @@ program!("progctl", |c| {
     check("interrupted update, before the installed package was moved aside: it is dropped, the old version stays and is not on trial", cut_c && run_once("1.0.0 8") && version() == "1.0.0" && uinfo() & 1 == 0 && !fs::exists("/data/programs/upd.new") && !fs::exists("/data/programs/upd.trial"), &alloc::format!("({:?}, {}, info {})", vfile(), version(), uinfo()));
     let leftovers = |id: &str| fs::read_dir("/data/programs").map(|l| l.iter().filter(|e| e.name.starts_with(&alloc::format!("{id}."))).count()).unwrap_or(0);
     check("uninstalling a program takes every version and note of it", ask(OP_UNINSTALL, 0, "upd")[0] == 0 && leftovers("upd") == 0, &alloc::format!("({} left)", leftovers("upd")));
+
+    // ---- apps on the screen (apps.rs): the one app in front, which the window service is told; the launcher's list ----
+    const OP_HOME: u64 = 50;
+    const OP_FRONT: u64 = 55;
+    let front = || { let r = ask(OP_FRONT, 0, ""); if r[0] != 0 { String::new() } else { let mut b = [0u8; 16]; b[..8].copy_from_slice(&r[1].to_le_bytes()); b[8..].copy_from_slice(&r[2].to_le_bytes()); String::from(core::str::from_utf8(&b).unwrap_or("?").trim_end_matches('\0')) } };
+    let task_of = |id: &str| ask(OP_STATE, 0, id)[1] >> 32;
+    let told = || FRONT.load(core::sync::atomic::Ordering::Acquire);
+    let applog = |id: &str| fs::read_to_string(&alloc::format!("/data/programdata/{id}/log.txt")).unwrap_or_default();
+    let installed = ["wina", "winb", "lnch"].iter().all(|id| ask(OP_INSTALL, 0, id)[0] == 0);
+    let sa = ask(OP_START, 0, "wina")[0];
+    let a_front = sa == 0 && until(300, || front() == "wina" && told() == task_of("wina") && applog("wina") == "F");
+    check("apps on the screen: an app with a window that starts is the one in front, and the window service is told which task that is", have_display && installed && a_front, &alloc::format!("(display {have_display}, front {:?}, told {}, task {}, log {:?})", front(), told(), task_of("wina"), applog("wina")));
+    check("... an app may not list or start other apps: only the launcher may", fs::read_to_string("/data/programdata/wina/apps.txt").unwrap_or_default() == "refused", &alloc::format!("({:?})", fs::read_to_string("/data/programdata/wina/apps.txt").unwrap_or_default()));
+    let sb = ask(OP_START, 0, "winb")[0];
+    let b_front = sb == 0 && until(300, || front() == "winb" && told() == task_of("winb") && state("wina", 0).state == BG && applog("wina") == "FB");
+    check("... a second app that starts goes in front, and the first goes to the background by itself (one app in front at a time)", b_front, &alloc::format!("(front {:?}, wina {}, log {:?})", front(), state_name(state("wina", 0).state), applog("wina")));
+    let fa = ask(OP_FOREGROUND, 0, "wina")[0] == 0 && until(300, || front() == "wina" && told() == task_of("wina") && state("winb", 0).state == BG);
+    check("... bringing the first back to the foreground puts it in front again, and the second goes back", fa, &alloc::format!("(front {:?})", front()));
+    let home = ask(OP_HOME, 0, "")[0] == 0 && until(300, || front().is_empty() && told() == 0 && state("wina", 0).state == BG);
+    check("... home (the gesture bar's swipe up): the app in front goes to the background, none is in front, and the window service is told none is (the home screen shows)", home, &alloc::format!("(front {:?}, told {}, wina {})", front(), told(), state_name(state("wina", 0).state)));
+    use metallium_programs::intents::Intent as WI;
+    let viaint = send_through(0, &WI { action: "win.back".into(), target: Some("winb".into()), foreground: true, ..Default::default() }).is_ok();
+    let back = viaint && until(400, || applog("winb").ends_with("FXB") && front().is_empty() && told() == 0 && state("winb", 0).state == BG);
+    check("... an intent that brings an app to the foreground puts it in front, and an app can leave the screen by itself (back from its last screen)", back, &alloc::format!("(log {:?}, front {:?}, told {})", applog("winb"), front(), told()));
+    let wina_task = task_of("wina");
+    let sl = ask(OP_START, 0, "lnch")[0];
+    let apps = || fs::read_to_string("/data/programdata/lnch/apps.txt").unwrap_or_default();
+    let launched = sl == 0 && until(400, || fs::read_to_string("/data/programdata/lnch/launch.txt").unwrap_or_default() == "ok");
+    check("the launcher lists the installed apps (programs with windows, not itself or headless ones) and starts one, which comes in front", launched && apps() == "wina:Window app wina,winb:Window app winb" && until(300, || front() == "winb" && told() == task_of("winb")) && state("lnch", 0).state == FG, &alloc::format!("({:?}, front {:?}, launcher {})", apps(), front(), state_name(state("lnch", 0).state)));
+    let lfile = |f: &str| fs::read_to_string(&alloc::format!("/data/programdata/lnch/{f}")).unwrap_or_default();
+    let want = alloc::format!("winb/{},wina/{}", task_of("winb"), wina_task);
+    let recent_ok = until(300, || !lfile("close.txt").is_empty()) && lfile("recent.txt") == want;
+    check("... recents: the running apps with their tasks, the one in front last first", recent_ok, &alloc::format!("({:?}, want {:?})", lfile("recent.txt"), want));
+    let closed = lfile("close.txt") == "ok" && until(400, || !state("wina", 0).running) && front() == "winb";
+    check("... the launcher can close an app (recents' swipe away): it ends, the app in front stays", closed, &alloc::format!("(close {:?}, wina running {}, front {:?})", lfile("close.txt"), state("wina", 0).running, front()));
+    for id in ["wina", "winb", "lnch"] {
+        ask(OP_STOP, 0, id);
+    }
+    let gone = until(300, || ["wina", "winb", "lnch"].iter().all(|id| !state(id, 0).running)) && front().is_empty() && told() == 0;
+    check("... when the app in front ends, none is in front and the window service is told", gone, &alloc::format!("(front {:?}, told {}, said {} times)", front(), told(), FRONT_TOLD.load(core::sync::atomic::Ordering::Acquire)));
 
     check("uninstalling a program drops its schedules, kept ones too", ask(OP_UNINSTALL, 0, "syncer")[0] == 0 && task_list("syncer").is_empty() && !fs::read_to_string("/data/tasks.sched").unwrap_or_default().contains("syncer "), "");
     // leave the disk as found: the programs and their data go

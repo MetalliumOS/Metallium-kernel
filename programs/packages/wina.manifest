@@ -1,0 +1,8 @@
+id = wina
+name = Window app wina
+version = 1.0.0
+heap_pages = 64
+permission = display
+permission = files
+handles = win.back main
+ability = main ui bin/winapp

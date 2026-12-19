@@ -235,6 +235,14 @@ impl AppContext {
     pub fn resources(&self) -> crate::resources::Resources<'_> {
         crate::resources::Resources { cache: &self.res }
     }
+    /// The installed apps, to list and start (`apps.rs`; the launcher and the desktop only).
+    pub fn apps(&self) -> crate::apps::Apps {
+        crate::apps::Apps(())
+    }
+    /// Leave the screen: this application goes to the background and the home screen shows (`apps.rs`).
+    pub fn move_to_background(&self) -> Result<(), crate::apps::AppsError> {
+        crate::apps::move_to_background()
+    }
     /// Background tasks (`tasks.rs`): have one of this program's task abilities run on a schedule (the manifest must say `permission = tasks`).
     pub fn tasks(&self) -> crate::tasks::Tasks {
         crate::tasks::Tasks(())
