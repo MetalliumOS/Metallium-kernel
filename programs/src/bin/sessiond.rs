@@ -24,7 +24,8 @@ use metallium_programs::*;
 // made) opens the domain too and is how a forgotten passphrase is replaced.
 //
 // Protocol (three words a message): `BEGIN` names the action and the user, then the secret follows in chunks of 16 bytes (as for the data volume's lock):
-//   BEGIN  w0 = 1 | action << 8 | role << 16 | acting session << 32, w1 w2 = the user name (up to 16 bytes, NUL padded)
+//   BEGIN  w0 = 1 | action << 8 | role << 16 | acting session << 32, w1 w2 = the user name (up to 16 bytes, NUL padded); acting session 0: the session the sender logged in
+//          (the window service's Add user: its own task logged its session in)
 //   SECRET w0 = 2 | total length << 8 | offset << 24, w1 w2 = 16 bytes of the secret at `offset`; the last chunk runs the action
 //   LOGOUT w0 = 3, w1 = session id
 //   STATUS w0 = 4 -> [number of users, number of sessions, 0]
@@ -464,7 +465,10 @@ impl Svc {
                     return [E_MORE, 0, 0];
                 }
                 let r = match action {
-                    ACT_CREATE => self.create(&name, admin, acting, &secret),
+                    ACT_CREATE => {
+                        let acting = if acting != 0 { acting } else { self.sessions.iter().find(|s| s.by == sender).map_or(0, |s| s.id) };
+                        self.create(&name, admin, acting, &secret)
+                    }
                     ACT_LOGIN => self.login(sender, &name, &secret),
                     ACT_RESET => self.reset(&name, &secret),
                     ACT_CHANGE => self.change(sender, &secret),
