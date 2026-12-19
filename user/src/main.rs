@@ -47,7 +47,7 @@ mod programs;
 mod info;
 mod kbd;
 mod xhci;
-mod greeter;
+mod login;
 mod present;
 mod logo;
 mod shell;
@@ -127,10 +127,6 @@ fn client() -> ! {
         }
         15 => {
             programs::tty_test(); // make tty-test: two ttys' buffers and the display driver's switch between them
-            exit(0)
-        }
-        14 => {
-            programs::greeter_test(); // make greeter-test: the greeter's screens, driven by the harness
             exit(0)
         }
         13 => {

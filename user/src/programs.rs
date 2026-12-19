@@ -452,7 +452,8 @@ pub fn console_session() -> ! {
     let desk = (0..64u64).find(|&t| { let r = sysinfo_at(3, t); r[0] as i64 == 0 && r[3] != 0 && r[5] == 13 });
     // With a session service (the system image has one) there is no program manager of the machine: each login gets its own (`sessiond`, confined to the user's home), and the
     // console reaches the manager of the session that has the screen. Without one, the old single manager.
-    let with_sessions = sessiond.len() > 32 && desk.is_some() && !progmgr.is_empty();
+    // (only with a desktop: its lock screen is the login screen; an image without one has no login, and no accounts)
+    let with_sessions = cfg!(desktop) && sessiond.len() > 32 && desk.is_some() && !progmgr.is_empty();
     if !progmgr.is_empty() {
         let ctl = if with_sessions { 0 } else { svc(EP_CREATE, FACTORY_SLOT, 0, 0, 0, 0)[0] as i64 }; // the manager's control endpoint
         let disp = svc(EP_CREATE, FACTORY_SLOT, 0, 0, 0, 0)[0] as i64; // the display endpoint the console serves and programs call
@@ -468,7 +469,7 @@ pub fn console_session() -> ! {
             rq = rq.give_masked(3, disp as u8, 0b101);
         }
         if with_sessions {
-            // the session service (programs/src/bin/sessiond.rs): the greeter in the screen task logs users in through the conductor's static endpoint (slot 29); it gets the display
+            // the session service (programs/src/bin/sessiond.rs): the login screen in the screen task logs users in through the conductor's static endpoint (slot 29); it gets the display
             // endpoint to give to each session's manager, and the screen task's id (a login hands the console a way to reach that session's manager)
             let rq = Req::new().fs().heap(4096).budget(SESSIOND_BUDGET).arg(desk.unwrap_or(0)).give_masked(0, 29, 0b111).give_masked(3, disp as u8, 0b101).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(4, 7, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0x1004 /* R_FREEZE, R_GRANT: sessiond hands each session's manager the right to suspend its own programs */);
             mgr = if disp >= 0 { rq.go(&sessiond) } else { disp };
@@ -491,19 +492,14 @@ pub fn console_session() -> ! {
         // (the programs that come with the console - dock, launcher, files, task manager - return with the new GUI)
     }
     if !with_sessions {
-        if sessiond.len() > 32 {
-            // (no screen task to hand a manager to, or no manager in the image: the service still runs for the greeter)
-            let rq = Req::new().fs().heap(4096).budget(8000).give_masked(0, 29, 0b111).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(4, 7, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0x1004 /* R_FREEZE, R_GRANT: sessiond hands each session's manager the right to suspend its own programs */);
-            println!("[client] interactive session: session service task {}", rq.go(&sessiond));
-        } else {
-            println!("[client] interactive session: no session service in the system image");
-        }
+        // (no login without a desktop, or without a session service or a manager in the image: the machine's one program manager above, and no accounts)
+        println!("[client] interactive session: no session service (no login here)");
     }
     let mut mgr = if with_sessions { 0 } else { mgr };
     // (the conductor's own copy of the first session's manager endpoint)
     let mut first_slot = 0u64;
     if with_sessions {
-        // The console is not started until somebody has logged in (the greeter has the screen until then, and the conductor's call below would wait for the screen task anyway): the session
+        // The console is not started until somebody has logged in (the login screen has the screen until then, and the conductor's call below would wait for the screen task anyway): the session
         // service made that user's program manager and gave this task a send copy of its control endpoint (a program may grant only to its parent), which goes on to the screen task.
         let session = loop {
             let (st, r) = call(29, [5, 0, 0]); // ACTIVE
@@ -525,7 +521,7 @@ pub fn console_session() -> ! {
     let w2 = (disp_slot.max(0) as u64 & 0xFF) | (mgr.max(0) as u64) << 8 | (power_slot.max(0) as u64 & 0xFF) << 16 | own;
     let (st, _) = call(23, [crate::info::INFO_CONSOLE, ctl_slot.max(0) as u64, w2]);
     println!("[client] interactive session: the console has the screen (status {st})");
-    let tty_consoles = if with_sessions { start_tty_greeters(sysinfo(2)[3] == 16) } else { alloc::vec::Vec::new() };
+    let tty_consoles = if with_sessions { start_tty_logins(sysinfo(2)[3] == 16) } else { alloc::vec::Vec::new() };
     // the second memory tier: the pager writes the coldest pages of the compressed store to a swap file on the data disk (bounded: kernel/src/pager.rs
     // lets at most WRITE_CAP_PER_HOUR pages an hour reach the flash), and reads them back when a program touches one
     let pager = v.read_file("/system/bin/pager").unwrap_or_default();
@@ -535,8 +531,8 @@ pub fn console_session() -> ! {
     } else {
         println!("[client] swap: no pager in the system image");
     }
-    // the consoles of the other ttys: when a user has logged in on one (its greeter did it), the session's manager is handed to that console, which starts on its own buffer
-    // (and tty 0's: its console was started above; a logout there brings the greeter back, and the next login is handed over the same way)
+    // the consoles of the other ttys: when a user has logged in on one (its login screen did it), the session's manager is handed to that console, which starts on its own buffer
+    // (and tty 0's: its console was started above; a logout there brings the login screen back, and the next login is handed over the same way)
     let (mut started, mut started0) = (alloc::vec![false; tty_consoles.len()], true);
     // the conductor's slot holding each console's session manager endpoint (0: none): released when the session ends, so a login does not leave a dead slot behind
     let (mut held, mut held0) = (alloc::vec![0u64; tty_consoles.len()], 0u64);
@@ -558,7 +554,7 @@ pub fn console_session() -> ! {
                     svc(CAP_REVOKE, held0, 1, 0, 0, 0); // (the console's copy is derived from it and ends with the session anyway)
                     held0 = 0;
                 }
-                println!("[client] tty 0: the session ended; the console is back at the greeter");
+                println!("[client] tty 0: the session ended; the console is back at the login screen");
             } else if !started0 && live && m != 0 && slot != 0 {
                 let ctl = svc(5, slot, d, 0b101, 0, 0)[0] as i64;
                 let w2 = (disp_slot.max(0) as u64 & 0xFF) | m << 8 | (power_slot.max(0) as u64 & 0xFF) << 16 | 1 << 24;
@@ -570,7 +566,7 @@ pub fn console_session() -> ! {
             }
         }
         for (i, &c) in tty_consoles.iter().enumerate() {
-            let (st, r) = call(29, [6, c, 0]); // FROM: the session this console's greeter logged in
+            let (st, r) = call(29, [6, c, 0]); // FROM: the session this console's login screen logged in
             let live = st == 0 && r[0] & 0xFF == 0;
             if started[i] && !live {
                 started[i] = false;
@@ -578,7 +574,7 @@ pub fn console_session() -> ! {
                     svc(CAP_REVOKE, held[i], 1, 0, 0, 0);
                     held[i] = 0;
                 }
-                println!("[client] tty {}: the session ended; the console is back at the greeter", i + 1);
+                println!("[client] tty {}: the session ended; the console is back at the login screen", i + 1);
             }
             if started[i] || !live {
                 continue;
@@ -696,9 +692,9 @@ impl DevPush {
     }
 }
 
-/// The consoles of ttys 1..3 (role 22), in tty order: each is given its tty's input and buffer, and asked to run the greeter there. `second_user` (the test mode `only=16`): the conductor makes the
-/// account "tester" (passphrase "second-pass") from the first user's session, so a test can log in on another tty (accounts are made only from an administrator's session and the greeter has no screen for it).
-fn start_tty_greeters(second_user: bool) -> alloc::vec::Vec<u64> {
+/// The consoles of ttys 1..3 (role 22), in tty order: each is given its tty's input and buffer, and asked to run the login screen there. `second_user` (the test mode `only=16`): the conductor makes the
+/// account "tester" (passphrase "second-pass") from the first user's session, so a test can log in on another tty (accounts are made only from an administrator's session and the login screen has no form for it).
+fn start_tty_logins(second_user: bool) -> alloc::vec::Vec<u64> {
     let consoles: alloc::vec::Vec<u64> = (0..128u64).filter(|&t| { let r = sysinfo_at(3, t); r[0] as i64 == 0 && r[3] != 0 && r[5] == 22 }).collect();
     if second_user {
         let first = call(29, [5, 0, 0]);
@@ -715,8 +711,8 @@ fn start_tty_greeters(second_user: bool) -> alloc::vec::Vec<u64> {
     for (i, &c) in consoles.iter().enumerate() {
         let tty = i as u64 + 1;
         let (a, b) = (call(14, [crate::proto::input::INPUT_ASSIGN, c, tty]), call(21, [crate::proto::gpu::GPU_BIND, c, tty]));
-        let g = call(18, [crate::info::INFO_GREETER | tty << 32, 0, 0]); // (through the dispatcher)
-        println!("[client] tty {tty}: console task {c} has its input and buffer (replies {} {}), greeter asked (status {})", a.1[0], b.1[0], g.0);
+        let g = call(18, [crate::info::INFO_LOGIN | tty << 32, 0, 0]); // (through the dispatcher)
+        println!("[client] tty {tty}: console task {c} has its input and buffer (replies {} {}), login asked (status {})", a.1[0], b.1[0], g.0);
     }
     consoles
 }
@@ -1713,14 +1709,14 @@ pub fn net_tests() {
     println!("[client] TEST net: nothing is left behind (frames {frames0} -> {frames1}, nodes {nodes0} -> {nodes1}): {}", verdict(frames1 + 64 >= frames0 && nodes1 <= nodes0 + 2));
 }
 
-/// `make session-test` (`opt/metallium/only=13`): the conductor plays the greeter against the session service (`programs/src/bin/sessiond.rs`): first account, logins, a
+/// `make session-test` (`opt/metallium/only=13`): the conductor plays the login screen against the session service (`programs/src/bin/sessiond.rs`): first account, logins, a
 /// second and third account, two sessions at once, each confined to its home. The sessions' own lines (`[homeprobe ...]`) are checked by tools/session-test.py.
 pub fn session_test() {
     sleep(30);
     let _ = mem_map(10, 0x8034_0000, true);
     let v = Vfs::new(9, 0x8034_0000);
     let img = (0..20).find_map(|_| v.read_file("/system/bin/sessiond").ok().filter(|b| b.len() > 32).or_else(|| { sleep(20); None })).unwrap_or_default();
-    let ctl = 29i64; // the static session-service endpoint (the conductor's slot 29), the one the greeter calls
+    let ctl = 29i64; // the static session-service endpoint (the conductor's slot 29), the one the login screen calls
     let rq = Req::new().fs().heap(4096).budget(8000).give_masked(0, ctl as u8, 0b111).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(4, 7, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0x1004 /* R_FREEZE, R_GRANT: sessiond hands each session's manager the right to suspend its own programs */); // (its slot 4: the data store, for the account domains; slot 7 is a program's standard output)
     let tid = if img.is_empty() || ctl < 0 { -1 } else { rq.go(&img) };
     println!("[session] sessiond started: task {tid}");
@@ -1729,7 +1725,7 @@ pub fn session_test() {
     }
     sleep(30);
     let ctl = ctl as u64;
-    // the greeter's calls
+    // the login screen's calls
     let begin = |action: u64, admin: bool, acting: u64, name: &str| {
         let mut raw = [0u8; 16];
         raw[..name.len()].copy_from_slice(name.as_bytes());
@@ -1848,21 +1844,6 @@ pub fn session_test() {
     println!("[session] done");
 }
 
-/// `make greeter-test` (`opt/metallium/only=14`): the conductor starts the session service and then leaves the machine to the greeter (the screen task runs it, with the service's
-/// endpoint) and to the harness typing at it (tools/greeter-test.py).
-pub fn greeter_test() {
-    sleep(30);
-    let _ = mem_map(10, 0x8034_0000, true);
-    let v = Vfs::new(9, 0x8034_0000);
-    let img = (0..20).find_map(|_| v.read_file("/system/bin/sessiond").ok().filter(|b| b.len() > 32).or_else(|| { sleep(20); None })).unwrap_or_default();
-    let rq = Req::new().fs().heap(4096).budget(8000).give_masked(0, 29, 0b111).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(4, 7, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0x1004 /* R_FREEZE, R_GRANT: sessiond hands each session's manager the right to suspend its own programs */);
-    let tid = if img.is_empty() { -1 } else { rq.go(&img) };
-    println!("[client] session service started for the greeter test: task {tid}");
-    loop {
-        sleep(1000);
-    }
-}
-
 /// `make tty-test` (`opt/metallium/only=15`): the display driver has a buffer for each tty and shows the one it is told to. The conductor draws a red screen into tty 1's buffer and a blue one
 /// into tty 2's (neither is in front: tty 0 is, so the screen must not change), then asks the driver to show 1, 2, 0 (and refuses 4); tools/tty-test.py takes a screenshot of each stage through
 /// QMP and checks the colour. The screen task checks that a task other than the input driver and the conductor is refused.
@@ -1906,7 +1887,7 @@ pub fn tty_test() {
         let off_screen = flip(BACK_BUFFER, [(w as u64 + 9) << 32 | (h as u64) << 48, 0], 0);
         let to_front = flip(0, [rect, 0], 0);
         let shown_front = call(21, [GPU_ACTIVE, 0, 0]).1[2];
-        // a client that draws in buffer 0 while the twin is shown (a greeter after the desktop ended) gets the screen back
+        // a client that draws in buffer 0 while the twin is shown (a console after the desktop ended) gets the screen back
         let _ = flip(BACK_BUFFER, [rect, 0], 0);
         let plain = call(21, [GPU_FLUSH2, rect, 0]);
         let reclaimed = call(21, [GPU_ACTIVE, 0, 0]).1[2];

@@ -22,13 +22,13 @@ nonce and tag. The store above (`metallium-lfs`) sees plain 4 KiB blocks and doe
 * An unlocked volume can add or change a **passphrase** slot (`LFS_SET_PASSPHRASE`). With a passphrase slot, a machine whose secret does not match (the disk moved to
   another machine) can still be opened by typing it.
 * A volume that does not open (wrong secret, no passphrase typed) is **locked**: `/data` is not read, the file server does not start serving, and the screen task
-  shows the greeter. A volume whose store does not read is **damaged** and is never formatted over.
+  asks for the passphrase (the desktop's lock screen, or without a desktop the plain text prompt). A volume whose store does not read is **damaged** and is never formatted over.
 
 ## Who may do what
 * The **device secret** comes from the kernel (`DEVICE_SECRET`, syscall 46) and only to the store server (role 6). QEMU: the fw_cfg file `opt/metallium/device-secret`
   (32 bytes; a test aid, a real machine answers with a chip-unique value). A board's platform file implements `device_secret()`.
 * The lock's calls (`LFS_STATUS`, `LFS_UNLOCK`, `LFS_SET_PASSPHRASE`, `proto::volume`) go to the store's endpoint and are accepted from any task that holds a send
-  capability to it: the VFS server, the test conductor and the **screen task** (slot 30, so a greeter can unlock). None of them gives access to the files: those need
+  capability to it: the VFS server, the test conductor and the **screen task** (slot 30, so the login screen can unlock). None of them gives access to the files: those need
   a shared page the store assigns by sender.
 * The passphrase travels in 16-byte chunks in the message words, is kept only until the last chunk arrives and is zeroed after use.
 

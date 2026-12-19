@@ -68,7 +68,7 @@ pub struct Shell {
     stdout: Option<u64>,
     /// My slot holding a send capability to the program manager's control endpoint (the conductor hands it over), if it runs.
     pub progmgr: Option<u64>,
-    /// The user asked to log out and the session service ended the session: the console returns to the greeter.
+    /// The user asked to log out and the session service ended the session: the console returns to the login screen.
     pub logout: bool,
     host: Host,
     /// The full-screen editor, while `edit` runs (it takes every key until it exits), and the screen to put back when it does.
@@ -187,7 +187,7 @@ impl Shell {
         self.con.reset();
         // (no machine summary on the first screen: `fetch` prints it when asked)
         self.update_status();
-        if let Some((id, name)) = crate::greeter::active_session() {
+        if let Some((id, name)) = crate::login::active_session() {
             self.con.print(&format!("Signed in as {name} (session {id})\n"));
         }
         self.prompt();
@@ -453,7 +453,7 @@ impl Shell {
         match name {
             "help" => Ok(String::from(HELP)),
             "logout" => {
-                if crate::greeter::logout() {
+                if crate::login::logout() {
                     self.logout = true;
                     Ok(String::new())
                 } else {

@@ -357,7 +357,7 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
                     install(t, tid, 17, Kind::Memory, obj::OBJ_GPU_FB1 + 1, R_MAP | R_WRITE);
                     install(t, tid, 18, Kind::Endpoint, ipc::EP_TTYD, R_SEND); // (the consoles of the other ttys, through their dispatcher: told to start)
                 } else if sessions_in_boot() {
-                    // (the consoles of the other ttys, through their dispatcher: told to run the greeter, then to start the session's console. One slot however many ttys there are.)
+                    // (the consoles of the other ttys, through their dispatcher: told to run the login screen, then to start the session's console. One slot however many ttys there are.)
                     install(t, tid, 18, Kind::Endpoint, ipc::EP_TTYD, R_SEND);
                 } else if !crate::platform::interactive() {
                     for k in 0..ipc::BENCH_PAIRS {
@@ -371,8 +371,8 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
                 if !crate::platform::interactive() {
                     install(t, tid, 24, Kind::Memory, obj::OBJ_SHM_SPIN, R_MAP | R_WRITE);
                 }
-                if matches!(crate::platform::only(), 13 | 14) || sessions_in_boot() {
-                    // (the conductor starts the session service and hands it this endpoint: `make session-test`, `make greeter-test`, and the interactive boot. Not in the other
+                if crate::platform::only() == 13 || sessions_in_boot() {
+                    // (the conductor starts the session service and hands it this endpoint: `make session-test`, and the interactive boot. Not in the other
                     // runs: the conductor's capability table has no free slot to spare there, and the test that grants into its first free one must keep finding one)
                     install(t, tid, 29, Kind::Endpoint, ipc::EP_SESSIONS, R_SEND | R_RECV | R_GRANT);
                 }
@@ -457,11 +457,11 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
             install(t, tid, 4, Kind::Endpoint, ipc::EP_KBD, R_SEND);
             install(t, tid, 5, Kind::Endpoint, ipc::EP_VFS, R_SEND);
             install(t, tid, 6, Kind::Memory, obj::OBJ_SHM_VFS_SHELL, R_MAP | R_WRITE);
-            // the right to unlock the encrypted data volume (the greeter asks for the passphrase and sends it here; the store accepts only the lock's calls from a task that
+            // the right to unlock the encrypted data volume (the desktop's lock screen, or the plain prompt, asks for the passphrase and sends it here; the store accepts only the lock's calls from a task that
             // has no file page of its own, so this is no access to the files)
             install(t, tid, 30, Kind::Endpoint, ipc::EP_LFS, R_SEND);
-            if crate::platform::only() == 14 || sessions_in_boot() {
-                install(t, tid, 29, Kind::Endpoint, ipc::EP_SESSIONS, R_SEND); // (the greeter logs users in through it; only where the conductor starts a session service)
+            if sessions_in_boot() {
+                install(t, tid, 29, Kind::Endpoint, ipc::EP_SESSIONS, R_SEND); // (the desktop's login screen logs users in through it; only where the conductor starts a session service)
             }
             // the shell starts programs, with file access and a standard-output endpoint it creates itself
             install(t, tid, 8, Kind::Spawn, 0, R_SPAWN | R_SPAWN_FS | R_SPAWN_NET | R_GRANT); // (grant: the console hands them on to the programs that start programs)
@@ -494,7 +494,7 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
                 install(t, tid, 6, Kind::Memory, obj::OBJ_SHM_VFS_PROG0 + p as u16, R_MAP | R_WRITE);
             }
             if sessions_in_boot() {
-                // the greeter of the tty logs users in through the session service (the store's endpoint only answers its status calls to a task with a file page)
+                // the login screen of the tty logs users in through the session service (the store's endpoint only answers its status calls to a task with a file page)
                 install(t, tid, 29, Kind::Endpoint, ipc::EP_SESSIONS, R_SEND);
                 install(t, tid, 30, Kind::Endpoint, ipc::EP_LFS, R_SEND);
             }

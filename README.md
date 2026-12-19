@@ -37,9 +37,9 @@ You need `qemu-system-aarch64`, a Rust toolchain with the `aarch64-unknown-none-
     make run-window   # boot in a QEMU window with the built-in terminal
     make test         # host unit tests, then the QEMU integration tests
 
-With the desktop and login screen next to this folder:
+With the desktop (its lock screen is the login screen) next to this folder:
 
-    make run-window DESKTOP=../Metallium-window-service GREETER=../Metallium-greeter
+    make run-window DESKTOP=../Metallium-window-service
 
 ## The pieces
 
@@ -49,16 +49,15 @@ The kernel and its system programs are in this repository. The rest is separate,
 |---|---|
 | [MetalliumOS](https://github.com/MetalliumOS/MetalliumOS) | Everything pinned together as submodules: clone this one to build the whole system |
 | **Metallium-kernel** (this one) | Kernel, drivers, storage, services, libraries, program manager, tools |
-| [Metallium-window-service](https://github.com/MetalliumOS/Metallium-window-service) | The desktop: window protocol, compositor with blur and glass, client library, home screen |
+| [Metallium-window-service](https://github.com/MetalliumOS/Metallium-window-service) | The desktop: window protocol, compositor with blur and glass, client library, home screen, and the lock screen, which is the login screen (first-boot setup, unlocking the data volume) |
 | [Metallium-graphics](https://github.com/MetalliumOS/Metallium-graphics) | Drawing: command lists, the software renderer, surfaces and swapchains, glass |
-| [Metallium-greeter](https://github.com/MetalliumOS/Metallium-greeter) | The login screen: unlock the data volume, first-boot setup, log in, recovery key |
 | [Metallium-networking](https://github.com/MetalliumOS/Metallium-networking) | The IP stack, network service, virtio-net driver, HTTP client and tests |
 | [Metallium-entropy](https://github.com/MetalliumOS/Metallium-entropy) | The virtio-rng driver that feeds the kernel's random generator |
 
 The board ports ([MetalliumOS-rock3c](https://github.com/MetalliumOS/MetalliumOS-rock3c) for the Radxa ROCK 3C, [Metallium-fajita](https://github.com/MetalliumOS/Metallium-fajita) for the OnePlus 6T) are separate GPL-2.0-only repositories, because their drivers are ported from Linux and U-Boot.
 
-A desktop plugs in through a small contract ([docs/DESKTOP-INTERFACE.md](docs/DESKTOP-INTERFACE.md)) and so does a login screen
-([docs/GREETER-INTERFACE.md](docs/GREETER-INTERFACE.md)). Without either, the image boots to a built-in terminal and a text prompt.
+A desktop plugs in through a small contract ([docs/DESKTOP-INTERFACE.md](docs/DESKTOP-INTERFACE.md)), and its lock screen is the login screen. Without one, the
+image boots to a built-in terminal (a text prompt asks for a locked data volume's passphrase) with no accounts.
 
 ## Documentation
 
@@ -70,7 +69,7 @@ A desktop plugs in through a small contract ([docs/DESKTOP-INTERFACE.md](docs/DE
 | [docs/PROGRAMS.md](docs/PROGRAMS.md) | The `.map` package format, the program manager, rights, signing |
 | [docs/ENCRYPTION.md](docs/ENCRYPTION.md) | The encrypted data volume |
 | [docs/MULTIUSER-PLAN.md](docs/MULTIUSER-PLAN.md) | Accounts, sessions and per-user encryption |
-| [docs/DESKTOP-INTERFACE.md](docs/DESKTOP-INTERFACE.md), [docs/GREETER-INTERFACE.md](docs/GREETER-INTERFACE.md) | The contracts a desktop and a login screen implement |
+| [docs/DESKTOP-INTERFACE.md](docs/DESKTOP-INTERFACE.md) | The contract a desktop implements, logging in included |
 | [docs/DRIVER-PACKAGES.md](docs/DRIVER-PACKAGES.md) | Plan: swapping a driver without rebuilding the kernel |
 | [docs/PORTING.md](docs/PORTING.md), [docs/BOARD-SYNC.md](docs/BOARD-SYNC.md) | What is portable, and the log of changes shared with the board port |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | The early plan, kept as written |

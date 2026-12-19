@@ -16,7 +16,7 @@ metallium-loader = { path = "../libs/metallium-loader" }
 # the entropy driver (virtio-rng): its own repository, checked out next to this one
 metallium-entropy = { path = "../../Metallium-entropy" }
 metallium-net-services = { path = "../../Metallium-networking/services" }
-# the graphics repository (the presenter the console and the greeter show their screens with): checked out next to this one
+# the graphics repository (the presenter the console shows its screen with): checked out next to this one
 metallium-surface = { path = "../../Metallium-graphics/crates/metallium-surface" }
 metallium-gfx = { path = "../libs/metallium-gfx" }
 metallium-input = { path = "../libs/metallium-input" }
@@ -42,7 +42,7 @@ panic = "abort"
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 # `desktop` is set by the Makefile when the image is built with a desktop (DESKTOP=<path>)
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(desktop)', 'cfg(greeter)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(desktop)'] }
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"

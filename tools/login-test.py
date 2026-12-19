@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Logging in at the desktop's own lock screen, end to end under QEMU (`make login-test DESKTOP=<Metallium-window-service>`): the interactive boot, the window service
-in the screen task with its login screen (docs/DESKTOP-INTERFACE.md, *Logging in*), and this script typing at it through QMP. No greeter runs in any of it.
+in the screen task with its login screen (docs/DESKTOP-INTERFACE.md, *Logging in*), and this script typing at it through QMP. No other login screen runs in any of it.
 
   * first boot on a blank data partition (a machine secret: an encrypted volume, no account): the setup screen; passphrases that differ make nothing; a name and the
     passphrase twice make the administrator and log them in; the session has its own program manager and the desktop starts; no passphrase is on the disk in the clear
@@ -99,8 +99,9 @@ class Boot:
         self.p.kill()
         self.p.wait()
 
-    def no_greeter(self):
-        return "handing the screen to the greeter" not in self.log()
+    def no_other_login(self):
+        """No other login screen ran: the screen task's plain prompt (an image without a desktop) did not."""
+        return "[login] the data volume is locked: asking" not in self.log()
 
 
 def conductor_boot(tag, secret):
@@ -135,7 +136,7 @@ check("the session has its own program manager", b.wait("[progmgr] starting", 12
 check("the session's desktop starts on the same screen", b.wait("[window-service] the session's desktop starts", 120))
 time.sleep(5)
 b.shot("2-desktop")
-check("no greeter ran", b.no_greeter())
+check("no other login screen ran", b.no_other_login())
 b.stop()
 disk = open(DISK, "rb").read()
 check("no passphrase is on the disk in the clear", PASS.encode() not in disk)
@@ -152,7 +153,7 @@ check("a wrong passphrase does not log in", "logged in at the login screen" not 
 b.shot("4-wrong")
 b.line(PASS)  # (the name stays; the passphrase field is the one typed in)
 check("the right one does", b.wait("[window-service] logged in at the login screen", 60) and b.wait("[sessiond] root logged in", 30))
-check("no greeter ran", b.no_greeter())
+check("no other login screen ran", b.no_other_login())
 b.stop()
 
 # ---- a locked volume: its passphrase set under secret 1, the machine now has secret 2
@@ -168,7 +169,7 @@ check("a wrong one does not open it", "the data volume is open" not in b.log())
 b.line(VOLUME_PHRASE)
 check("the right one does", b.wait("[window-service] the data volume is open", 60))
 check("then the setup screen (the volume has no account)", b.wait("[window-service] the setup screen is up", 120))
-check("no greeter ran", b.no_greeter())
+check("no other login screen ran", b.no_other_login())
 b.stop()
 
 # ---- a damaged volume: made under secret 1, its store zeroed behind the header (the key opens it; nothing mounts)
@@ -186,7 +187,7 @@ time.sleep(4)
 b.shot("6-damaged")
 log = b.log()
 after = log.split("the data volume is damaged", 1)[-1]
-check("and nothing else happens (no login screen, no greeter)", "screen is up" not in after and b.no_greeter())
+check("and nothing else happens (no login screen, no other prompt)", "screen is up" not in after and b.no_other_login())
 check("nothing was formatted over", "made an encrypted volume" not in log)
 b.stop()
 

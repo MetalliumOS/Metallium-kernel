@@ -193,7 +193,7 @@ impl Gpu {
         self.send(56, 24) == RESP_OK_NODATA
     }
 
-    /// A client of tty 0 that draws in buffer 0 while the screen shows the compositor's twin (a greeter after the desktop ended): copy buffer 0 whole to the host and show it.
+    /// A client of tty 0 that draws in buffer 0 while the screen shows the compositor's twin (a console after the desktop ended): copy buffer 0 whole to the host and show it.
     fn reclaim_buffer0(&mut self) -> bool {
         if self.front0 == 1 {
             return true;

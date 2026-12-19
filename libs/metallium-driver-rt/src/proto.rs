@@ -90,7 +90,7 @@ pub mod gpu {
     /// as in `GPU_FLUSH2`. The driver copies the rectangles of that buffer to the host and shows it (when tty 0 is in front), whichever buffer was on the screen before. Replies `[0, n, 0]` as an async
     /// present does (n = 0 when answered when done), 1 for a buffer or rectangle it does not have, 2 for a refused caller, 4 `[4, generation, 0]` when the caller's generation is not this driver's: the
     /// driver was restarted (or the caller has never asked; pass 0), the twin's contents on the host are gone, and the caller must copy the whole picture to the buffer it draws in and send the whole
-    /// screen. Another client's `GPU_FLUSH`/`GPU_FLUSH2` of buffer 0 takes the screen back to buffer 0 first (a greeter after the desktop ended).
+    /// screen. Another client's `GPU_FLUSH`/`GPU_FLUSH2` of buffer 0 takes the screen back to buffer 0 first (a console after the desktop ended).
     pub const GPU_FLIP: u64 = 40;
     pub const BACK_BUFFER: u64 = 12;
     /// Fill a rectangle of a buffer with one colour, drawn by the GPU where the machine has one: w0 = op | buffer << 8 (0, or `BACK_BUFFER`'s number 4 for tty 0's twin), w1 = the rectangle as in
@@ -134,7 +134,7 @@ pub mod gpu {
     pub const BIND_NONE: u64 = 0xFF;
 }
 
-/// The data volume's lock (the data store server, role 6; the greeter and the other system tasks that hold its endpoint send these). Nothing else about the
+/// The data volume's lock (the data store server, role 6; the login screen and the other system tasks that hold its endpoint send these). Nothing else about the
 /// volume can be asked while it is locked: every file call is answered with `LOCKED`.
 pub mod volume {
     /// Ask how the volume is: reply = [state, flags, 0]. `state`: see `state`. `flags`: bit 0 a passphrase opens it, bit 1 the machine's own secret opens it.

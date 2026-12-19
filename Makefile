@@ -66,7 +66,7 @@ chaos: kernel disk
 	 echo "== CHAOS (seed $(CHAOS_SEED)): ALL PASS ==" || { echo "== CHAOS (seed $(CHAOS_SEED)): FAILED (qemu rc=$$rc), see build-chaos.log =="; exit 1; }
 
 
-.PHONY: login-test greeter-test-tty tty-test bigram-test greeter-test greeter-test-manager session-test-encrypted session-test table-test greeter-lib qemu-test-encrypted volume-test elf-boot-test usb-test usb-test-many usb-test-hub usb-test-noncoherent scale scale-run desktop-programs desktop-lib clippy stack-guard aslr-replay print-qemu quick-programs programs fuzz quick-bench disk-bench disk-bench-run gfx-bench quick-sched qemu-test-noncoherent chaos all user kernel disk erofs-check map-check qemu-test-up inherit-ab provenance-check run run-window test host-test qemu-test clean
+.PHONY: login-test tty-test bigram-test session-test-encrypted session-test table-test qemu-test-encrypted volume-test elf-boot-test usb-test usb-test-many usb-test-hub usb-test-noncoherent scale scale-run desktop-programs desktop-lib clippy stack-guard aslr-replay print-qemu quick-programs programs fuzz quick-bench disk-bench disk-bench-run gfx-bench quick-sched qemu-test-noncoherent chaos all user kernel disk erofs-check map-check qemu-test-up inherit-ab provenance-check run run-window test host-test qemu-test clean
 
 all: kernel
 
@@ -123,28 +123,8 @@ desktop-lib:
 user: desktop-lib
 endif
 
-# A greeter can take over the screen while the encrypted data volume is locked (docs/GREETER-INTERFACE.md): `make run-window GREETER=../greeter` builds that
-# repository's `metallium-greeter-boot` crate and links it into the screen task. Without GREETER the built-in text prompt asks for the passphrase.
-GREETER ?=
-# (cargo features of the greeter crate, e.g. `log-key` for `make greeter-test`)
-GREETER_FEATURES ?=
-ifneq ($(GREETER),)
-GREETER_DIR := $(abspath $(GREETER))
-GREETER_OUT := $(GREETER_DIR)/target-metallium-os/$(TARGET)/release
-GREETER_REPO := "https://github.com/MetalliumOS/Metallium-kernel"
-GREETER_FLAGS := --cfg greeter --extern metallium_greeter_boot=$(GREETER_OUT)/libmetallium_greeter_boot.rlib $$(for d in $(GREETER_OUT)/deps $(GREETER_OUT)/build/*/*/out; do test -d $$d && printf -- '-L dependency=%s ' $$d; done)
-greeter-lib:
-	cp -f $(GREETER_DIR)/Cargo.lock $(GREETER_DIR)/Cargo.lock.metallium-os-bak 2>/dev/null || true
-	cd $(GREETER_DIR) && RUSTFLAGS='-C relocation-model=pic -Zembed-metadata=yes' cargo build --release --target $(TARGET) -p metallium-greeter-boot $(if $(GREETER_FEATURES),--features $(GREETER_FEATURES)) --target-dir target-metallium-os --config 'profile.release.lto="fat"' \
-	  --config 'patch.$(GREETER_REPO).metallium-driver-rt.path="$(CURDIR)/libs/metallium-driver-rt"' \
-	  --config 'patch.$(GREETER_REPO).metallium-gfx.path="$(CURDIR)/libs/metallium-gfx"' \
-	  --config 'patch.$(GREETER_REPO).metallium-input.path="$(CURDIR)/libs/metallium-input"'; rc=$$?; \
-	  if [ -f $(GREETER_DIR)/Cargo.lock.metallium-os-bak ]; then mv $(GREETER_DIR)/Cargo.lock.metallium-os-bak $(GREETER_DIR)/Cargo.lock; fi; exit $$rc
-	@touch user/src/main.rs # (as for the desktop: a changed greeter must be linked in again)
-user: greeter-lib
-endif
-ifneq ($(DESKTOP)$(GREETER),)
-USER_RUSTFLAGS := RUSTFLAGS="-C relocation-model=pic $(DESKTOP_FLAGS) $(GREETER_FLAGS)"
+ifneq ($(DESKTOP),)
+USER_RUSTFLAGS := RUSTFLAGS="-C relocation-model=pic $(DESKTOP_FLAGS)"
 endif
 
 user:
@@ -639,34 +619,12 @@ session-test-encrypted: kernel disk
 	@head -c 32 /dev/urandom > build-device-secret.bin
 	@python3 tools/session-test.py '$(QEMU) -fw_cfg name=opt/metallium/device-secret,file=build-device-secret.bin' encrypted; rc=$$?; rm -f build-device-secret.bin; exit $$rc
 
-# Logging in at the desktop's own lock screen (the window service), end to end: first boot (setup), login, a locked volume, a damaged one; no greeter
+# Logging in at the desktop's own lock screen (the window service), end to end: first boot (setup), login, a locked volume, a damaged one
 # (tools/login-test.py: QEMU, typed at through QMP). `make login-test DESKTOP=../Metallium-window-service`
 login-test:
 	@test -n "$(DESKTOP)" || { echo "login-test needs DESKTOP=<the window service repository>"; exit 1; }
 	@$(MAKE) --no-print-directory user kernel disk DESKTOP=$(DESKTOP)
 	@python3 tools/login-test.py '$(QEMU)'
-
-# The greeter end to end: `make greeter-test GREETER=../greeter` builds that repository's crate with its `log-key` feature (the test types the recovery key back, which it reads from
-# the console: a real image never prints it) and types at the screens through QMP (tools/greeter-test.py)
-greeter-test:
-	@test -n "$(GREETER)" || { echo "greeter-test needs GREETER=<the greeter repository>"; exit 1; }
-	@$(MAKE) --no-print-directory user kernel disk GREETER=$(GREETER) GREETER_FEATURES=log-key
-	@python3 tools/greeter-test.py '$(QEMU)'
-
-# ... and the interactive boot itself: a login starts the user's own program manager, and the console is given its control endpoint (no test mode; the conductor starts the service)
-# The same on two ttys (the conductor makes a second account; the test logs in on tty 1 with Ctrl+Alt+F2 and checks that session's console and program manager)
-# (twelve ttys are opt-in: `touch kernel/src/obj.rs; METALLIUM_TTYS=12 make greeter-test-tty GREETER=... RAM_MIB=128 GREETER_TTYS=12 GREETER_LOGIN_TTY=9` logs in on tty 9 with Ctrl+Alt+F10)
-GREETER_TTYS ?= 4
-GREETER_LOGIN_TTY ?= 1
-greeter-test-tty:
-	@test -n "$(GREETER)" || { echo "greeter-test-tty needs GREETER=<the greeter repository>"; exit 1; }
-	@$(MAKE) --no-print-directory user kernel disk GREETER=$(GREETER) GREETER_FEATURES=log-key
-	@GREETER_MANAGER=1 GREETER_TTY=1 GREETER_TTYS=$(GREETER_TTYS) GREETER_LOGIN_TTY=$(GREETER_LOGIN_TTY) python3 tools/greeter-test.py '$(QEMU)'
-
-greeter-test-manager:
-	@test -n "$(GREETER)" || { echo "greeter-test-manager needs GREETER=<the greeter repository>"; exit 1; }
-	@$(MAKE) --no-print-directory user kernel disk GREETER=$(GREETER) GREETER_FEATURES=log-key
-	@GREETER_MANAGER=1 python3 tools/greeter-test.py '$(QEMU)'
 
 # Touch: a virtio multitouch device instead of the tablet; the harness touches through QMP and the client that waits for input (`only=10`) prints the finger events it gets (tools/touch-test.py)
 touch-test: kernel disk

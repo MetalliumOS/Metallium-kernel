@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Encrypted data volume, end to end: boot one disk several times under QEMU with `opt/metallium/only=11` (the conductor drives the lock like a greeter and keeps a
+"""Encrypted data volume, end to end: boot one disk several times under QEMU with `opt/metallium/only=11` (the conductor drives the lock like a login screen and keeps a
 marker file on the volume) and check, from the host, what is on the disk and what can be read back.
 Usage: volume-test.py '<qemu command line of the usual tests>'."""
 import os, re, shlex, subprocess, sys, shutil, time

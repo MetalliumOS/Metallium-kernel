@@ -1,21 +1,22 @@
-//! The unlock screen: while the data volume is encrypted and locked the screen task shows this before anything else (and before the file system serves a byte
-//! of `/data`), reads the passphrase from the keyboard and sends it to the data store (`proto::volume`). A greeter of its own (a separate repository linked in
-//! with `GREETER=<path>`, docs/GREETER-INTERFACE.md) takes the place of this one; this is what a machine without one shows.
+//! The screen task's side of logging in. With a desktop (the window service) the desktop's own lock screen is the login screen, from the first boot on: it asks for a
+//! locked volume's passphrase, makes the first account and logs users in (`screen::desktop_login`, docs/DESKTOP-INTERFACE.md, *Logging in*); this module only keeps
+//! whose session has the screen and ends it (log out). An image without a desktop has no accounts (the session service is started only with one): there, while the
+//! data volume is encrypted and locked, the plain prompt here asks for its passphrase before anything else (the file system serves no byte of `/data` until then).
 use crate::font::{draw_text, fill_rect};
 use crate::gpu::{H, W};
 use crate::proto::input::{K_BACKSPACE, KBD_POLL};
 use crate::proto::volume::{state, LFS_STATUS, LFS_UNLOCK, MORE};
 use crate::*;
 
-/// The screen task's capability slots (`kernel/src/task.rs`): the display driver, the keyboard driver, the data store's endpoint.
-const SL_GPU: u64 = 1;
+/// The screen task's capability slots (`kernel/src/task.rs`): the keyboard driver, the data store's endpoint.
 const SL_KBD: u64 = 4;
 pub const SL_STORE: u64 = 30;
-/// The session service's endpoint (the screen task has a send right to it; nothing receives until a session service runs: one is started in the interactive boot and in `opt/metallium/only=14` (`make greeter-test`),
-/// so only there is the slot passed on: a call on an endpoint nobody receives on would wait for ever; 0 tells a greeter there is no service).
+/// The session service's endpoint (the screen task has a send right to it; nothing receives until a session service runs: one is started in the interactive boot of an
+/// image with a desktop, so only there is the slot passed on: a call on an endpoint nobody receives on would wait for ever; 0 tells the desktop there is no service).
 const SL_SESSIONS: u64 = 29;
 
-/// Whose session has the screen: the session service's `ACTIVE` answer (id, the name in two words), set when the greeter returns after a login. The id is 0 with no session service.
+/// Whose session has the screen: the session service's `ACTIVE` answer (id, the name in two words), set when somebody logged in at the desktop's login screen. The id is 0
+/// with no session service.
 static ACTIVE_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static ACTIVE_NAME: [core::sync::atomic::AtomicU64; 2] = [core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)];
 
@@ -55,7 +56,7 @@ pub fn note_active() -> bool {
     ACTIVE_NAME[0].store(name[0], Relaxed);
     ACTIVE_NAME[1].store(name[1], Relaxed);
     ACTIVE_ID.store(id, Relaxed);
-    println!("[greeter] session {id} has the screen (logged in at the window service's login screen)");
+    println!("[login] session {id} has the screen (logged in at the window service's login screen)");
     true
 }
 
@@ -110,55 +111,26 @@ fn present() {
     crate::present::flush_all();
 }
 
-/// The session service's slot, or 0 where none runs. (A session service is started in the interactive boot and in the test mode `only=14`: a call on an endpoint
-/// nobody receives on would wait for ever, so the slot is passed on only there.)
+/// The session service's slot, or 0 where none runs. (One is started in the interactive boot of an image with a desktop, and in `opt/metallium/only=16`, the same
+/// with a second account: a call on an endpoint nobody receives on would wait for ever, so the slot is passed on only there.)
 pub fn sessions_slot() -> u64 {
-    if sysinfo(2)[3] == 14 || (sysinfo(2)[1] != 0 && matches!(sysinfo(2)[3], 0 | 16)) {
+    if cfg!(desktop) && sysinfo(2)[1] != 0 && matches!(sysinfo(2)[3], 0 | 16) {
         SL_SESSIONS
     } else {
         0
     }
 }
 
-/// Runs the greeter if there is something to ask: the volume is locked (until it opens), or a session service is running (accounts: setup, login). With no greeter linked in, the
-/// built-in prompt only unlocks a locked volume. `fb` is the W x H scanout buffer.
+/// The plain prompt of an image without a desktop: while the data volume is locked, its passphrase (until it opens). Returns at once where it is not locked.
+/// `fb` is the W x H scanout buffer.
 pub fn unlock_screen(fb: *mut u32) {
     let locked = volume_status().map_or(false, |(s, _)| s == state::LOCKED);
-    // (a session service is started in the interactive boot and in the test mode `only=14`: a call on an endpoint nobody receives on would wait for ever, so the slot is passed on only there)
-    let sessions = sessions_slot();
-    #[cfg(greeter)]
-    if locked || sessions != 0 {
-        println!("[greeter] handing the screen to the greeter");
-        loop {
-            metallium_greeter_boot::metallium_greeter_run(SL_GPU, SL_KBD, SL_STORE, sessions, 2, fb as usize);
-            if volume_status().map_or(false, |(s, _)| s == state::LOCKED) {
-                break; // (the built-in prompt follows)
-            }
-            if sessions == 0 {
-                return;
-            }
-            // with a session service the screen is not handed on until somebody is logged in: the console must not be reachable without a session
-            if let Some((id, name)) = ask_active() {
-                use core::sync::atomic::Ordering::Relaxed;
-                ACTIVE_NAME[0].store(name[0], Relaxed);
-                ACTIVE_NAME[1].store(name[1], Relaxed);
-                ACTIVE_ID.store(id, Relaxed);
-                println!("[greeter] session {id} has the screen");
-                return;
-            }
-            println!("[greeter] the greeter returned and nobody is logged in: it runs again");
-            sleep(100);
-        }
-        println!("[greeter] the greeter returned with the volume still locked: the built-in prompt follows");
-    }
-    #[cfg(not(greeter))]
-    let _ = sessions;
     if !locked {
         return;
     }
     // SAFETY: `fb` is the `W * H` scanout buffer the screen task mapped.
     let fb = unsafe { core::slice::from_raw_parts_mut(fb, W * H) };
-    println!("[greeter] the data volume is locked: asking for the passphrase");
+    println!("[login] the data volume is locked: asking for the passphrase");
     let mut word = alloc::vec::Vec::<u8>::new();
     let mut message = "";
     let mut shown = (usize::MAX, "x");
@@ -201,5 +173,5 @@ pub fn unlock_screen(fb: *mut u32) {
     }
     fill_rect(fb, W, 0, 0, W, H, 0x101820);
     present();
-    println!("[greeter] unlocked");
+    println!("[login] unlocked");
 }

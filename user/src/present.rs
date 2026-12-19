@@ -1,4 +1,4 @@
-//! Showing the console's and the greeter's screens: the display driver's flush through `metallium-surface`, the presenter the desktop uses too.
+//! Showing the console's screen: the display driver's flush through `metallium-surface`, the presenter the desktop uses too.
 //!
 //! One buffer, synchronous, no fence: these screens are drawn a few times a second at most, and the desktop that takes over opens its own fence and second buffer.
 use crate::gpu::{H, W};

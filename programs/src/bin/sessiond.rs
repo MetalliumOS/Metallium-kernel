@@ -16,7 +16,7 @@ use metallium_programs::*;
 // manager hands to programs that ask for a display. The manager's control endpoint is made here and a send copy given to the parent (the conductor), which passes it to the screen task: that is how the console reaches the
 // manager of the session that has the screen. Without the argument (`make session-test`) a session is `homeprobe`.
 //
-// Slot 0: its control endpoint (receive; whoever holds the send right is the greeter), slot 5: the endpoint factory, slot 6: the spawn capability (with file access),
+// Slot 0: its control endpoint (receive; whoever holds the send right is the login screen), slot 5: the endpoint factory, slot 6: the spawn capability (with file access),
 // slot 4: the data store's endpoint (the right to create, unlock and lock encryption domains). Accounts are lines `uid:name:role` in `/data/accounts`, which only this program
 // (unconfined) can see; there is no credential in them. A user's credential is the key slot of the user's encryption *domain* in the data store (domain = uid): logging in means
 // unlocking the domain with the passphrase, and everything the user's session writes under `/data/home/<name>` is sealed under that domain's key; logging out locks it
@@ -30,13 +30,13 @@ use metallium_programs::*;
 //   LOGOUT w0 = 3, w1 = session id
 //   STATUS w0 = 4 -> [number of users, number of sessions, 0]
 //   ACTIVE w0 = 5 -> [OK | session id << 8 | the session's program manager task << 24 | the parent's slot for its control endpoint << 40 (both 0 in test mode; the slot is in the *parent's* table: the conductor passes it on), w1 w2 = the user name (16 bytes, NUL padded)] of the newest live session, or [E_BAD, 0, 0] if there is none: the screen task asks it
-//   FROM   w0 = 6, w1 = a task id -> as ACTIVE, for the session that task logged in (the greeter of a tty: the conductor hands that tty's console the session's manager), or [E_BAD, 0, 0]
-//   LAST   w0 = 7 -> [OK, w1 w2 = the user name (16 bytes, NUL padded)] of whoever logged in last (kept across restarts in /data/lastuser), or [E_BAD, 0, 0]: the greeter fills in the user name with it
+//   FROM   w0 = 6, w1 = a task id -> as ACTIVE, for the session that task logged in (the login screen of a tty: the conductor hands that tty's console the session's manager), or [E_BAD, 0, 0]
+//   LAST   w0 = 7 -> [OK, w1 w2 = the user name (16 bytes, NUL padded)] of whoever logged in last (kept across restarts in /data/lastuser), or [E_BAD, 0, 0]: a login screen may fill in the user name with it
 //   LOOK   w0 = 8 | look << 8 -> [OK, 0, 0]: the look (accent, theme, text size, high contrast in one word: eclipse-proto `setting::pack_look`) of the session the
 //          sender logged in (a tty's screen task: its desktop sends it when the user changes it), or [E_BAD, 0, 0] if the sender has no session. Kept in /data/looks
 //          (`name word` a line), outside the user's sealed files on purpose: the login screen is drawn with it before anyone has logged in. Nothing else is kept there.
-//   LOOK_OF w0 = 9, w1 w2 = a user name -> [OK, look, 0], or [E_BAD, 0, 0] if that user never sent one: the greeter draws itself with the last user's look
-//          (ACTIVE: the screen task asks it after the greeter returns, to learn whose session has the screen (until each session has its own screen, the newest login has it)
+//   LOOK_OF w0 = 9, w1 w2 = a user name -> [OK, look, 0], or [E_BAD, 0, 0] if that user never sent one: a login screen may draw itself with the last user's look
+//          (ACTIVE: the screen task asks it after a login, to learn whose session has the screen (until each session has its own screen, the newest login has it)
 //   ADMIN  w0 = 10 | task id << 8 -> [OK, 1 if the task belongs to the session of an administrator (it is the screen task that logged the session in, or a program started by that session's program manager), else 0, 0]: the compositor and the network service ask it before they let Settings change the clock or the address
 //   NETCONF_GET w0 = 11 -> [OK | static << 8, w1 w2 = the address and mask, the gateway and name server (four IPv4 addresses as 32-bit words)]: the network address an administrator set by hand,
 //          kept in /data/netconf; static 0 when it comes from DHCP. The network service asks once, when the first program uses it
@@ -110,7 +110,7 @@ struct Session {
     id: u64,
     uid: u32,
     name: String,
-    /// The task that completed the login (a tty's greeter).
+    /// The task that completed the login (a tty's login screen: its screen task or console).
     by: u64,
     /// The manager's control endpoint (mine) and the parent's slot for it: only with a screen task.
     ctl: Option<(Endpoint, u64)>,
@@ -155,7 +155,7 @@ struct Svc {
     pending: Option<(u64, u64, bool, u64, String, Vec<u8>)>,
     /// The account whose domain a recovery key has just opened (a SETPASS must follow).
     resetting: Option<u32>,
-    /// Who logged in last (the greeter offers the name again).
+    /// Who logged in last (a login screen may offer the name again).
     last: String,
     /// Each user's look for the login screen (`LOOK`), by name.
     looks: Vec<(String, u64)>,

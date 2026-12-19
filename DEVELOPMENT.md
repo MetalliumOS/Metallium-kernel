@@ -10,9 +10,8 @@ Clone the repositories side by side in one folder, because the Cargo manifests r
     Metallium-kernel/                this repository (the build runs from here)
     Metallium-networking/            network service and driver (required)
     Metallium-entropy/               entropy driver
-    Metallium-window-service/        the desktop (optional: DESKTOP=)
-    Metallium-graphics/              drawing, used by the desktop and the greeter (path dependency of the greeter)
-    Metallium-greeter/               the login screen (optional: GREETER=)
+    Metallium-window-service/        the desktop and its lock screen, which is the login screen (optional: DESKTOP=)
+    Metallium-graphics/              drawing, used by the desktop and the console
 
 You need:
 
@@ -31,12 +30,12 @@ You need:
     make run-window           # a QEMU window with the built-in terminal
     make run-window SCREEN=540x1170   # a phone-shaped display (default 1024x768)
 
-A desktop and a login screen are linked in at build time by pointing at their repositories
-([docs/DESKTOP-INTERFACE.md](docs/DESKTOP-INTERFACE.md), [docs/GREETER-INTERFACE.md](docs/GREETER-INTERFACE.md)):
+A desktop is linked in at build time by pointing at its repository ([docs/DESKTOP-INTERFACE.md](docs/DESKTOP-INTERFACE.md)); its lock screen is the login
+screen (accounts exist only with a desktop: without one the console starts with no login):
 
-    make run-window DESKTOP=../Metallium-window-service GREETER=../Metallium-greeter
+    make run-window DESKTOP=../Metallium-window-service
 
-To build just the pieces: `make desktop-programs DESKTOP=...`, `make desktop-lib DESKTOP=...`, `make greeter-lib GREETER=...`.
+To build just the pieces: `make desktop-programs DESKTOP=...`, `make desktop-lib DESKTOP=...`.
 
 ## Tests
 
@@ -51,7 +50,7 @@ To build just the pieces: `make desktop-programs DESKTOP=...`, `make desktop-lib
 | `make aslr-replay`, `kaslr`, `stack-guard`, `service-maps`, `entropy` | Address-space randomisation and stack hardening |
 | `make fuzz` | Hostile system calls from a task with mixed capabilities, then a leak audit (`SEED=n`) |
 | `make chaos` | A monkey kills services at random while a workload runs (`CHAOS_SEED=n`); not part of `make test` |
-| `make session-test`, `greeter-test`, `tty-test`, `touch-test`, `volume-test`, `usb-test` | Accounts and login, the greeter, the virtual terminals, touch input, the encrypted volume, USB |
+| `make session-test`, `login-test DESKTOP=...`, `tty-test`, `touch-test`, `volume-test`, `usb-test` | Accounts and sessions, logging in at the desktop's lock screen, the virtual terminals, touch input, the encrypted volume, USB |
 | `make quick-bench`, `quick-net`, `quick-sched`, `quick-programs` | Boot, run one group of the conductor's tests, and stop |
 | `make disk-bench` | Disk and file-read timings (block driver, VFS reads, cipher, LZ4, program start; plain and encrypted `/data`) on its own scratch disk `build-bench.img`: `disk.img` is never touched. Results: `docs/DRIVER-PLAN.md` |
 | `make provenance-check` | Verifies the Zstandard tables against RFC 8878 (needs the network once) |

@@ -63,10 +63,10 @@ fn desktop(ctl: u64, w2: u64) -> bool {
         println!("[console] handing the screen to the desktop");
         #[allow(unreachable_code)]
         {
-            metallium_desktop_boot::metallium_desktop_run(display, 1, 4, 2, FB_VA, ((w2 >> 8) & 0xFF) as u32, (w2 >> 16) & 0xFF, ctl, crate::greeter::sessions_slot());
+            metallium_desktop_boot::metallium_desktop_run(display, 1, 4, 2, FB_VA, ((w2 >> 8) & 0xFF) as u32, (w2 >> 16) & 0xFF, ctl, crate::login::sessions_slot());
             // it came back: the user chose Log out. End the session, and drop this session's display endpoint (the next login makes a new one)
             let _ = svc(6, display, 1, 0, 0, 0); // CAP_REVOKE of our own endpoint
-            println!("[console] logged out of the desktop: {}", crate::greeter::logout());
+            println!("[console] logged out of the desktop: {}", crate::login::logout());
             return true;
         }
     }
@@ -92,17 +92,17 @@ fn session_display(w2: u64) -> u64 {
 
 /// The window service before anybody is logged in (`metallium_desktop_login`, docs/DESKTOP-INTERFACE.md, *Logging in*): its lock screen is the login screen, and it
 /// has the screen from then on (a locked volume's passphrase, a damaged volume, the first account: all its own). Only in the interactive boot, with a session
-/// service; elsewhere it returns at once and the greeter (or the built-in prompt) runs as before.
+/// service; elsewhere (no accounts) it returns at once, and the plain prompt asks for a locked volume's passphrase.
 #[cfg(desktop)]
 pub fn desktop_login() {
     let interactive = sysinfo(2)[1] != 0 && matches!(sysinfo(2)[3], 0 | 16);
-    let sessions = crate::greeter::sessions_slot();
+    let sessions = crate::login::sessions_slot();
     if !interactive || sessions == 0 {
         return;
     }
     println!("[console] the window service logs the user in");
-    metallium_desktop_boot::metallium_desktop_login(1, 4, 2, FB_VA, crate::greeter::SL_STORE, sessions, wait_session);
-    println!("[console] the window service has no login screen here: the greeter does");
+    metallium_desktop_boot::metallium_desktop_login(1, 4, 2, FB_VA, crate::login::SL_STORE, sessions, wait_session);
+    println!("[console] no login here (no session service)");
 }
 #[cfg(not(desktop))]
 pub fn desktop_login() {}
@@ -116,7 +116,7 @@ fn wait_session() -> [u64; 4] {
         match m.w[0] {
             crate::info::INFO_CONSOLE => {
                 reply([0, 0, 0]);
-                crate::greeter::note_active();
+                crate::login::note_active();
                 let (ctl, w2) = (m.w[1], m.w[2]);
                 let display = session_display(w2);
                 println!("[console] the session has the screen: display endpoint {display}");
@@ -136,7 +136,7 @@ fn desktop(_ctl: u64, _w2: u64) -> bool {
     false
 }
 
-/// The terminal's pixels, made once: a console that goes back to the greeter and starts again must not leave a buffer behind each time.
+/// The terminal's pixels, made once: a console that goes back to the login screen and starts again must not leave a buffer behind each time.
 static mut TERM: Option<&'static mut [u32]> = None;
 
 /// Run the console until the user logs out (which returns); without a session service it does not return.

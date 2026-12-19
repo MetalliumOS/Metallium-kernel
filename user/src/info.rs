@@ -13,8 +13,9 @@ pub const INFO_START: u64 = 40;
 /// An interactive session (`make run-window`): the screen task becomes the console. w1: my slot for the program manager's control
 /// endpoint (0: none), w2: my slot for the display endpoint | the manager's task id << 8.
 pub const INFO_CONSOLE: u64 = 42;
-/// The conductor tells the console of a tty behind the first to ask for a login on its own buffer (once the first user is logged in); the console says yes at once and runs the greeter.
-pub const INFO_GREETER: u64 = 43;
+/// The conductor tells the console of a tty behind the first to ask for a login on its own buffer (once the first user is logged in); the console says yes at once and runs the
+/// desktop's login screen on it.
+pub const INFO_LOGIN: u64 = 43;
 /// Draw the colour-bar test card and present it.
 pub const INFO_CARD: u64 = 41;
 
@@ -78,9 +79,10 @@ pub fn info_task() -> ! {
         exit(1)
     }
     let fb = va(FB_VA) as *mut u32;
-    // (a desktop that logs the user in itself, the window service: in the interactive boot it does not return; elsewhere the greeter below does it)
+    // (the desktop's login screen, the window service: in the interactive boot it does not return; elsewhere there is no login, only the plain prompt below
+    // for a locked volume)
     crate::screen::desktop_login();
-    crate::greeter::unlock_screen(fb); // (an encrypted, locked data volume: ask for the passphrase before anything else)
+    crate::login::unlock_screen(fb); // (an encrypted, locked data volume: ask for the passphrase before anything else)
     if sysinfo(2)[3] == 15 {
         // (`make tty-test`: a task that is neither the input driver nor the conductor may not switch the screen)
         let r = call(1, [crate::proto::gpu::GPU_SCANOUT, 1, 0]);
@@ -104,8 +106,8 @@ pub fn info_task() -> ! {
             INFO_CONSOLE => {
                 reply([0, 0, 0]);
                 crate::screen::run(gather(), m.w[1], m.w[2]);
-                // the user logged out: the greeter again, on this tty's buffer (a new login is handed to the console by the conductor)
-                crate::greeter::unlock_screen(fb);
+                // the user logged out: the login screen again, on this tty's buffer (a new login is handed to the console by the conductor)
+                crate::login::unlock_screen(fb);
             }
             _ => {
                 reply([1, 0, 0]);
@@ -120,23 +122,23 @@ pub fn tty_console_task() -> ! {
     loop {
         let m = recv(0);
         match m.w[0] {
-            INFO_GREETER => {
+            INFO_LOGIN => {
                 reply([0, 0, 0]);
                 if mem_map(2, FB_VA, true) != 0 {
                     println!("[tty] cannot map the buffer");
                     exit(1)
                 }
                 // the desktop's login screen, as on tty 0 (it does not return: once somebody has logged in, the conductor hands this console the session, `INFO_CONSOLE`,
-                // which the desktop's `session` takes); without a desktop, the greeter
+                // which the desktop's `session` takes); without a desktop there is no login on another tty, only the plain prompt
                 crate::screen::desktop_login();
                 // returns when somebody has logged in; whose session it is, the conductor finds out from the session service (it asks which session this task logged in)
-                crate::greeter::unlock_screen(va(FB_VA) as *mut u32);
+                crate::login::unlock_screen(va(FB_VA) as *mut u32);
             }
             INFO_CONSOLE => {
                 reply([0, 0, 0]);
                 crate::screen::run(gather(), m.w[1], m.w[2]);
-                // (the user logged out: back to the greeter; the conductor sees the session is gone and starts the console again for the next one)
-                crate::greeter::unlock_screen(va(FB_VA) as *mut u32);
+                // (the user logged out: back to the login screen; the conductor sees the session is gone and starts the console again for the next one)
+                crate::login::unlock_screen(va(FB_VA) as *mut u32);
             }
             _ => {
                 reply([1, 0, 0]);

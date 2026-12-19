@@ -22,7 +22,7 @@ The desktop's crate `metallium-desktop-boot` exports one function:
 pub fn metallium_desktop_run(display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, manager: u32, power: u64, control: u64, sessions: u64)
 ```
 
-The screen task calls it instead of starting the console. It returns only when the user chose Log out (Eclipse-shell has that button); the screen task then ends the session (`LOGOUT`) and goes back to the greeter. A desktop without a Log out button may never return (declare it `-> !`). A desktop's Switch user button asks the input driver (`INPUT_SWITCH`) for the next tty. The arguments are plain integers, so the OS needs
+The screen task calls it instead of starting the console. It returns only when the user chose Log out (Eclipse-shell has that button); the screen task then ends the session (`LOGOUT`) and goes back to the login screen. A desktop without a Log out button may never return (declare it `-> !`). A desktop's Switch user button asks the input driver (`INPUT_SWITCH`) for the next tty. The arguments are plain integers, so the OS needs
 none of the desktop's types:
 
 | Argument | Meaning |
@@ -47,21 +47,32 @@ A desktop may also log the user in itself, so the login screen and the lock scre
 pub fn metallium_desktop_login(gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, store: u64, sessions: u64, session: fn() -> [u64; 4]) -> bool
 ```
 
-In the interactive boot, with a session service, the screen task calls it first, before the greeter (`screen::desktop_login`). `store` and `sessions` are the data store's and the
-session service's endpoints, as a greeter has them (`docs/GREETER-INTERFACE.md`). From then on the desktop has the screen whatever the data volume is: a locked
+In the interactive boot, with a session service, the screen task calls it first (`screen::desktop_login`). `store` and `sessions` are the data store's and the session
+service's endpoints (*The data volume's lock* below; `programs/src/bin/sessiond.rs`). From then on the desktop has the screen whatever the data volume is: a locked
 volume's passphrase is its to ask for (`LFS_UNLOCK` to `store`; the session service is a program, which starts only once the volume is open, so it must not be called
-before), a damaged one it says is damaged and goes no further, and with no account yet it makes the first (the administrator) itself. There is no greeter behind it in the
-interactive boot. It returns `false` at once, having started nothing, only where `sessions` is 0 (the conductor's test modes): the greeter, or the built-in prompt, runs
-then, as before. Otherwise it shows its login screen and logs the user in with the session service (`BEGIN` with the login action, then the passphrase; the screen task is the one that logged the session in, as with a
-greeter). Then it calls `session`, the screen task's: that waits for the conductor to hand the console the session (`INFO_CONSOLE`), makes the session's display endpoint and
+before), a damaged one it says is damaged and goes no further, and with no account yet it makes the first (the administrator) itself. Nothing is behind it: there is no
+other login screen. It returns `false` at once, having started nothing, only where `sessions` is 0 (an image without a desktop starts no session service, nor do the
+conductor's test modes): the screen task's plain prompt then asks for a locked volume's passphrase, and the console starts with no login. Otherwise it shows its login screen and logs the user in with the session service (`BEGIN` with the login action, then the passphrase; the screen task is the one that logged the session in). Then it calls `session`, the screen task's: that waits for the conductor to hand the console the session (`INFO_CONSOLE`), makes the session's display endpoint and
 gives its manager a send copy, as for `metallium_desktop_run`, and returns `[display, manager, power, control]` with the same meanings as there. The desktop goes on with them,
 on the same screen, and does not return.
 
-The consoles of the other ttys (role 22) call it too, when the conductor asks them for a login screen (`INFO_GREETER`): each user's session has a tty of its own, with the same
+The consoles of the other ttys (role 22) call it too, when the conductor asks them for a login screen (`INFO_LOGIN`): each user's session has a tty of its own, with the same
 window service and lock screen on that tty's buffer (drawn by the CPU: only tty 0 has the second buffer the GPU's scenes need). Switch user, on the lock and login screens
 where somebody has a session, is the input driver's `INPUT_SWITCH` with a target: from a session's lock screen, a tty nobody is logged in at (`INPUT_TTYS` gives each tty's
 task, the session service's `FROM` whether a session was logged in there); from a login screen, back to the tty that was in front before (`SWITCH_BACK`). The one left
 stays locked behind. The session service lets a user have one session: a login of somebody who has one brings that user's screen (its lock screen) to the front.
+
+### The data volume's lock
+
+The data store's calls (`libs/metallium-driver-rt/src/proto.rs`, `volume`), on `store`:
+* `call(store, [LFS_STATUS, 0, 0])` -> `[state, flags, 0]`; `state`: 0 plain, 1 locked, 2 unlocked, 3 damaged; `flags`: bit 0 a passphrase opens it, bit 1 the machine's own secret opens it.
+* `LFS_UNLOCK`: the passphrase (at most 128 bytes) in chunks of 16: `w[0] = LFS_UNLOCK | total_len << 8 | offset << 24`, `w[1]`, `w[2]` the 16 bytes at `offset` (zero padded).
+  The reply is `MORE` (4) until the last chunk, then 0 (unlocked), 1 (wrong), 2 (not locked) or 5 (malformed). A wrong passphrase costs the PBKDF2 time; nothing limits the
+  tries, so the login screen adds its own delay.
+* `LFS_SET_PASSPHRASE`: the same chunks, on an unlocked encrypted volume: sets or changes the volume's passphrase.
+
+The passphrase must not be written anywhere, and the copy is zeroed after the last chunk. The file system does not serve until the volume is open, so before then the
+login screen has no `/data` or `/system` to read: it draws what it has built in.
 
 Notes for a desktop's author:
 - The screen task is a boot task: the kernel refuses fixed mapping addresses. A crate that has its own copy of `metallium-driver-rt` (the usual case)

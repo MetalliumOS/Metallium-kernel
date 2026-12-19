@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sessions end to end (`opt/metallium/only=13`): the conductor is the greeter against `sessiond`; each logged-in user's session is a program confined to /data/home/<user>.
+"""Sessions end to end (`opt/metallium/only=13`): the conductor plays the login screen against `sessiond`; each logged-in user's session is a program confined to /data/home/<user>.
 Checks the conductor's lines, what each session reported about itself, and (from the host) that no passphrase is on the disk.
 Usage: session-test.py '<qemu command line of the usual tests>'."""
 import re, shlex, subprocess, sys, time

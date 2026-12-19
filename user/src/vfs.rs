@@ -1241,7 +1241,7 @@ pub fn vfs_server() -> ! {
             exit(1);
         }
     }
-    // an encrypted data volume waits for its key (the greeter asks the user for the passphrase): nothing is read from it, and so nothing is served, until it is open
+    // an encrypted data volume waits for its key (the desktop's lock screen, or the plain prompt, asks for the passphrase): nothing is read from it, and so nothing is served, until it is open
     let mut told = false;
     loop {
         let (st, r) = call(SL_LFS_EP, [proto::volume::LFS_STATUS, 0, 0]);
@@ -2192,7 +2192,7 @@ pub fn vfs_tests() {
         verdict(seen && log == b"line 0\nline 1\nline 2\nline 3\n"));
 }
 
-/// `make volume-test` (`opt/metallium/only=11`): the conductor drives the data volume's lock the way a greeter does and keeps a marker file on it, so that a host script
+/// `make volume-test` (`opt/metallium/only=11`): the conductor drives the data volume's lock the way a login screen does and keeps a marker file on it, so that a host script
 /// can boot one disk several times (with and without the machine's secret) and check what is on the disk and what can be read back. Prints `[vol] ...` lines.
 pub fn volume_test() {
     use proto::volume::*;
