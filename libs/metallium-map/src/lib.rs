@@ -772,6 +772,7 @@ pub fn check(pkg: &Package, keys: &[TrustedKey], policy: &Policy) -> Result<Trus
 }
 
 pub mod l10n;
+pub mod update;
 
 #[cfg(test)]
 mod tests;

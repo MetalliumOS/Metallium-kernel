@@ -167,6 +167,36 @@ program!("progctl", |c| {
                     }
                 }
             }
+            "update" if need_id(id) => {
+                // `prog update ID [PACKAGE]`: the package (a path, default /data/programs/incoming/ID.map) goes in over the installed version
+                if let Some(path) = c.argv(3) {
+                    let staged = fs::read(path).ok().and_then(|b| { let _ = fs::create_dir("/data/programs/incoming"); fs::write(&alloc::format!("/data/programs/incoming/{id}.map"), &b).ok() });
+                    if staged.is_none() {
+                        println!("update: cannot read {path}");
+                        return 1;
+                    }
+                }
+                let st = ask(46, 0, id)[0];
+                match st {
+                    3 => println!("update: the last update of {id} is still on trial (roll it back, or let it run)"),
+                    11 => println!("update: not newer than the installed version"),
+                    14 => println!("update: the package is for another program"),
+                    16 => println!("update: signed by another key than the installed version"),
+                    _ => {
+                        say("update", st);
+                    }
+                }
+                st
+            }
+            "rollback" if need_id(id) => {
+                let st = ask(47, 0, id)[0];
+                if st == 3 {
+                    println!("rollback: there is no version before this one");
+                    st
+                } else {
+                    say("rollback", st)
+                }
+            }
             "install" if need_id(id) => say("install", ask(OP_INSTALL, 0, id)[0]),
             "uninstall" | "remove" if need_id(id) => say("uninstall", ask(OP_UNINSTALL, 0, id)[0]),
             "start" if need_id(id) => {
@@ -215,6 +245,7 @@ program!("progctl", |c| {
                 println!("usage: prog list | available | install ID | uninstall ID (or remove ID)");
                 println!("       prog start ID | stop ID | foreground ID | background ID | state ID | info ID");
                 println!("       prog locale [TAGS]   (the user's languages, most wanted first: de-CH,fr,en)");
+                println!("       prog update ID [PACKAGE] | rollback ID");
                 2
             }
         };
@@ -222,7 +253,7 @@ program!("progctl", |c| {
 
     // The data partition outlives a boot (and `make test` boots several times on one disk image): start from nothing, and
     // leave nothing (the programs are uninstalled at the end, which removes their directories).
-    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc", "inbox", "intsend", "badmsg", "notifier", "shadecheck", "syncer", "polyglot"];
+    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc", "inbox", "intsend", "badmsg", "notifier", "shadecheck", "syncer", "polyglot", "upd"];
     for id in ids {
         ask(OP_STOP, 0, id);
     }
@@ -571,6 +602,64 @@ program!("progctl", |c| {
     if before_locales.is_none() {
         let _ = fs::remove_file("/data/locale");
     }
+    // ---- package updates and rollback (metallium_map::update, in the manager) ----
+    const OP_UPDATE: u64 = 46;
+    const OP_ROLLBACK: u64 = 47;
+    const OP_VERSION: u64 = 48;
+    const OP_UPDATE_INFO: u64 = 49;
+    let _ = fs::create_dir("/data/programs/incoming");
+    let stage = |src: &str| fs::read(&alloc::format!("/system/usr/programs/{src}.map")).is_ok_and(|b| fs::write("/data/programs/incoming/upd.map", &b).is_ok());
+    let version = || { let r = ask(OP_VERSION, 0, "upd"); let mut b = [0u8; 16]; b[..8].copy_from_slice(&r[1].to_le_bytes()); b[8..].copy_from_slice(&r[2].to_le_bytes()); String::from(core::str::from_utf8(&b).unwrap_or("?").trim_end_matches('\0')) };
+    let vfile = || fs::read_to_string("/data/programdata/upd/version.txt").unwrap_or_default();
+    let v2_mark = || fs::read("/data/programdata/upd/v2-was-here").is_ok();
+    let uinfo = || ask(OP_UPDATE_INFO, 0, "upd")[1];
+    let run_once = |want: &str| -> bool {
+        let ok = ask(OP_START, 0, "upd")[0] == 0 && until(400, || vfile() == want);
+        ask(OP_STOP, 0, "upd");
+        until(300, || !state("upd", 0).running) && ok
+    };
+    let _ = fs::remove_file("/data/programs/incoming/upd.map");
+    check("updates: a program knows its installed version (ctx.identity().version)", ask(OP_INSTALL, 0, "upd")[0] == 0 && version() == "1.0.0" && run_once("1.0.0 1"), &alloc::format!("({:?})", vfile()));
+    let older = stage("upd-v0") && ask(OP_UPDATE, 0, "upd")[0] == 11;
+    let same = stage("upd") && ask(OP_UPDATE, 0, "upd")[0] == 11;
+    ask(OP_START, 0, "upd");
+    until(300, || vfile() == "1.0.0 2");
+    let running = stage("upd-v2") && ask(OP_UPDATE, 0, "upd")[0] == 4;
+    ask(OP_STOP, 0, "upd");
+    until(300, || !state("upd", 0).running);
+    check("... an older version and the same version are refused, and so is updating a program that runs", older && same && running && version() == "1.0.0", "");
+    let up = ask(OP_UPDATE, 0, "upd")[0];
+    check("... a newer version signed by the same key goes in: it is on trial, the version before can come back, its data is kept aside, and the staged file is used up", up == 0 && version() == "2.0.0" && uinfo() == 7 && !fs::exists("/data/programs/incoming/upd.map"), &alloc::format!("({up}, {}, info {})", version(), uinfo()));
+    check("... the new version runs with the data the old one left", run_once("2.0.0 3") && v2_mark(), &alloc::format!("({:?})", vfile()));
+    check("... a second update while one is on trial is refused", stage("upd-v3") && ask(OP_UPDATE, 0, "upd")[0] == 3, "");
+    let _ = fs::remove_file("/data/programs/incoming/upd.map");
+    let rb = ask(OP_ROLLBACK, 0, "upd")[0];
+    check("rollback: the version before comes back, and while the update was on trial so does the data as it was before the update", rb == 0 && version() == "1.0.0" && !v2_mark() && vfile() == "1.0.0 2" && uinfo() == 0 && run_once("1.0.0 3"), &alloc::format!("({rb}, {}, {:?}, info {})", version(), vfile(), uinfo()));
+    let up3 = stage("upd-v3") && ask(OP_UPDATE, 0, "upd")[0] == 0 && version() == "3.0.0";
+    ask(OP_START, 0, "upd");
+    let auto = until(1500, || version() == "1.0.0" && vfile() == "1.0.0 4" && state("upd", 0).running);
+    check("... an update that crashes over and over while on trial is rolled back by the manager, and the version before starts in its place", up3 && auto && uinfo() == 0, &alloc::format!("({}, {:?}, running {}, info {})", version(), vfile(), state("upd", 0).running, uinfo()));
+    ask(OP_STOP, 0, "upd");
+    until(300, || !state("upd", 0).running);
+    let up2 = stage("upd-v2") && ask(OP_UPDATE, 0, "upd")[0] == 0;
+    ask(OP_START, 0, "upd");
+    let kept = until(1600, || uinfo() & 1 == 0);
+    ask(OP_STOP, 0, "upd");
+    until(300, || !state("upd", 0).running);
+    check("... one that runs ten seconds without a crash loop is kept: its trial ends and the data kept aside goes, but the version before can still come back", up2 && kept && uinfo() == 2 && !fs::exists("/data/programs/upd.data"), &alloc::format!("(info {})", uinfo()));
+    check("... a rollback after the trial keeps the data as it is", ask(OP_ROLLBACK, 0, "upd")[0] == 0 && version() == "1.0.0" && v2_mark(), "");
+    // an update or a rollback cut short (a power cut): the files are left as each step leaves them, and the manager finishes the job before it runs the program
+    let v2 = fs::read("/system/usr/programs/upd-v2.map").unwrap_or_default();
+    let cut_a = fs::write("/data/programs/upd.trial", b"2.0.0").is_ok() && fs::write("/data/programs/upd.new", &v2).is_ok();
+    check("interrupted update, after the new package was written: it is finished (on trial)", cut_a && run_once("2.0.0 6") && version() == "2.0.0" && uinfo() & 1 == 1 && !fs::exists("/data/programs/upd.new"), &alloc::format!("({:?}, {})", vfile(), version()));
+    let cut_b = fs::write("/data/programs/upd.rb", b"2.0.0").is_ok() && fs::rename("/data/programs/upd.map", "/data/programs/upd.bad").is_ok();
+    check("interrupted rollback, after the version being left was moved aside: it is finished", cut_b && run_once("1.0.0 7") && version() == "1.0.0" && uinfo() == 0 && !fs::exists("/data/programs/upd.bad") && !fs::exists("/data/programs/upd.rb"), &alloc::format!("({:?}, {}, info {})", vfile(), version(), uinfo()));
+    let v1 = fs::read("/system/usr/programs/upd.map").unwrap_or_default();
+    let cut_c = fs::write("/data/programs/upd.map", &v1).is_ok() && fs::write("/data/programs/upd.trial", b"2.0.0").is_ok() && fs::write("/data/programs/upd.new", &v2).is_ok();
+    check("interrupted update, before the installed package was moved aside: it is dropped, the old version stays and is not on trial", cut_c && run_once("1.0.0 8") && version() == "1.0.0" && uinfo() & 1 == 0 && !fs::exists("/data/programs/upd.new") && !fs::exists("/data/programs/upd.trial"), &alloc::format!("({:?}, {}, info {})", vfile(), version(), uinfo()));
+    let leftovers = |id: &str| fs::read_dir("/data/programs").map(|l| l.iter().filter(|e| e.name.starts_with(&alloc::format!("{id}."))).count()).unwrap_or(0);
+    check("uninstalling a program takes every version and note of it", ask(OP_UNINSTALL, 0, "upd")[0] == 0 && leftovers("upd") == 0, &alloc::format!("({} left)", leftovers("upd")));
+
     check("uninstalling a program drops its schedules, kept ones too", ask(OP_UNINSTALL, 0, "syncer")[0] == 0 && task_list("syncer").is_empty() && !fs::read_to_string("/data/tasks.sched").unwrap_or_default().contains("syncer "), "");
     // leave the disk as found: the programs and their data go
     for id in ids {

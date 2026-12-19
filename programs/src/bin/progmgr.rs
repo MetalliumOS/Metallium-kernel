@@ -11,6 +11,7 @@ use metallium_programs::msg::*;
 use metallium_programs::tasks::*;
 use metallium_programs::resources::{OP_LOCALE_SET, RES_SLOT};
 use metallium_map::l10n;
+use metallium_map::update::{self as upd, Obs, Step};
 use metallium_programs::ipc::{self, Endpoint};
 use metallium_programs::process::{Child, Command};
 use metallium_programs::*;
@@ -52,6 +53,13 @@ const OP_NAME: u64 = 12;
 const OP_POLICY_GET: u64 = 13;
 const OP_POLICY_SET: u64 = 14;
 const OP_GRANT: u64 = 15;
+/// Package updates (`update.rs` in metallium-map). UPDATE: install `/data/programs/incoming/ID.map` over the installed version (newer, same signer, not running, no update on
+/// trial). ROLLBACK: go back to the version before (not running). VERSION: `[OK, the installed version, 16 bytes]`. UPDATE_INFO: `[OK, bit 0 on trial | bit 1 can roll
+/// back | bit 2 data kept aside, 0]`.
+const OP_UPDATE: u64 = 46;
+const OP_ROLLBACK: u64 = 47;
+const OP_VERSION: u64 = 48;
+const OP_UPDATE_INFO: u64 = 49;
 
 const OK: u64 = 0;
 const E_NOAPP: u64 = 1; // not installed (or: INSTALL found no package)
@@ -64,7 +72,12 @@ const E_UNTRUSTED: u64 = 8; // INSTALL: signed with a key the system does not tr
 const E_BADSIG: u64 = 9; // INSTALL: the signature does not match the package
 const E_NOSLOT: u64 = 7; // all 16 board entries are in use
 const E_UNAVAIL: u64 = 10; // (service registry) nobody provides that service now
-const E_VERSION: u64 = 11; // (service registry) the provider's version is lower than the one asked for; w2 = the provider's
+const E_VERSION: u64 = 11; // (service registry) the provider's version is lower than the one asked for; w2 = the provider's (UPDATE: not newer than the installed one)
+const E_SIGNER: u64 = 16; // UPDATE: signed by another key than the installed version
+/// How long (ticks, counted only while it runs) an update stays on trial: a crash loop within it rolls the update back by itself.
+const PROBATION: u64 = 1000;
+/// The most bytes of a program's data that are kept aside for a rollback (a program with more keeps its data across a rollback as it is).
+const MAX_SNAPSHOT: usize = 4 << 20;
 
 const CTL: Endpoint = Endpoint(0);
 /// The display endpoint (the console's), if the manager was given one: abilities with `permission = display` get a send-only copy.
@@ -219,6 +232,8 @@ struct Mgr {
     locales: String,
     lseq: u32,
     bundles: Vec<Bundle>,
+    /// Updates on trial: the program, how long it has run since the update, and when that was last counted.
+    trials: Vec<(String, u64, u64)>,
     keys: Vec<TrustedKey>,
     policy: Policy,
 }
@@ -283,6 +298,48 @@ fn read_package(id: &str) -> Result<Vec<u8>, u64> {
 
 fn pkg_path(id: &str) -> String {
     format!("/data/programs/{id}.map")
+}
+
+/// The other files of an update (`metallium_map::update`): `ID.new`, `ID.old`, `ID.bad`, `ID.trial`, `ID.rb`, and the data kept aside, `ID.data/`.
+fn upd_path(id: &str, ext: &str) -> String {
+    format!("/data/programs/{id}.{ext}")
+}
+
+fn incoming_path(id: &str) -> String {
+    format!("/data/programs/incoming/{id}.map")
+}
+
+/// The version a package file says it is (`Some("")` for a file that is there but not a valid package).
+fn version_of(path: &str) -> Option<String> {
+    let b = fs::read(path).ok()?;
+    Some(Package::parse(&b).map(|p| p.manifest.version).unwrap_or_default())
+}
+
+/// Copy a directory tree (a few levels), at most `budget` bytes in all: false (and a partial copy) when it does not fit or fails.
+fn copy_tree(from: &str, to: &str, depth: u32, budget: &mut usize) -> bool {
+    if fs::create_dir(to).is_err() && fs::metadata(to).is_err() {
+        return false;
+    }
+    if fs::metadata(from).is_err() {
+        return true; // (nothing there: an empty copy)
+    }
+    let Ok(list) = fs::read_dir(from) else { return false };
+    for e in list {
+        let name = e.name.trim_end_matches('/');
+        let (a, b) = (format!("{from}/{name}"), format!("{to}/{name}"));
+        if e.is_dir {
+            if depth == 0 || !copy_tree(&a, &b, depth - 1, budget) {
+                return false;
+            }
+        } else {
+            let Ok(d) = fs::read(&a) else { return false };
+            if d.len() > *budget || fs::write(&b, &d).is_err() {
+                return false;
+            }
+            *budget -= d.len();
+        }
+    }
+    true
 }
 
 /// Whether the system image installs this program by default (`/system/etc/program-defaults`).
@@ -418,6 +475,11 @@ impl Mgr {
             return E_FAILED;
         }
         remove_tree(&data_dir(id), 3); // (an uninstalled program takes its data with it, and its stored policy)
+        for ext in ["new", "old", "bad", "trial", "rb"] {
+            let _ = fs::remove_file(&upd_path(id, ext));
+        }
+        remove_tree(&upd_path(id, "data"), 3);
+        self.trials.retain(|t| t.0 != id);
         let _ = fs::remove_file(&policy_path(id));
         if is_default(id) {
             let _ = fs::write(&format!("/data/programs/{id}.gone"), b"uninstalled"); // (a default program the user removed stays removed)
@@ -439,6 +501,7 @@ impl Mgr {
     /// Start the instance's child with the rights its manifest asks for and nothing else.
     fn launch(&mut self, ix: usize) -> Result<(), u64> {
         let (id, ab) = (self.insts[ix].program.clone(), self.insts[ix].ability);
+        self.recover(&id); // (an update or rollback that was cut short is finished first: the package below is a whole version)
         let mut bytes = read_package(&id).map_err(|_| E_FAILED)?;
         let pkg = Package::parse(&bytes).map_err(|_| E_FAILED)?;
         // (the file lives on a writable partition: look at it again before running it)
@@ -496,6 +559,7 @@ impl Mgr {
             }
         }
         cmd.arg(&id);
+        cmd.env("MAP_VERSION", &m.version); // (`ctx.identity().version`)
         // a task ability is told which schedule started it, and always runs in the background class, whatever the manifest asks for its other abilities
         let class = if a.kind == Kind::Task { Class::Background } else { m.class };
         if let Some((tid, _)) = self.insts[ix].task {
@@ -866,7 +930,202 @@ impl Mgr {
                 None => [E_NOAPP, 0, 0],
             },
             OP_TASK_RUN => [self.run_task(&id, ab, 0, now), 0, 0],
+            OP_UPDATE => self.update(&id),
+            OP_ROLLBACK => [self.rollback(&id, false), 0, 0],
+            OP_VERSION => match self.program(&id) {
+                Some(m) => {
+                    let (a, b) = pack(&m.version);
+                    [OK, a, b]
+                }
+                None => [E_NOAPP, 0, 0],
+            },
+            OP_UPDATE_INFO => {
+                if self.program(&id).is_none() {
+                    return [E_NOAPP, 0, 0];
+                }
+                let o = self.observe(&id);
+                [OK, o.trial.is_some() as u64 | (upd::can_roll_back(&o) as u64) << 1 | (o.snapshot as u64) << 2, 0]
+            }
             _ => [E_REFUSED, 0, 0],
+        }
+    }
+
+    // ---- package updates and rollback (metallium_map::update) ----
+
+    /// What the files of a program say now.
+    fn observe(&self, id: &str) -> Obs<String> {
+        let text = |ext: &str| fs::read_to_string(&upd_path(id, ext)).ok().map(|t| String::from(t.lines().next().unwrap_or("").trim()));
+        Obs {
+            map: version_of(&pkg_path(id)),
+            new: version_of(&upd_path(id, "new")),
+            old: version_of(&upd_path(id, "old")),
+            bad: fs::metadata(&upd_path(id, "bad")).is_ok(),
+            sys: if fs::metadata(&link_path(id)).is_ok() { version_of(&sys_path(id)) } else { None },
+            trial: text("trial"),
+            rb: text("rb"),
+            snapshot: fs::metadata(&upd_path(id, "data")).is_ok(),
+            data: fs::metadata(&data_dir(id)).is_ok(),
+        }
+    }
+
+    /// Do one step on the files (`bytes`: the update, for `WriteNew`; `version`: the update's, for `WriteTrial`).
+    fn apply(&self, id: &str, s: Step, bytes: &[u8], version: &str) -> bool {
+        let ok = |r: Result<(), metallium_programs::io::Error>| r.is_ok();
+        match s {
+            Step::Snapshot => {
+                let mut budget = MAX_SNAPSHOT;
+                if !copy_tree(&data_dir(id), &upd_path(id, "data"), 3, &mut budget) {
+                    // (too big, or no room: the update goes on, and a rollback keeps the data as it is then)
+                    remove_tree(&upd_path(id, "data"), 3);
+                    println!("[progmgr] {id}: its data is not kept aside for a rollback (more than {} KiB, or no room)", MAX_SNAPSHOT / 1024);
+                }
+                true
+            }
+            Step::WriteTrial => ok(fs::write(&upd_path(id, "trial"), version.as_bytes())),
+            Step::WriteNew => ok(fs::write(&upd_path(id, "new"), bytes)),
+            Step::RemoveNew => ok(fs::remove_file(&upd_path(id, "new"))),
+            Step::NewToMap => ok(fs::rename(&upd_path(id, "new"), &pkg_path(id))),
+            Step::MapToOld => ok(fs::rename(&pkg_path(id), &upd_path(id, "old"))),
+            Step::RemoveOld => ok(fs::remove_file(&upd_path(id, "old"))),
+            Step::MapToBad => ok(fs::rename(&pkg_path(id), &upd_path(id, "bad"))),
+            Step::RemoveBad => ok(fs::remove_file(&upd_path(id, "bad"))),
+            Step::OldToMap => ok(fs::rename(&upd_path(id, "old"), &pkg_path(id))),
+            Step::RemoveTrial => ok(fs::remove_file(&upd_path(id, "trial"))),
+            Step::RemoveSnapshot => {
+                remove_tree(&upd_path(id, "data"), 3);
+                fs::metadata(&upd_path(id, "data")).is_err()
+            }
+            Step::RemoveData => {
+                remove_tree(&data_dir(id), 3);
+                fs::metadata(&data_dir(id)).is_err()
+            }
+            Step::SnapshotToData => ok(fs::rename(&upd_path(id, "data"), &data_dir(id))),
+            Step::RemoveRb => ok(fs::remove_file(&upd_path(id, "rb"))),
+        }
+    }
+
+    /// Finish whatever an interruption left of an update or a rollback (also how a rollback is carried out once its note is written). True if anything was done;
+    /// the program is then read again from the package that is now in place.
+    fn recover(&mut self, id: &str) -> bool {
+        if !["new", "rb", "bad", "trial", "data"].iter().any(|e| fs::metadata(&upd_path(id, e)).is_ok()) {
+            return false;
+        }
+        let mut done = 0;
+        for _ in 0..32 {
+            let o = self.observe(id);
+            let Some(s) = upd::recover_step(&o) else { break };
+            if !self.apply(id, s, &[], "") {
+                println!("[progmgr] {id}: recovery step {s:?} failed");
+                break;
+            }
+            done += 1;
+        }
+        if done > 0 {
+            println!("[progmgr] {id}: finished an update or rollback that was cut short ({done} steps)");
+            if self.load(id).is_err() {
+                self.programs.retain(|p| p.m.id != id);
+            }
+            if fs::metadata(&upd_path(id, "trial")).is_err() {
+                self.trials.retain(|t| t.0 != id);
+            } else if !self.trials.iter().any(|t| t.0 == id) {
+                self.trials.push((id.into(), 0, ticks())); // (an update finished by the recovery is on trial like any other)
+            }
+        }
+        done > 0
+    }
+
+    /// Install `/data/programs/incoming/ID.map` over the installed version.
+    fn update(&mut self, id: &str) -> [u64; 3] {
+        let Some(old_signer) = self.programs.iter().find(|p| p.m.id == id).map(|p| p.signer.clone()) else { return [E_NOAPP, 0, 0] };
+        if self.insts.iter().any(|i| i.program == id && self.running(i)) {
+            return [E_REFUSED, 0, 0];
+        }
+        self.recover(id);
+        let o = self.observe(id);
+        if o.trial.is_some() {
+            return [E_STATE, 0, 0]; // (one update at a time: the last one is still on trial)
+        }
+        let Ok(bytes) = fs::read(&incoming_path(id)) else { return [E_NOAPP, 0, 0] };
+        let Ok(pkg) = Package::parse(&bytes) else { return [E_NOABILITY, 0, 0] };
+        if pkg.manifest.id != id {
+            return [E_INVALID, 0, 0];
+        }
+        let signer = match metallium_map::check(&pkg, &self.keys, &self.policy) {
+            Ok(Trust::Signed(name)) => Some(name),
+            Ok(Trust::Unsigned) => None,
+            Err(e) => return [trust_status(e), 0, 0],
+        };
+        // an update comes from whoever signed the installed version (an unsigned one, allowed only in developer mode, may be replaced by any trusted signer)
+        if old_signer.is_some() && signer != old_signer {
+            return [E_SIGNER, 0, 0];
+        }
+        let version = pkg.manifest.version.clone();
+        let current = o.current().unwrap_or_default();
+        if upd::version_cmp(&version, &current) != core::cmp::Ordering::Greater {
+            return [E_VERSION, 0, 0];
+        }
+        drop(pkg);
+        let _ = fs::create_dir("/data/programs");
+        for s in upd::update_plan(&o) {
+            if !self.apply(id, s, &bytes, &version) {
+                println!("[progmgr] {id}: update step {s:?} failed");
+                self.recover(id);
+                return [E_FAILED, 0, 0];
+            }
+        }
+        let _ = fs::remove_file(&incoming_path(id));
+        if self.load(id).is_err() {
+            // (it was checked above: a package that does not load now is rolled back at once)
+            let _ = self.rollback(id, true);
+            return [E_FAILED, 0, 0];
+        }
+        self.trials.retain(|t| t.0 != id);
+        self.trials.push((id.into(), 0, ticks()));
+        println!("[progmgr] {id}: updated from {current} to {version}, on trial");
+        [OK, 0, 0]
+    }
+
+    /// Go back to the version before (and, while the update is on trial, to the data as it was before it).
+    fn rollback(&mut self, id: &str, auto: bool) -> u64 {
+        if self.program(id).is_none() {
+            return E_NOAPP;
+        }
+        if !auto && self.insts.iter().any(|i| i.program == id && self.running(i)) {
+            return E_REFUSED;
+        }
+        self.recover(id);
+        let o = self.observe(id);
+        if !upd::can_roll_back(&o) {
+            return E_STATE;
+        }
+        let from = o.current().unwrap_or_default();
+        if fs::write(&upd_path(id, "rb"), from.as_bytes()).is_err() {
+            return E_FAILED;
+        }
+        self.recover(id);
+        let to = self.program(id).map(|m| m.version.clone()).unwrap_or_default();
+        println!("[progmgr] {id}: rolled back from {from} to {to}{}", if auto { " (the update kept crashing)" } else { "" });
+        self.trials.retain(|t| t.0 != id);
+        if fs::metadata(&upd_path(id, "rb")).is_ok() { E_FAILED } else { OK }
+    }
+
+    /// Count how long updates on trial have run; one that ran long enough without a crash loop is kept (its trial note and the data kept aside go).
+    fn watch_trials(&mut self, now: u64) {
+        let mut i = 0;
+        while i < self.trials.len() {
+            let id = self.trials[i].0.clone();
+            if self.insts.iter().any(|x| x.program == id && x.child.is_some()) {
+                self.trials[i].1 += now.saturating_sub(self.trials[i].2);
+            }
+            self.trials[i].2 = now;
+            if self.trials[i].1 >= PROBATION {
+                let _ = fs::remove_file(&upd_path(&id, "trial"));
+                remove_tree(&upd_path(&id, "data"), 3);
+                println!("[progmgr] {id}: the update is kept");
+                self.trials.remove(i);
+            } else {
+                i += 1;
+            }
         }
     }
 
@@ -1519,6 +1778,9 @@ impl Mgr {
 
     fn supervise(&mut self, now: u64) {
         self.run_tasks(now);
+        if !self.trials.is_empty() {
+            self.watch_trials(now);
+        }
         if !self.bundles.is_empty() {
             self.drop_bundles();
         }
@@ -1603,9 +1865,23 @@ impl Mgr {
     }
 
     fn crashed(&mut self, ix: usize, now: u64) {
+        let id = self.insts[ix].program.clone();
+        let gives_up = {
+            let i = &mut self.insts[ix];
+            i.crashes.retain(|&t| now.saturating_sub(t) < CRASH_WINDOW);
+            i.crashes.push(now);
+            i.crashes.len() > MAX_CRASHES
+        };
+        if gives_up && self.trials.iter().any(|t| t.0 == id) && self.rollback(&id, true) == OK {
+            // an update that crashes over and over on trial goes back to the version before, which starts again in its place
+            let i = &mut self.insts[ix];
+            i.crashes.clear();
+            i.restarts = 0;
+            i.saved = None;
+            i.restart_at = Some(now + 1);
+            return;
+        }
         let i = &mut self.insts[ix];
-        i.crashes.retain(|&t| now.saturating_sub(t) < CRASH_WINDOW);
-        i.crashes.push(now);
         if i.crashes.len() > MAX_CRASHES {
             println!("[progmgr] {} keeps crashing: giving up", i.program);
             i.state = ST_FAILED;
@@ -1632,7 +1908,7 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), keys, policy };
+    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // a package pushed from a debugging host (`<id>.dev` beside its copy: user/src/programs.rs, `DevPush`) lasts until the manager starts again: then the installed one is back
     if let Ok(list) = fs::read_dir("/data/programs") {
@@ -1641,6 +1917,24 @@ program!("progmgr", |_c| {
                 let _ = fs::remove_file(&pkg_path(id));
                 let _ = fs::remove_file(&format!("/data/programs/{id}.dev"));
                 println!("[progmgr] {id}: the pushed copy is dropped, the installed package is back");
+            }
+        }
+    }
+    // updates and rollbacks that a power cut or a crash interrupted are finished before anything is read (metallium_map::update)
+    if let Ok(list) = fs::read_dir("/data/programs") {
+        let mut ids: Vec<String> = Vec::new();
+        for e in list {
+            let n = e.name.trim_end_matches('/');
+            if let Some(id) = ["new", "rb", "bad", "trial", "data"].iter().find_map(|x| n.strip_suffix(&format!(".{x}"))) {
+                if !ids.iter().any(|i| i == id) {
+                    ids.push(id.into());
+                }
+            }
+        }
+        for id in ids {
+            m.recover(&id);
+            if fs::metadata(&upd_path(&id, "trial")).is_ok() {
+                m.trials.push((id, 0, ticks()));
             }
         }
     }

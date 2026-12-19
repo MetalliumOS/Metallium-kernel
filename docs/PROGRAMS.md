@@ -148,6 +148,18 @@ Sample and tests: `polyglot` (strings in English, German, Swiss German, French a
 
 Not done yet: dates and times, right-to-left layout, the system's own strings (SystemUI, Settings), a language page in Settings, resources for screen densities.
 
+## Package updates and rollback (`libs/metallium-map/src/update.rs`, in `progmgr`; runtime phase 4)
+
+**Updating.** Whoever holds the control endpoint puts the new package at `/data/programs/incoming/ID.map` and asks `UPDATE` (46; `prog update ID [PACKAGE]`). The manager refuses a program that runs (4), an update while the last one is still on trial (3), a package that is not valid (2), one for another id (14), one that fails the trust check (6, 8, 9), one signed by another key than the installed version (16: an unsigned version, allowed only in developer mode, may be replaced by any trusted signer), and a version that is not newer (11). A program from the system image is updated by an installed package over it; the system's package stays the version before.
+
+**Surviving an interruption.** The update is a fixed sequence of steps, each one atomic on the file system (a rewritten file is committed when it is closed; a rename is one commit): keep the program's data aside (`ID.data/`, at most 4 MiB, an empty directory when it has none), write the trial note (`ID.trial`), write `ID.new`, move `ID.map` to `ID.old`, move `ID.new` to `ID.map`. A rollback writes `ID.rb` (the version being left) and goes on as a recovery does. The recovery (`update::recover_step`) looks at which files are there and does the one next step, again and again: before the installed package was moved aside an update is dropped, after it is finished; a rollback is always finished. It runs when the manager starts and before every start of a program. The host test cuts an update after every step, from every kind of starting point, and a rollback after every step of it, and checks that the result is always the old version (not on trial) or the new one (on trial), and that a rollback always brings back the version and the data from before the update; `progctl` checks three cut-short states on the real file system.
+
+**The trial.** A new version is on trial until it has run 10 seconds (counted only while it runs). If it crashes so often meanwhile that the manager would give up on it, the manager rolls it back by itself and starts the version before in its place. `ROLLBACK` (47; `prog rollback ID`) goes back by hand: during the trial the data comes back as it was before the update (what the new version wrote is gone); after it the data stays as it is (an application's versioned saved state, `restore_state_from`, then deals with a newer format). Only one version is kept. `VERSION` (48) answers the installed version; `UPDATE_INFO` (49): bit 0 on trial, bit 1 a version to go back to, bit 2 data kept aside. An application reads its own version as `ctx.identity().version`. Uninstalling removes every version and note.
+
+Sample and tests: `upd` (1.0.0, and in the image `upd-v2` 2.0.0, `upd-v3` 3.0.0 that crashes at once, `upd-v0` 0.9.0, all with the id `upd`).
+
+Not done yet: updating a program that runs (stop, update, start again in one go), a package service that downloads and stages updates, delta packages, a check of the signer against a second trusted key (the test image trusts one), and keeping more than one version.
+
 ## Supervision
 The manager polls its children once per tick. An ability that ends with a non-zero code (a fault, a panic, killed by its
 limit) is restarted a tick later; `on_create` gets the two words the previous instance passed to `ability::save` (kept

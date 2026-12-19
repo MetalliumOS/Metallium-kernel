@@ -460,3 +460,136 @@ fn resources_in_packages_and_bundles() {
     buf[B_TABLE + 1] = 0xFF;
     assert!(Bundle::parse(&buf).is_none());
 }
+
+#[test]
+fn version_order() {
+    use crate::update::version_cmp;
+    use core::cmp::Ordering::*;
+    assert_eq!(version_cmp("1.10.0", "1.9.9"), Greater);
+    assert_eq!(version_cmp("2", "2.0.0"), Equal);
+    assert_eq!(version_cmp("0.9.0", "1.0.0"), Less);
+    assert_eq!(version_cmp("1.0.1", "1.0"), Greater);
+}
+
+/// The files of one program as a model: versions are numbers, data is a label. Applying a step changes the model as the program manager's file operations would.
+mod upd_model {
+    use crate::update::*;
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct M {
+        pub o: Obs<u8>,
+        pub data: Option<char>,
+        pub snap: Option<char>,
+        pub incoming: u8,
+    }
+    pub fn apply(m: &mut M, s: Step) {
+        let o = &mut m.o;
+        match s {
+            Step::Snapshot => m.snap = Some(m.data.unwrap_or('0')), // ('0': an empty directory)
+            Step::WriteTrial => o.trial = Some(m.incoming),
+            Step::WriteNew => o.new = Some(m.incoming),
+            Step::RemoveNew => o.new = None,
+            Step::NewToMap => {
+                assert!(o.map.is_none());
+                o.map = o.new.take();
+            }
+            Step::MapToOld => {
+                assert!(o.old.is_none());
+                o.old = o.map.take();
+            }
+            Step::RemoveOld => o.old = None,
+            Step::MapToBad => {
+                assert!(!o.bad);
+                o.map = None;
+                o.bad = true;
+            }
+            Step::RemoveBad => o.bad = false,
+            Step::OldToMap => {
+                assert!(o.map.is_none());
+                o.map = o.old.take();
+            }
+            Step::RemoveTrial => o.trial = None,
+            Step::RemoveSnapshot => m.snap = None,
+            Step::RemoveData => m.data = None,
+            Step::SnapshotToData => {
+                assert!(m.data.is_none());
+                m.data = m.snap.take();
+            }
+            Step::RemoveRb => o.rb = None,
+        }
+        o.snapshot = m.snap.is_some();
+        o.data = m.data.is_some();
+    }
+    /// Recover until consistent; panics if it does not end.
+    pub fn recover(m: &mut M) {
+        for _ in 0..32 {
+            match recover_step(&m.o) {
+                Some(s) => apply(m, s),
+                None => return,
+            }
+        }
+        panic!("recovery does not end: {m:?}");
+    }
+}
+
+#[test]
+fn an_update_cut_short_at_any_step_ends_old_or_new_and_a_rollback_always_ends() {
+    use crate::update::*;
+    use upd_model::*;
+    // starting points: an installed package (with and without an older one kept), and a system program (with and without an update over it); with data and without
+    for (map, old, sys) in [(Some(2u8), None, None), (Some(2), Some(1), None), (None, None, Some(1u8)), (Some(2), None, Some(1))] {
+        for data in [Some('A'), None] {
+            let start = M { o: Obs { map, new: None, old, bad: false, sys, trial: None, rb: None, snapshot: false, data: data.is_some() }, data, snap: None, incoming: 9 };
+            let cur = start.o.current();
+            assert_eq!(recover_step(&start.o), None);
+            let plan = update_plan(&start.o);
+            for cut in 0..=plan.len() {
+                let mut m = start.clone();
+                for &s in &plan[..cut] {
+                    apply(&mut m, s);
+                }
+                recover(&mut m);
+                let o = &m.o;
+                assert!(o.new.is_none() && o.rb.is_none() && !o.bad, "{cut} {m:?}");
+                assert_eq!(m.data, data, "the data is never touched by an update");
+                if o.current() == Some(9) {
+                    // the update is in place, on trial, with the data as it was kept aside and the version before it reachable
+                    assert_eq!((o.trial, m.snap), (Some(9), Some(data.unwrap_or('0'))), "{cut} {m:?}");
+                    assert!(can_roll_back(o), "{cut} {m:?}");
+                    // now a rollback, cut short at any step (and a recovery that is itself cut short is just another state)
+                    let mut r0 = m.clone();
+                    r0.data = Some('B'); // (the new version wrote its own data, also where there was none)
+                    r0.o.data = r0.data.is_some();
+                    r0.o.rb = Some(9);
+                    let mut steps = std::vec::Vec::new();
+                    let mut probe = r0.clone();
+                    while let Some(s) = recover_step(&probe.o) {
+                        apply(&mut probe, s);
+                        steps.push(s);
+                    }
+                    for rcut in 0..=steps.len() {
+                        let mut r = r0.clone();
+                        for &s in &steps[..rcut] {
+                            apply(&mut r, s);
+                        }
+                        recover(&mut r);
+                        assert_eq!(r.o.current(), cur, "back to the version before the update ({rcut} {r:?})");
+                        assert!(r.o.trial.is_none() && r.o.rb.is_none() && !r.o.bad && r.snap.is_none(), "{rcut} {r:?}");
+                        assert_eq!(r.data.filter(|&d| d != '0'), data, "the data is back as it was before the update ({rcut} {r:?})");
+                    }
+                } else {
+                    // not in place: everything as before (an older kept version may have been let go early)
+                    assert_eq!(o.current(), cur, "{cut} {m:?}");
+                    assert!(o.trial.is_none() && m.snap.is_none(), "{cut} {m:?}");
+                    assert!(o.old == start.o.old || o.old.is_none(), "{cut} {m:?}");
+                }
+            }
+            // a complete update really is complete
+            let mut m = start.clone();
+            for &s in &plan {
+                apply(&mut m, s);
+            }
+            assert_eq!(recover_step(&m.o), None);
+            assert_eq!(m.o.current(), Some(9));
+        }
+    }
+}

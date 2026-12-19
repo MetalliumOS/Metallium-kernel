@@ -43,6 +43,8 @@ pub struct Identity {
     pub name: String,
     /// The application's entry on the manager's board (what distinguishes several abilities of one package).
     pub entry: u64,
+    /// The installed version (the manifest's `version`; empty when not started by the program manager).
+    pub version: String,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -199,7 +201,7 @@ pub struct AppContext {
 impl AppContext {
     #[doc(hidden)]
     pub fn new(name: &str, entry: u64) -> AppContext {
-        AppContext { id: Identity { name: String::from(name), entry }, state: Cell::new(State::Created), restored: Cell::new(None), start: Cell::new(Start::Fresh), checkpoint_wanted: Cell::new(false), last_state_crc: Cell::new(None), res: core::cell::RefCell::new(crate::resources::Cache::default()) }
+        AppContext { id: Identity { name: String::from(name), entry, version: crate::env::var("MAP_VERSION").unwrap_or_default() }, state: Cell::new(State::Created), restored: Cell::new(None), start: Cell::new(Start::Fresh), checkpoint_wanted: Cell::new(false), last_state_crc: Cell::new(None), res: core::cell::RefCell::new(crate::resources::Cache::default()) }
     }
     pub fn identity(&self) -> &Identity {
         &self.id

@@ -1,0 +1,6 @@
+id = upd
+name = Updates (sample)
+version = 3.0.0
+heap_pages = 64
+permission = files
+ability = main ui bin/updcrash
