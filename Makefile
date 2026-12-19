@@ -66,7 +66,7 @@ chaos: kernel disk
 	 echo "== CHAOS (seed $(CHAOS_SEED)): ALL PASS ==" || { echo "== CHAOS (seed $(CHAOS_SEED)): FAILED (qemu rc=$$rc), see build-chaos.log =="; exit 1; }
 
 
-.PHONY: greeter-test-tty tty-test bigram-test greeter-test greeter-test-manager session-test-encrypted session-test table-test greeter-lib qemu-test-encrypted volume-test elf-boot-test usb-test usb-test-many usb-test-hub usb-test-noncoherent scale scale-run desktop-programs desktop-lib clippy stack-guard aslr-replay print-qemu quick-programs programs fuzz quick-bench disk-bench disk-bench-run gfx-bench quick-sched qemu-test-noncoherent chaos all user kernel disk erofs-check map-check qemu-test-up inherit-ab provenance-check run run-window test host-test qemu-test clean
+.PHONY: login-test greeter-test-tty tty-test bigram-test greeter-test greeter-test-manager session-test-encrypted session-test table-test greeter-lib qemu-test-encrypted volume-test elf-boot-test usb-test usb-test-many usb-test-hub usb-test-noncoherent scale scale-run desktop-programs desktop-lib clippy stack-guard aslr-replay print-qemu quick-programs programs fuzz quick-bench disk-bench disk-bench-run gfx-bench quick-sched qemu-test-noncoherent chaos all user kernel disk erofs-check map-check qemu-test-up inherit-ab provenance-check run run-window test host-test qemu-test clean
 
 all: kernel
 
@@ -638,6 +638,13 @@ session-test: kernel disk
 session-test-encrypted: kernel disk
 	@head -c 32 /dev/urandom > build-device-secret.bin
 	@python3 tools/session-test.py '$(QEMU) -fw_cfg name=opt/metallium/device-secret,file=build-device-secret.bin' encrypted; rc=$$?; rm -f build-device-secret.bin; exit $$rc
+
+# Logging in at the desktop's own lock screen (the window service), end to end: first boot (setup), login, a locked volume, a damaged one; no greeter
+# (tools/login-test.py: QEMU, typed at through QMP). `make login-test DESKTOP=../Metallium-window-service`
+login-test:
+	@test -n "$(DESKTOP)" || { echo "login-test needs DESKTOP=<the window service repository>"; exit 1; }
+	@$(MAKE) --no-print-directory user kernel disk DESKTOP=$(DESKTOP)
+	@python3 tools/login-test.py '$(QEMU)'
 
 # The greeter end to end: `make greeter-test GREETER=../greeter` builds that repository's crate with its `log-key` feature (the test types the recovery key back, which it reads from
 # the console: a real image never prints it) and types at the screens through QMP (tools/greeter-test.py)
