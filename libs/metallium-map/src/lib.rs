@@ -69,6 +69,8 @@ pub const DEFAULT_HEAP_PAGES: u32 = 128;
 /// What a program with `permission = spawn` may hand down to the programs it starts, unless `spawn_pages` says otherwise.
 pub const DEFAULT_SPAWN_PAGES: u32 = 4096;
 pub const MAX_SPAWN_PAGES: u32 = 16384;
+/// Longest run of a task ability, in seconds (and what a package with `permission = tasks` gets when it does not say `task_seconds`).
+pub const MAX_TASK_SECONDS: u8 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -105,6 +107,9 @@ pub enum Permission {
     Spawn,
     /// May post notifications (the notification service of the program manager keeps them for the shade).
     Notifications,
+    /// May have its `task` abilities run in the background on a schedule (`ctx.tasks()`): the program manager starts them when they are due, in the background
+    /// scheduling class, and stops one that runs past its time limit. Without it a package may not declare a task ability.
+    Tasks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +136,8 @@ pub enum Kind {
     Ui,
     /// Runs without a screen; the lifecycle is create and destroy only.
     Service,
+    /// Short scheduled work without a screen (`permission = tasks`): started by the program manager when it is due, ended when its work is done or its time is up.
+    Task,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +206,10 @@ pub struct Manifest {
     pub handles: Vec<Handler>,
     /// The intent actions it may send to other programs (at most `MAX_SENDS`); an intent to itself needs no declaration.
     pub sends: Vec<String>,
+    /// `permission = tasks`: its task abilities may be scheduled.
+    pub tasks: bool,
+    /// With `tasks`: how long one run of a task ability may last, in seconds (`task_seconds`, 1..=`MAX_TASK_SECONDS`, the default); 0 without `tasks`.
+    pub task_seconds: u8,
     pub abilities: Vec<Ability>,
 }
 
@@ -216,6 +227,7 @@ impl Manifest {
             Permission::Admin => self.admin,
             Permission::Spawn => self.spawn,
             Permission::Notifications => self.notifications,
+            Permission::Tasks => self.tasks,
         }
     }
 }
@@ -265,8 +277,11 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
         notifications: false,
         handles: Vec::new(),
         sends: Vec::new(),
+        tasks: false,
+        task_seconds: 0,
         abilities: Vec::new(),
     };
+    let mut task_seconds: Option<u8> = None;
     let mut spawn_pages: Option<u32> = None;
     let mut seen: Vec<&str> = Vec::new();
     for line in text.lines() {
@@ -324,6 +339,13 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
                 }
                 spawn_pages = Some(n);
             }
+            "task_seconds" => {
+                let n: u8 = v.parse().map_err(|_| bad("bad task_seconds"))?;
+                if n == 0 || n > MAX_TASK_SECONDS {
+                    return Err(bad("task_seconds out of range"));
+                }
+                task_seconds = Some(n);
+            }
             "threads" => {
                 m.threads = v.parse().map_err(|_| bad("bad threads"))?;
                 if m.threads > MAX_THREADS {
@@ -352,6 +374,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
                 "admin" => m.admin = true,
                 "spawn" => m.spawn = true,
                 "notifications" => m.notifications = true,
+                "tasks" => m.tasks = true,
                 "shell" => {
                     m.shell = true;
                     m.display = true;
@@ -432,7 +455,8 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
                 let kind = match kind {
                     "ui" => Kind::Ui,
                     "service" => Kind::Service,
-                    _ => return Err(bad("ability kind must be ui or service")),
+                    "task" => Kind::Task,
+                    _ => return Err(bad("ability kind must be ui, service or task")),
                 };
                 if !path_ok(entry) {
                     return Err(bad("bad ability entry path"));
@@ -460,6 +484,21 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
     if m.handles.iter().any(|h| !m.abilities.iter().any(|a| a.name == h.ability)) {
         return Err(bad("handles names an ability the package does not have"));
     }
+    // (a task runs only when the manager schedules it: no intent starts one, and none may be the package's first ability, the one a plain start runs)
+    if m.handles.iter().any(|h| m.ability(&h.ability).is_some_and(|a| a.kind == Kind::Task)) {
+        return Err(bad("an intent cannot go to a task ability"));
+    }
+    if m.abilities[0].kind == Kind::Task {
+        return Err(bad("the first ability cannot be a task"));
+    }
+    if m.abilities.iter().any(|a| a.kind == Kind::Task) && !m.tasks {
+        return Err(bad("a task ability needs permission = tasks"));
+    }
+    m.task_seconds = match (m.tasks, task_seconds) {
+        (true, n) => n.unwrap_or(MAX_TASK_SECONDS),
+        (false, None) => 0,
+        (false, Some(_)) => return Err(bad("task_seconds needs permission = tasks")),
+    };
     m.spawn_pages = match (m.spawn, spawn_pages) {
         (true, n) => n.unwrap_or(DEFAULT_SPAWN_PAGES),
         (false, None) => 0,

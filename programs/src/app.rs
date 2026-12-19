@@ -227,6 +227,10 @@ impl AppContext {
     pub fn intents(&self) -> crate::intents::Intents {
         crate::intents::Intents(())
     }
+    /// Background tasks (`tasks.rs`): have one of this program's task abilities run on a schedule (the manifest must say `permission = tasks`).
+    pub fn tasks(&self) -> crate::tasks::Tasks {
+        crate::tasks::Tasks(())
+    }
     fn keep_state(&self, bytes: Option<Vec<u8>>, version: u32) {
         let p = alloc::format!("/data/{STATE_BLOB}");
         match bytes {

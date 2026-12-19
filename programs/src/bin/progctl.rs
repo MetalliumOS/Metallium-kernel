@@ -204,7 +204,7 @@ program!("progctl", |c| {
 
     // The data partition outlives a boot (and `make test` boots several times on one disk image): start from nothing, and
     // leave nothing (the programs are uninstalled at the end, which removes their directories).
-    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc", "inbox", "intsend", "badmsg", "notifier", "shadecheck"];
+    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc", "inbox", "intsend", "badmsg", "notifier", "shadecheck", "syncer"];
     for id in ids {
         ask(OP_STOP, 0, id);
     }
@@ -407,8 +407,8 @@ program!("progctl", |c| {
     until(500, || ["counter", "crasher", "hog", "notes", "ticker", "eventer", "echod", "echoc"].iter().all(|id| !state(id, 0).running));
     ask(OP_START, 0, "badmsg");
     let raw_done = until(300, || saved("badmsg", 0).1 == 0xFEED);
-    let want_raw = [14u64, 0, 14, 14, 14, 4, 14, 0, 4, 4].iter().enumerate().fold(0u64, |a, (i, v)| a | v << (4 * i));
-    check("the message calls refuse what is not valid, whatever a program sends raw: a send with no draft, a field or chunk that does not exist, an action the program never declared (`sends`), an unknown operation, a notification without the permission", raw_done && saved("badmsg", 0).0 == want_raw, &alloc::format!("(answers {:#x} of {want_raw:#x})", saved("badmsg", 0).0));
+    let want_raw = [14u64, 0, 14, 14, 14, 4, 14, 0, 4, 4, 4].iter().enumerate().fold(0u64, |a, (i, v)| a | v << (4 * i));
+    check("the message calls refuse what is not valid, whatever a program sends raw: a send with no draft, a field or chunk that does not exist, an action the program never declared (`sends`), an unknown operation, a notification without the permission, a task schedule without `permission = tasks`", raw_done && saved("badmsg", 0).0 == want_raw, &alloc::format!("(answers {:#x} of {want_raw:#x})", saved("badmsg", 0).0));
     let before_inbox = state("inbox", 0).running;
     let si = ask(OP_START, 0, "intsend");
     let sent_done = until(900, || saved("intsend", 0).1 & 0xFFFF == 0xFEED);
@@ -486,6 +486,45 @@ program!("progctl", |c| {
     check("when an application ends, its ongoing notifications go and the others stay; uninstalling it removes the rest", until(200, || saved("shadecheck", 0).0 & 0xFF == 1) && ask(OP_UNINSTALL, 0, "notifier")[0] == 0 && until(200, || saved("shadecheck", 0).0 & 0xFF == 0), &alloc::format!("({:#x})", saved("shadecheck", 0).0));
     ask(OP_STOP, 0, "shadecheck");
     until(300, || !state("shadecheck", 0).running);
+
+    // ---- background tasks (programs/src/tasks.rs): scheduled by an application, run and limited by the manager ----
+    use metallium_programs::tasks as tk;
+    let task_list = |prog: &str| -> Vec<(u64, u64)> {
+        let mut v = Vec::new();
+        let mut i = 0;
+        while let r @ [0, ..] = call(0, [tk::OP_TASK_LIST, i, 0]).1 {
+            if r[1..] == pack(prog).into_tuple() {
+                let d = call(0, [tk::OP_TASK_INFO, i, 0]).1;
+                v.push((d[1], d[2]));
+            }
+            i += 1;
+        }
+        v
+    };
+    let runs = || fs::read_to_string("/data/programdata/syncer/runs").unwrap_or_default();
+    ask(OP_START, 0, "syncer");
+    let sched_done = until(300, || saved("syncer", 0).1 == 0xFEED);
+    let want_s = [0u64, 3, 2, 0, 0, 0, 4, 0, 0].iter().enumerate().fold(0u64, |a, (i, v)| a | v << (4 * i));
+    check("tasks: an application with `permission = tasks` schedules its task abilities; an interval under a minute (sent raw), an ability that is not a task and a fifth schedule are refused; cancelling makes room", sched_done && saved("syncer", 0).0 == want_s, &alloc::format!("(outcomes {:#x} of {want_s:#x})", saved("syncer", 0).0));
+    let ran = until(500, || runs() == "1 1");
+    check("... a one-time schedule comes due: the manager runs the task, it takes its steps and ends by itself, told which schedule started it, and the schedule is gone", ran && until(200, || !state("syncer", 1).running && state("syncer", 1).exit == 0) && !task_list("syncer").iter().any(|t| (t.0 >> 8) & 0xFF == 1), &alloc::format!("(runs {:?})", runs()));
+    let started_slow = until(400, || fs::read("/data/programdata/syncer/slow-started").is_ok());
+    let cut = until(600, || fs::read("/data/programdata/syncer/slow-cancelled").is_ok() && !state("syncer", 2).running);
+    let slow = task_list("syncer").into_iter().find(|t| (t.0 >> 8) & 0xFF == 4);
+    check("... a task that runs past its time (the manifest's `task_seconds`) is told to stop (on_cancel) and ends; its schedule says so and stays for the next interval", started_slow && cut && slow.is_some_and(|t| t.0 & 0xFF == 2 && (t.0 >> 16) & 0xFF == tk::LAST_TIMED_OUT as u64 && t.1 >> 32 == 60), &alloc::format!("({slow:x?})"));
+    check("... the schedules are the ones asked for: 4 (slow, every minute), 5 (every hour) and 7, and the manager keeps them on the data partition", task_list("syncer").len() == 3 && fs::read_to_string("/data/tasks.sched").is_ok_and(|t| t.lines().filter(|l| l.starts_with("syncer ")).count() == 3), &alloc::format!("({} listed)", task_list("syncer").len()));
+    check("a task ability is not started like the others (no limit would apply): the shell's start is refused", ask(OP_START, 1, "syncer")[0] == 4, "");
+    let by_hand = ask(tk::OP_TASK_RUN, 1, "syncer")[0];
+    check("... the shell can run one now, under the same rules (schedule id 0)", by_hand == 0 && until(400, || runs() == "2 0"), &alloc::format!("({by_hand}, runs {:?})", runs()));
+    let pol = ask(14 | 0x80 << 16, 0, "syncer"); // (OP_POLICY_SET: the user switches its tasks off)
+    let off_run = ask(tk::OP_TASK_RUN, 1, "syncer")[0];
+    let declared = (ask(13, 0, "syncer")[1] >> 8) & 0x80 != 0;
+    ask(14, 0, "syncer");
+    check("the user can switch a program's tasks off (its stored policy): then nothing of it runs, by schedule or by hand", pol[0] == 0 && off_run == 4 && declared && ask(tk::OP_TASK_RUN, 1, "syncer")[0] == 0, &alloc::format!("({} {off_run})", pol[0]));
+    until(400, || runs() == "3 0");
+    ask(OP_STOP, 0, "syncer");
+    until(300, || !state("syncer", 0).running && !state("syncer", 1).running && !state("syncer", 2).running);
+    check("uninstalling a program drops its schedules, kept ones too", ask(OP_UNINSTALL, 0, "syncer")[0] == 0 && task_list("syncer").is_empty() && !fs::read_to_string("/data/tasks.sched").unwrap_or_default().contains("syncer "), "");
     // leave the disk as found: the programs and their data go
     for id in ids {
         ask(OP_STOP, 0, id);

@@ -10,7 +10,7 @@ use metallium_programs::*;
 //   0 SEND without BEGIN (14: no draft)          1 BEGIN (0)                               2 PART of a field that does not exist (14)
 //   3 PART of the action's chunk 2, past its 32 bytes (14)   4 PART of the numbers' chunk 1 (14)   5 a valid draft for `view`, which this program never declared (4: refused)
 //   6 SEND again, the draft is used up (14)      7 ACK with nothing in the mailbox (0, harmless)   8 an operation that does not exist (4)
-//   9 NOTIFY_POST without `permission = notifications` (4)
+//   9 NOTIFY_POST without `permission = notifications` (4)   10 TASK_SCHEDULE without `permission = tasks` (4)
 program!("badmsg", |_c| -> u64 {
     let ask = |w: [u64; 3]| -> u64 {
         match call(PROGRAM_EP_SLOT, w) {
@@ -40,6 +40,8 @@ program!("badmsg", |_c| -> u64 {
     ask([OP_MSG_BEGIN, 0, 0]);
     ask([OP_MSG_PART | F_TITLE << 8, a, b]);
     put(9, ask([OP_NOTIFY_POST | 1 << 8, 0, 0]));
+    let (a, b) = name("fetch");
+    put(10, ask([metallium_programs::tasks::OP_TASK_SCHEDULE | 1 << 8 | 1 << 16, a, b]));
     save(w, 0xFEED);
     0
 });

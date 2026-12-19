@@ -8,10 +8,11 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 use metallium_programs::ability::*;
 use metallium_programs::msg::*;
+use metallium_programs::tasks::*;
 use metallium_programs::ipc::{self, Endpoint};
 use metallium_programs::process::{Child, Command};
 use metallium_programs::*;
-use metallium_map::{Kind, Manifest, Package, Policy, Trust, TrustError, TrustedKey};
+use metallium_map::{Class, Kind, Manifest, Package, Policy, Trust, TrustError, TrustedKey};
 
 // The program manager. Slot 0: the control endpoint (receive; its holders may install, start and stop programs), slot 5: the
 // endpoint factory, slot 6: the spawn capability. It keeps the installed programs (packages in /data/programs, the system's own
@@ -82,8 +83,14 @@ const R_SPAWN_NET: u16 = 1 << 15;
 /// Where a program with `permission = spawn` finds its endpoint factory and spawn capability: the slots `metallium-programs`' `Command` uses.
 const FACTORY_PROGRAM_SLOT: u8 = 5;
 const SPAWN_PROGRAM_SLOT: u8 = 6;
-/// All the permission bits (bit 0 files, 1 network, 2 display, 3 shell, 4 allfiles, 5 admin, 6 spawn).
-const PERMISSION_BITS: u8 = 0x7F;
+/// All the permission bits (bit 0 files, 1 network, 2 display, 3 shell, 4 allfiles, 5 admin, 6 spawn, 7 tasks).
+const PERMISSION_BITS: u8 = 0xFF;
+/// The stored-policy bit that switches a program's background tasks off: nothing of it is scheduled or run while it is set.
+const TASKS_BIT: u8 = 0x80;
+/// How many task abilities of all programs may run at once (a due one waits for a turn).
+const MAX_RUNNING_TASKS: usize = 2;
+/// Where the schedules are kept, one a line: `program ability id interval when`, `when` being `u` and the Unix time it is due when the clock was set, else `l` and the seconds it had left.
+const SCHED_PATH: &str = "/data/tasks.sched";
 /// CAP_GRANT's answer when the destination slot is in use (`E_FULL`).
 const E_SLOT_IN_USE: i64 = -3;
 // (the manager used to tell the console about programs coming and going; the new display protocol will bring that back)
@@ -125,6 +132,19 @@ struct Notif {
 
 const BLOCKED_PATH: &str = "/data/notifications.blocked";
 
+/// A scheduled run of a task ability (`tasks.rs`).
+struct Sched {
+    program: String,
+    ability: usize,
+    id: u8,
+    /// When it is due (ticks) and the interval (seconds, 0: once).
+    due: u64,
+    every: u64,
+    runs: u32,
+    /// What became of the last run (`LAST_`).
+    last: u8,
+}
+
 struct Inst {
     program: String,
     ability: usize,
@@ -146,8 +166,12 @@ struct Inst {
     mail_busy: bool,
     mail_at: u64,
     mail_n: u32,
-    /// Permissions the program was started without (bit 0 files, 1 network, 2 display, 3 shell, 4 allfiles, 5 admin, 6 spawn): a launch can only narrow what the manifest declares.
+    /// Permissions the program was started without (bit 0 files, 1 network, 2 display, 3 shell, 4 allfiles, 5 admin, 6 spawn, 7 tasks): a launch can only narrow what the manifest declares.
     off: u8,
+    /// A task ability's run: the schedule's id and the tick its time is up.
+    task: Option<(u8, u64)>,
+    /// The run was stopped because its time was up.
+    timed_out: bool,
 }
 
 /// A registered service: the provider's endpoint, as a capability in the manager's own table (send and grant, never receive).
@@ -175,6 +199,9 @@ struct Mgr {
     blocked: Vec<String>,
     programs: Vec<Program>,
     insts: Vec<Inst>,
+    /// The background tasks' schedules, and the schedule id the next start of a task ability is for.
+    scheds: Vec<Sched>,
+    next_task: Option<u8>,
     keys: Vec<TrustedKey>,
     policy: Policy,
 }
@@ -380,6 +407,10 @@ impl Mgr {
         }
         self.programs.retain(|a| a.m.id != id);
         self.insts.retain(|i| i.program != id);
+        if self.scheds.iter().any(|s| s.program == id) {
+            self.scheds.retain(|s| s.program != id);
+            self.sched_save();
+        }
         self.drop_notifs(id, false);
         if self.blocked.iter().any(|b| b == id) {
             self.blocked.retain(|b| b != id);
@@ -447,7 +478,12 @@ impl Mgr {
             }
         }
         cmd.arg(&id);
-        cmd.image(elf).numeric_arg(entry as u64).heap_pages(m.heap_pages).class(m.class.number()).threads(m.threads).files(files || allfiles).network(network);
+        // a task ability is told which schedule started it, and always runs in the background class, whatever the manifest asks for its other abilities
+        let class = if a.kind == Kind::Task { Class::Background } else { m.class };
+        if let Some((tid, _)) = self.insts[ix].task {
+            cmd.arg(&format!("{tid}"));
+        }
+        cmd.image(elf).numeric_arg(entry as u64).heap_pages(m.heap_pages).class(class.number()).threads(m.threads).files(files || allfiles).network(network);
         if spawn {
             // a program that starts programs (a terminal): an endpoint factory for its children's consoles, and a spawn capability that never
             // gives a child more than the program has. File access for children only with `allfiles`: a child's file session is a new one, not
@@ -498,7 +534,15 @@ impl Mgr {
         }
     }
 
+    /// Start an ability by asking for it (the shell, an intent, a notification): a task ability only runs through `run_task`, which keeps its time limit.
     fn start(&mut self, id: &str, ab: usize, off: u8) -> [u64; 3] {
+        if self.program(id).and_then(|m| m.abilities.get(ab)).is_some_and(|a| a.kind == Kind::Task) {
+            return [E_REFUSED, 0, 0];
+        }
+        self.start_any(id, ab, off)
+    }
+
+    fn start_any(&mut self, id: &str, ab: usize, off: u8) -> [u64; 3] {
         let Some(m) = self.program(id) else { return [E_NOAPP, 0, 0] };
         if ab >= m.abilities.len() {
             return [E_NOABILITY, 0, 0];
@@ -524,13 +568,15 @@ impl Mgr {
                         e
                     }
                 };
-                self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, frozen: false, reclaimed: false, inbox: Vec::new(), mail_busy: false, mail_at: 0, mail_n: 0, off: 0 });
+                self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, frozen: false, reclaimed: false, inbox: Vec::new(), mail_busy: false, mail_at: 0, mail_n: 0, off: 0, task: None, timed_out: false });
                 self.insts.len() - 1
             }
         };
         self.insts[ix].saved = None;
         self.insts[ix].state = ST_STOPPED;
         self.insts[ix].off = off & PERMISSION_BITS;
+        self.insts[ix].task = self.next_task.take().map(|t| (t, u64::MAX));
+        self.insts[ix].timed_out = false;
         match self.launch(ix) {
             Ok(()) => [OK, self.insts[ix].entry as u64, self.insts[ix].child.as_ref().map_or(0, |c| c.id() as u64)],
             Err(e) => {
@@ -663,6 +709,13 @@ impl Mgr {
                 }
             }
         }
+        if changed & TASKS_BIT != 0 && new & TASKS_BIT != 0 {
+            // (its tasks are switched off: a run that is going on is stopped now)
+            let running: Vec<usize> = self.insts.iter().filter(|i| i.program == id && i.task.is_some() && i.child.is_some()).map(|i| i.ability).collect();
+            for ab in running {
+                self.stop(id, ab, ticks());
+            }
+        }
         [OK, old as u64, new as u64]
     }
 
@@ -754,7 +807,7 @@ impl Mgr {
             }
             OP_POLICY_GET => match self.program(&id) {
                 Some(m) => {
-                    let declared = m.files as u64 | (m.network as u64) << 1 | (m.display as u64) << 2 | (m.shell as u64) << 3 | (m.allfiles as u64) << 4 | (m.admin as u64) << 5 | (m.spawn as u64) << 6;
+                    let declared = m.files as u64 | (m.network as u64) << 1 | (m.display as u64) << 2 | (m.shell as u64) << 3 | (m.allfiles as u64) << 4 | (m.admin as u64) << 5 | (m.spawn as u64) << 6 | (m.tasks as u64) << 7;
                     let task = self.insts.iter().find(|i| i.program == id).and_then(|i| i.child.as_ref()).map_or(u64::MAX, |c| c.id() as u64);
                     [OK, policy_of(&id) as u64 | declared << 8, task]
                 }
@@ -777,11 +830,178 @@ impl Mgr {
                 None => [E_NOAPP, 0, 0],
             },
             OP_INFO => match self.programs.iter().find(|a| a.m.id == id) {
-                Some(Program { m, signer }) => [OK, m.heap_pages as u64 | (m.threads as u64) << 16 | (m.class.number() as u64) << 20 | (m.files as u64) << 24 | (m.network as u64) << 25 | (signer.is_some() as u64) << 27 | (m.display as u64) << 28 | (m.shell as u64) << 29 | (m.allfiles as u64) << 30 | (m.admin as u64) << 31 | (m.spawn as u64) << 32 | (m.spawn_pages as u64) << 33, m.abilities.len() as u64],
+                Some(Program { m, signer }) => [OK, m.heap_pages as u64 | (m.threads as u64) << 16 | (m.class.number() as u64) << 20 | (m.files as u64) << 24 | (m.network as u64) << 25 | (signer.is_some() as u64) << 27 | (m.display as u64) << 28 | (m.shell as u64) << 29 | (m.allfiles as u64) << 30 | (m.admin as u64) << 31 | (m.spawn as u64) << 32 | (m.spawn_pages as u64) << 33 | (m.tasks as u64) << 48 | (m.task_seconds as u64) << 49, m.abilities.len() as u64],
                 None => [E_NOAPP, 0, 0],
             },
+            OP_TASK_LIST => match self.scheds.get(w[1] as usize) {
+                Some(s) => {
+                    let (a, b) = pack(&s.program);
+                    [OK, a, b]
+                }
+                None => [E_NOAPP, 0, 0],
+            },
+            OP_TASK_INFO => match self.scheds.get(w[1] as usize) {
+                Some(s) => [OK, s.ability as u64 | (s.id as u64) << 8 | (s.last as u64) << 16 | (s.runs as u64) << 24, s.due.saturating_sub(now) / 100 | s.every << 32],
+                None => [E_NOAPP, 0, 0],
+            },
+            OP_TASK_RUN => [self.run_task(&id, ab, 0, now), 0, 0],
             _ => [E_REFUSED, 0, 0],
         }
+    }
+
+    // ---- background tasks (tasks.rs) ----
+
+    fn running_tasks(&self) -> usize {
+        self.insts.iter().filter(|i| i.task.is_some() && i.child.is_some()).count()
+    }
+
+    /// Start a run of a task ability, with its time limit: refused when the program may not run tasks (the manifest, or the user's policy), when that task runs already
+    /// (`E_STATE`) and when `MAX_RUNNING_TASKS` run (`E_BUSY`: the caller tries again later).
+    fn run_task(&mut self, program: &str, ab: usize, id: u8, now: u64) -> u64 {
+        let Some(m) = self.program(program) else { return E_NOAPP };
+        if m.abilities.get(ab).map(|a| a.kind) != Some(Kind::Task) {
+            return E_NOABILITY;
+        }
+        if !m.tasks || policy_of(program) & TASKS_BIT != 0 {
+            return E_REFUSED;
+        }
+        let limit = m.task_seconds.max(1) as u64 * 100;
+        if self.inst(program, ab).is_some_and(|ix| self.running(&self.insts[ix])) {
+            return E_STATE;
+        }
+        if self.running_tasks() >= MAX_RUNNING_TASKS {
+            return E_BUSY;
+        }
+        self.next_task = Some(id);
+        let r = self.start_any(program, ab, 0);
+        self.next_task = None;
+        if r[0] == OK {
+            if let Some(ix) = self.inst(program, ab) {
+                self.insts[ix].task = Some((id, now + limit));
+            }
+        }
+        r[0]
+    }
+
+    /// A program schedules one of its task abilities.
+    fn task_schedule(&mut self, sender: u64, w: [u64; 3]) -> [u64; 3] {
+        let Some(ix) = self.sender_inst(sender) else { return [E_REFUSED, 0, 0] };
+        let program = self.insts[ix].program.clone();
+        let Some(m) = self.program(&program) else { return [E_REFUSED, 0, 0] };
+        if !m.tasks || policy_of(&program) & TASKS_BIT != 0 {
+            return [E_REFUSED, 0, 0];
+        }
+        let name = unpack_name(w[1], w[2]);
+        let Some(ab) = m.abilities.iter().position(|a| a.name == name && a.kind == Kind::Task) else { return [E_NOABILITY, 0, 0] };
+        let (id, after, every) = (((w[0] >> 8) & 0xFF) as u8, (w[0] >> 16) & 0xFF_FFFF, (w[0] >> 40) & 0xFF_FFFF);
+        if every != 0 && every < MIN_INTERVAL as u64 {
+            return [E_INVALID, 0, 0];
+        }
+        match self.scheds.iter().position(|s| s.program == program && s.id == id) {
+            Some(p) => {
+                self.scheds.remove(p);
+            }
+            None if self.scheds.iter().filter(|s| s.program == program).count() >= MAX_SCHEDULES => return [E_BUSY, 0, 0],
+            None => {}
+        }
+        self.scheds.push(Sched { program, ability: ab, id, due: ticks() + after * 100, every, runs: 0, last: LAST_NONE });
+        self.sched_save();
+        [OK, 0, 0]
+    }
+
+    fn task_cancel(&mut self, sender: u64, w: [u64; 3]) -> [u64; 3] {
+        let Some(ix) = self.sender_inst(sender) else { return [E_REFUSED, 0, 0] };
+        let (program, id) = (self.insts[ix].program.clone(), ((w[0] >> 8) & 0xFF) as u8);
+        let before = self.scheds.len();
+        self.scheds.retain(|s| !(s.program == program && s.id == id));
+        if self.scheds.len() != before {
+            self.sched_save();
+        }
+        [OK, 0, 0]
+    }
+
+    /// Start what is due, and stop what has run out of time.
+    fn run_tasks(&mut self, now: u64) {
+        for ix in 0..self.insts.len() {
+            if let Some((_, deadline)) = self.insts[ix].task {
+                if self.insts[ix].child.is_some() && self.insts[ix].state != ST_DESTROYING && now >= deadline {
+                    let (p, ab) = (self.insts[ix].program.clone(), self.insts[ix].ability);
+                    println!("[progmgr] {p}: task {} ran out of time, stopping it", self.program(&p).and_then(|m| m.abilities.get(ab)).map_or("?", |a| a.name.as_str()));
+                    self.insts[ix].timed_out = true;
+                    self.stop(&p, ab, now);
+                }
+            }
+        }
+        let mut changed = false;
+        let mut i = 0;
+        while i < self.scheds.len() {
+            if now < self.scheds[i].due {
+                i += 1;
+                continue;
+            }
+            let (p, ab, id) = (self.scheds[i].program.clone(), self.scheds[i].ability, self.scheds[i].id);
+            let r = self.run_task(&p, ab, id, now);
+            if r == E_BUSY {
+                i += 1; // (no free turn: it stays due)
+                continue;
+            }
+            changed = true;
+            let s = &mut self.scheds[i];
+            if r == OK {
+                s.runs = s.runs.saturating_add(1);
+            } else {
+                s.last = LAST_SKIPPED;
+            }
+            if s.every == 0 {
+                self.scheds.remove(i);
+            } else {
+                s.due = now + s.every * 100;
+                i += 1;
+            }
+        }
+        if changed {
+            self.sched_save();
+        }
+    }
+
+    fn sched_save(&self) {
+        let now = ticks();
+        let unix = metallium_programs::time::SystemTime::now().map(|t| t.unix_secs());
+        let mut out = String::new();
+        for s in &self.scheds {
+            let Some(a) = self.program(&s.program).and_then(|m| m.abilities.get(s.ability)) else { continue };
+            let left = s.due.saturating_sub(now) / 100;
+            let when = match unix {
+                Some(u) => format!("u{}", u + left),
+                None => format!("l{left}"),
+            };
+            out.push_str(&format!("{} {} {} {} {when}\n", s.program, a.name, s.id, s.every));
+        }
+        let _ = fs::write(SCHED_PATH, out.as_bytes());
+    }
+
+    /// The schedules kept from before the manager started: what came due meanwhile runs soon.
+    fn sched_load(&mut self) {
+        let Ok(t) = fs::read_to_string(SCHED_PATH) else { return };
+        let now = ticks();
+        let unix = metallium_programs::time::SystemTime::now().map(|t| t.unix_secs());
+        for line in t.lines() {
+            let v: Vec<&str> = line.split_whitespace().collect();
+            let [program, ability, id, every, when] = v[..] else { continue };
+            let Some(ab) = self.program(program).filter(|m| m.tasks).and_then(|m| m.abilities.iter().position(|a| a.name == ability && a.kind == Kind::Task)) else { continue };
+            let (Ok(id), Ok(every)) = (id.parse::<u8>(), every.parse::<u64>()) else { continue };
+            if (every != 0 && every < MIN_INTERVAL as u64) || every > MAX_SECONDS as u64 || self.scheds.iter().any(|s| s.program == program && s.id == id) || self.scheds.iter().filter(|s| s.program == program).count() >= MAX_SCHEDULES {
+                continue;
+            }
+            let left = match (when.strip_prefix('u').and_then(|x| x.parse::<u64>().ok()), when.strip_prefix('l').and_then(|x| x.parse::<u64>().ok()), unix) {
+                (Some(at), _, Some(u)) => at.saturating_sub(u),
+                (Some(_), _, None) => every.max(MIN_INTERVAL as u64), // (the clock is not set now: start counting again)
+                (None, Some(l), _) => l,
+                _ => continue,
+            };
+            self.scheds.push(Sched { program: program.into(), ability: ab, id, due: now + left.min(MAX_SECONDS as u64) * 100, every, runs: 0, last: LAST_NONE });
+        }
+        println!("[progmgr] {} background task schedules", self.scheds.len());
     }
 
     /// What an ability may ask for: to keep two words (only for itself: the caller is told apart by its task id).
@@ -792,6 +1012,8 @@ impl Mgr {
             OP_MSG_BEGIN | OP_MSG_PART | OP_INTENT_SEND => return self.msg_call(sender, false, w),
             OP_NOTIFY_POST => return self.notify_post(sender, w),
             OP_NOTIFY_CANCEL => return self.notify_cancel(sender, w),
+            OP_TASK_SCHEDULE => return self.task_schedule(sender, w),
+            OP_TASK_CANCEL => return self.task_cancel(sender, w),
             OP_INTENT_ACK => {
                 if let Some(ix) = self.sender_inst(sender) {
                     self.insts[ix].mail_busy = false;
@@ -1198,6 +1420,7 @@ impl Mgr {
     }
 
     fn supervise(&mut self, now: u64) {
+        self.run_tasks(now);
         let mut i = 0;
         while i < self.role_wait.len() {
             let (task, at, role) = self.role_wait[i];
@@ -1255,6 +1478,18 @@ impl Mgr {
         self.drop_notifs(&app, true); // (an ongoing notification belongs to the instance that posted it)
         self.insts[ix].last_exit = code;
         let entry = self.insts[ix].entry;
+        if let Some((tid, _)) = self.insts[ix].task.take() {
+            // a task's run is over, whatever way: it is not restarted (the next time it is due it runs again)
+            let last = if self.insts[ix].timed_out { LAST_TIMED_OUT } else if self.insts[ix].state == ST_DESTROYING { LAST_CANCELLED } else if code == 0 { LAST_DONE } else { LAST_CRASHED };
+            println!("[progmgr] {app}: task run {tid} over ({})", ["", "done", "out of time", "crashed", "", "cancelled"][last as usize]);
+            if let Some(s) = self.scheds.iter_mut().find(|s| s.program == app && s.id == tid) {
+                s.last = last;
+            }
+            self.insts[ix].inbox.clear();
+            self.insts[ix].state = ST_STOPPED;
+            self.set_state(entry, ST_STOPPED);
+            return;
+        }
         if self.insts[ix].state == ST_DESTROYING || code == 0 {
             println!("[progmgr] {} ended (exit {code})", self.insts[ix].program);
             self.insts[ix].inbox.clear(); // (intents for an instance that is gone with an intended stop; after a crash they wait for the restart)
@@ -1296,7 +1531,7 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), keys, policy };
+    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // a package pushed from a debugging host (`<id>.dev` beside its copy: user/src/programs.rs, `DevPush`) lasts until the manager starts again: then the installed one is back
     if let Ok(list) = fs::read_dir("/data/programs") {
@@ -1332,6 +1567,7 @@ program!("progmgr", |_c| {
             }
         }
     }
+    m.sched_load();
     println!("[progmgr] ready, {} programs installed", m.programs.len());
     // (a program that needs the display cannot start before the session's console has put the display endpoint into the manager's table, which happens a moment after the
     // manager is up: one that does not start is tried again every second for two minutes)

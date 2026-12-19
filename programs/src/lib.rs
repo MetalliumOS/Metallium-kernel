@@ -53,6 +53,7 @@ pub mod random;
 pub mod rt;
 pub mod services;
 pub mod sync;
+pub mod tasks;
 pub mod thread;
 pub mod time;
 

@@ -357,3 +357,21 @@ fn notifications_intents_and_their_limits() {
     let many: std::string::String = (0..=MAX_HANDLES).map(|i| std::format!("handles = h{i} main\n")).collect();
     assert!(parse_manifest(&std::format!("{base}{many}")).is_err());
 }
+
+#[test]
+fn task_abilities_need_the_permission_and_are_never_first_or_an_intent_target() {
+    let base = "id = sync\nversion = 1\nability = main ui bin/a\n";
+    let ok = parse_manifest(&std::format!("{base}permission = tasks\nability = fetch task bin/b\n")).unwrap();
+    assert!(ok.tasks && ok.has(Permission::Tasks));
+    assert_eq!(ok.ability("fetch").unwrap().kind, Kind::Task);
+    assert_eq!(parse_manifest(&std::format!("{base}ability = fetch task bin/b\n")), Err(Error::BadManifest("a task ability needs permission = tasks")));
+    assert_eq!(parse_manifest("id = sync\nversion = 1\npermission = tasks\nability = fetch task bin/b\n"), Err(Error::BadManifest("the first ability cannot be a task")));
+    assert_eq!(parse_manifest(&std::format!("{base}permission = tasks\nability = fetch task bin/b\nhandles = go fetch\n")), Err(Error::BadManifest("an intent cannot go to a task ability")));
+    // the permission alone is fine (a program may schedule nothing yet); the run limit defaults to the longest and can only be shorter
+    assert_eq!(parse_manifest(&std::format!("{base}permission = tasks\n")).unwrap().task_seconds, MAX_TASK_SECONDS);
+    assert_eq!(parse_manifest(&std::format!("{base}permission = tasks\ntask_seconds = 2\n")).unwrap().task_seconds, 2);
+    assert!(parse_manifest(&std::format!("{base}permission = tasks\ntask_seconds = 31\n")).is_err());
+    assert_eq!(parse_manifest(&std::format!("{base}task_seconds = 5\n")), Err(Error::BadManifest("task_seconds needs permission = tasks")));
+    assert_eq!(ok.task_seconds, MAX_TASK_SECONDS);
+    assert_eq!(parse_manifest(base).unwrap().task_seconds, 0);
+}

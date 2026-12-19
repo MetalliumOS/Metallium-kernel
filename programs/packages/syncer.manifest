@@ -1,0 +1,10 @@
+id = syncer
+name = Background tasks (sample)
+version = 1.0.0
+heap_pages = 64
+permission = files
+permission = tasks
+task_seconds = 2
+ability = main ui bin/syncer
+ability = fetch task bin/syncjob
+ability = slow task bin/syncjob
