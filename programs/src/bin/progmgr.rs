@@ -9,6 +9,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use metallium_programs::ability::*;
 use metallium_programs::msg::*;
 use metallium_programs::tasks::*;
+use metallium_programs::resources::{OP_LOCALE_SET, RES_SLOT};
+use metallium_map::l10n;
 use metallium_programs::ipc::{self, Endpoint};
 use metallium_programs::process::{Child, Command};
 use metallium_programs::*;
@@ -132,6 +134,17 @@ struct Notif {
 
 const BLOCKED_PATH: &str = "/data/notifications.blocked";
 
+/// The user's languages (`l10n.rs`): comma-separated locale tags, most wanted first. `en` when the file is missing or not valid.
+const LOCALE_PATH: &str = "/data/locale";
+
+/// The resource bundle of a program that runs (`resources.rs`): one shared, read-only object for all its instances, freed when the last one ends.
+struct Bundle {
+    program: String,
+    slot: u64,
+    base: *mut u8,
+    len: usize,
+}
+
 /// A scheduled run of a task ability (`tasks.rs`).
 struct Sched {
     program: String,
@@ -202,6 +215,10 @@ struct Mgr {
     /// The background tasks' schedules, and the schedule id the next start of a task ability is for.
     scheds: Vec<Sched>,
     next_task: Option<u8>,
+    /// The user's languages, the sequence number every bundle's header carries for them, and the bundles of the programs that run.
+    locales: String,
+    lseq: u32,
+    bundles: Vec<Bundle>,
     keys: Vec<TrustedKey>,
     policy: Policy,
 }
@@ -436,6 +453,7 @@ impl Mgr {
             let f = pkg.file(&a.entry).ok_or(E_FAILED)?;
             (f.as_ptr() as usize - bytes.as_ptr() as usize, f.len())
         };
+        let bundle = self.bundle_for(&id, &pkg);
         drop(pkg);
         bytes.truncate(start + len);
         bytes.drain(..start);
@@ -513,6 +531,13 @@ impl Mgr {
         match cmd.spawn() {
             Ok(c) => {
                 println!("[progmgr] {id}/{} started as task {}", a.name, c.id());
+                if let Some(b) = bundle {
+                    // its resources and the user's languages, map only, in the slot the SDK looks in (a start fills only slots 0 to 7)
+                    let r = svc(CAP_GRANT, b, c.id() as u64, 8, RES_SLOT + 1, 0)[0] as i64;
+                    if r < 0 {
+                        println!("[progmgr] {id}: resource bundle not given ({r})");
+                    }
+                }
                 if (m.desktop && shell) || ((m.launcher || m.lockscreen) && display) {
                     // the compositor gives the desktop role (taskbar, Start menu, the shell requests) or the launcher role (the home screen) only on the manager's word
                     let role: u64 = if m.desktop { 1 } else if m.launcher { 2 } else { 3 };
@@ -847,6 +872,82 @@ impl Mgr {
             OP_TASK_RUN => [self.run_task(&id, ab, 0, now), 0, 0],
             _ => [E_REFUSED, 0, 0],
         }
+    }
+
+    // ---- resources and localisation (resources.rs, l10n.rs) ----
+
+    /// The slot of the program's resource bundle, made from its package now if it has none: its `res/` files and the user's languages. `None` if it
+    /// could not be made (no memory): the program then runs with its keys as text and no assets.
+    fn bundle_for(&mut self, id: &str, pkg: &Package) -> Option<u64> {
+        if let Some(b) = self.bundles.iter().find(|b| b.program == id) {
+            return Some(b.slot);
+        }
+        let files: Vec<(&str, &[u8])> = pkg.files().iter().filter_map(|f| f.path.strip_prefix("res/").map(|r| (r, f.data))).collect();
+        let len = l10n::bundle_len(&files);
+        let pages = len.div_ceil(4096) as u64;
+        let slot = shm_create(pages);
+        let base = if slot >= 0 { map_anywhere(slot as u64, true) } else { slot };
+        if base < 0 {
+            if slot >= 0 {
+                let _ = revoke_self(slot as u64);
+            }
+            println!("[progmgr] {id}: no resource bundle ({len} bytes: {base})");
+            return None;
+        }
+        // SAFETY: `base` maps the `pages` pages just made (zeroed, writable, ours); `len` fits in them.
+        let buf = unsafe { core::slice::from_raw_parts_mut(base as usize as *mut u8, len) };
+        l10n::build_bundle(buf, &files, &pkg.manifest.default_locale, &self.locales);
+        l10n::write_locales(buf, &self.locales, self.lseq);
+        self.bundles.push(Bundle { program: id.into(), slot: slot as u64, base: base as usize as *mut u8, len });
+        Some(slot as u64)
+    }
+
+    /// Free the bundles of programs that no longer run (revoking the creator's capability ends the object and every mapping of it).
+    fn drop_bundles(&mut self) {
+        let mut i = 0;
+        while i < self.bundles.len() {
+            let p = &self.bundles[i].program;
+            if self.insts.iter().any(|x| x.program == *p && self.running(x)) {
+                i += 1;
+            } else {
+                let _ = revoke_self(self.bundles[i].slot);
+                self.bundles.remove(i);
+            }
+        }
+    }
+
+    /// The user chose other languages (a shell client: Settings): kept on the data partition, written into every bundle (a seqlock), and every running
+    /// ability is woken to see it (`on_locale_changed`).
+    fn set_locales(&mut self, sender: u64) -> [u64; 3] {
+        let Some(pos) = self.drafts.iter().position(|d| d.0 == sender) else { return [E_INVALID, 0, 0] };
+        let (_, d) = self.drafts.remove(pos);
+        let list = d.text(F_DATA);
+        if !l10n::locales_ok(&list) {
+            return [E_INVALID, 0, 0];
+        }
+        if fs::write(LOCALE_PATH, list.as_bytes()).is_err() {
+            return [E_FAILED, 0, 0];
+        }
+        self.locales = list;
+        self.lseq = self.lseq.wrapping_add(2);
+        for b in &self.bundles {
+            // SAFETY: `base` maps at least `len` bytes of the bundle, which only the manager writes; the sequence word is 4-aligned at the start of the page.
+            let seq = unsafe { &*(b.base.add(l10n::B_SEQ) as *const AtomicU32) };
+            seq.store(self.lseq.wrapping_sub(1), Ordering::Release); // (odd: being written)
+            // SAFETY: as above.
+            let buf = unsafe { core::slice::from_raw_parts_mut(b.base, b.len) };
+            l10n::write_locales(buf, &self.locales, self.lseq.wrapping_sub(1));
+            seq.store(self.lseq, Ordering::Release);
+        }
+        for ix in 0..self.insts.len() {
+            if self.insts[ix].child.is_some() {
+                let seq = self.word(self.insts[ix].entry, O_SEQ);
+                seq.fetch_add(1, Ordering::Release);
+                thread::wake_word(seq, 8);
+            }
+        }
+        println!("[progmgr] languages: {}", self.locales);
+        [OK, 0, 0]
     }
 
     // ---- background tasks (tasks.rs) ----
@@ -1357,6 +1458,7 @@ impl Mgr {
             OP_NOTIF_DISMISS => self.notify_dismiss(w, false),
             OP_NOTIF_TAP => self.notify_dismiss(w, true),
             OP_NOTIF_BLOCK => self.notify_block(w),
+            OP_LOCALE_SET => self.set_locales(sender),
             _ => [E_REFUSED, 0, 0],
         }
     }
@@ -1421,6 +1523,9 @@ impl Mgr {
 
     fn supervise(&mut self, now: u64) {
         self.run_tasks(now);
+        if !self.bundles.is_empty() {
+            self.drop_bundles();
+        }
         let mut i = 0;
         while i < self.role_wait.len() {
             let (task, at, role) = self.role_wait[i];
@@ -1531,7 +1636,7 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, keys, policy };
+    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // a package pushed from a debugging host (`<id>.dev` beside its copy: user/src/programs.rs, `DevPush`) lasts until the manager starts again: then the installed one is back
     if let Ok(list) = fs::read_dir("/data/programs") {
@@ -1597,7 +1702,7 @@ program!("progmgr", |_c| {
         loop {
             match CTL.try_recv() {
                 Ok(Some(r)) => {
-                    let rep = if matches!(r.words[0] & 0xFF, OP_MSG_BEGIN | OP_MSG_PART | OP_INTENT_SEND | OP_NOTIF_DISMISS | OP_NOTIF_TAP | OP_NOTIF_BLOCK) { m.shell_call(r.sender, r.words) } else { m.control(r.words, now) };
+                    let rep = if matches!(r.words[0] & 0xFF, OP_MSG_BEGIN | OP_MSG_PART | OP_INTENT_SEND | OP_NOTIF_DISMISS | OP_NOTIF_TAP | OP_NOTIF_BLOCK | OP_LOCALE_SET) { m.shell_call(r.sender, r.words) } else { m.control(r.words, now) };
                     if r.is_call {
                         let _ = ipc::reply(rep);
                     }

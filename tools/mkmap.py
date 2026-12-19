@@ -96,6 +96,14 @@ def package(pid: str):
         if not os.path.exists(pie) and EXTRA:
             pie = os.path.join(EXTRA, "bin", prog + ".pie")
         files.append((path, open(pie, "rb").read()))
+    # resources: the files of packages/<id>.res/ go into the package under res/ (strings, translations, assets: libs/metallium-map/src/l10n.rs)
+    for base in (os.path.join(ROOT, "programs", "packages", pid + ".res"), os.path.join(EXTRA, "packages", pid + ".res") if EXTRA else None):
+        if base and os.path.isdir(base):
+            for d, _, names in sorted(os.walk(base)):
+                for n in sorted(names):
+                    full = os.path.join(d, n)
+                    files.append(("res/" + os.path.relpath(full, base).replace(os.sep, "/"), open(full, "rb").read()))
+            break
     signer = None if pid == "nosign" else load_key("rogue" if pid == "rogue" else "dev")
     img = build(manifest, files, signer)
     if pid == "corrupt":

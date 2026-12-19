@@ -50,6 +50,7 @@ pub mod net;
 pub mod tls;
 pub mod process;
 pub mod random;
+pub mod resources;
 pub mod rt;
 pub mod services;
 pub mod sync;

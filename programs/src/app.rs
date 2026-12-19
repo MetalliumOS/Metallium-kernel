@@ -9,6 +9,7 @@
 //! * [`AppContext::storage`]: named byte blobs in the application's private directory (`/data`, which is the application's own: the manager's file session is scoped to it);
 //! * [`AppContext::services`]: the capability-aware service registry (connect to a declared service, offer a declared one, reconnect after the provider restarts);
 //! * [`AppContext::preferences`]: small text settings kept in one of those blobs;
+//! * [`AppContext::resources`]: the package's strings for the user's languages, plural forms, numbers and assets (`resources.rs`), with `on_locale_changed` when the languages change;
 //! * [`AppContext::save_state`] / [`AppContext::restored_state`]: two words that the manager keeps for the next instance after a crash;
 //! * state restoration (versioned, checksummed, at most [`STATE_MAX`] bytes; [`AppContext::checkpoint`] writes it at once, [`AppContext::start`] says whether this start follows a crash): an application that implements `save_state` / `restore_state` gets its bytes written to the storage when it goes to the background, is suspended or ends, and
 //!   handed back after the next `on_create` (also after a crash that came after one of those points).
@@ -192,12 +193,13 @@ pub struct AppContext {
     start: Cell<Start>,
     checkpoint_wanted: Cell<bool>,
     last_state_crc: Cell<Option<u32>>,
+    res: core::cell::RefCell<crate::resources::Cache>,
 }
 
 impl AppContext {
     #[doc(hidden)]
     pub fn new(name: &str, entry: u64) -> AppContext {
-        AppContext { id: Identity { name: String::from(name), entry }, state: Cell::new(State::Created), restored: Cell::new(None), start: Cell::new(Start::Fresh), checkpoint_wanted: Cell::new(false), last_state_crc: Cell::new(None) }
+        AppContext { id: Identity { name: String::from(name), entry }, state: Cell::new(State::Created), restored: Cell::new(None), start: Cell::new(Start::Fresh), checkpoint_wanted: Cell::new(false), last_state_crc: Cell::new(None), res: core::cell::RefCell::new(crate::resources::Cache::default()) }
     }
     pub fn identity(&self) -> &Identity {
         &self.id
@@ -226,6 +228,10 @@ impl AppContext {
     /// Intents (`intents.rs`): send one to another program the manifest says this application may send it to.
     pub fn intents(&self) -> crate::intents::Intents {
         crate::intents::Intents(())
+    }
+    /// Resources and localisation (`resources.rs`): strings for the user's languages, plural forms, numbers, the package's assets.
+    pub fn resources(&self) -> crate::resources::Resources<'_> {
+        crate::resources::Resources { cache: &self.res }
     }
     /// Background tasks (`tasks.rs`): have one of this program's task abilities run on a schedule (the manifest must say `permission = tasks`).
     pub fn tasks(&self) -> crate::tasks::Tasks {
@@ -330,6 +336,8 @@ pub trait UIAbility {
     fn on_tick(&mut self, _ctx: &AppContext) {}
     /// An intent for this application (its manifest says `handles = ACTION ability`): see `intents.rs`.
     fn on_intent(&mut self, _ctx: &AppContext, _intent: &crate::intents::Intent) {}
+    /// The user changed the languages: look the shown text up again (`ctx.resources()` already answers for the new ones).
+    fn on_locale_changed(&mut self, _ctx: &AppContext) {}
     fn tick_interval(&self) -> u64 {
         10
     }
@@ -362,6 +370,8 @@ pub trait ServiceAbility {
     fn on_tick(&mut self, _ctx: &AppContext) {}
     /// As `UIAbility::on_intent`.
     fn on_intent(&mut self, _ctx: &AppContext, _intent: &crate::intents::Intent) {}
+    /// As `UIAbility::on_locale_changed`.
+    fn on_locale_changed(&mut self, _ctx: &AppContext) {}
     fn tick_interval(&self) -> u64 {
         10
     }
@@ -452,6 +462,10 @@ impl<A: UIAbility> Ability for UiAdapter<A> {
         self.app.on_intent(&self.ctx, &intent);
         self.flush_checkpoint();
     }
+    fn on_locale_changed(&mut self) {
+        self.app.on_locale_changed(&self.ctx);
+        self.flush_checkpoint();
+    }
     fn tick_interval(&self) -> u64 {
         self.app.tick_interval()
     }
@@ -488,6 +502,10 @@ impl<A: ServiceAbility> Ability for ServiceAdapter<A> {
     }
     fn on_intent(&mut self, intent: crate::intents::Intent) {
         self.app.on_intent(&self.ctx, &intent);
+        self.flush_checkpoint();
+    }
+    fn on_locale_changed(&mut self) {
+        self.app.on_locale_changed(&self.ctx);
         self.flush_checkpoint();
     }
     fn tick_interval(&self) -> u64 {

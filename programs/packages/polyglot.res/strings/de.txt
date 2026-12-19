@@ -1,0 +1,4 @@
+hello = Hallo
+bye = Tschüss
+files.one = {n} Datei
+files.other = {n} Dateien

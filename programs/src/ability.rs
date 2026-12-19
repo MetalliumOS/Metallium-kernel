@@ -53,6 +53,8 @@ pub trait Ability {
     fn on_tick(&mut self) {}
     /// An intent for this ability (`intents.rs`): the manager put it in the mailbox and woke the ability; it is acknowledged when this returns.
     fn on_intent(&mut self, _intent: crate::intents::Intent) {}
+    /// The user changed the languages (`resources.rs`): text shown from now on should be looked up again.
+    fn on_locale_changed(&mut self) {}
     fn tick_interval(&self) -> u64 {
         10
     }
@@ -93,6 +95,7 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
     // SAFETY: as above: O_SAVED0/O_SAVED1 (8 and 16) are 8-aligned offsets inside this 32-byte entry of the mapped page, read-only here; progmgr wrote them before releasing O_RESTORED, which was just Acquire-loaded.
     let restored = (word(O_RESTORED).load(Ordering::Acquire) != 0).then(|| unsafe { (*(e.add(O_SAVED0) as *const u64), *(e.add(O_SAVED1) as *const u64)) });
     crate::async_rt::set_wake_also(seq);
+    let mut locale_seq = crate::resources::locale_seq();
     a.on_create(restored);
     let mut shown = 0u32;
     let mut suspended = false;
@@ -132,6 +135,20 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
                 }
             }
             _ => {}
+        }
+        // the user's languages changed (the manager rewrote them in the bundle and woke us): told once, when they are stable again
+        if !suspended {
+            if let Some(ls) = crate::resources::locale_seq() {
+                if ls & 1 == 0 && Some(ls) != locale_seq {
+                    // (the bundle arriving after the start is not a change)
+                    let first = locale_seq.is_none();
+                    locale_seq = Some(ls);
+                    if !first {
+                        a.on_locale_changed();
+                        continue;
+                    }
+                }
+            }
         }
         // an intent in the mailbox: handled here, then acknowledged so the next one can follow
         let c = intent_counter.load(Ordering::Acquire);

@@ -1,0 +1,3 @@
+files.one = {n} файл
+files.few = {n} файла
+files.many = {n} файлов

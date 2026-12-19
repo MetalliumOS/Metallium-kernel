@@ -1,0 +1,7 @@
+id = polyglot
+name = Languages (sample)
+version = 1.0.0
+heap_pages = 64
+default_locale = en
+permission = files
+ability = main ui bin/polyglot

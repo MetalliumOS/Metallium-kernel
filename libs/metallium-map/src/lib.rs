@@ -85,6 +85,8 @@ pub enum Error {
     MissingEntry,
     NotElf,
     BadSignatureBlock,
+    /// The `res/` files are too large, a strings file does not parse, or a path names a bad locale (`l10n.rs`).
+    BadResource(&'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +210,8 @@ pub struct Manifest {
     pub sends: Vec<String>,
     /// `permission = tasks`: its task abilities may be scheduled.
     pub tasks: bool,
+    /// The language of the package's default strings (`res/strings.txt`): `default_locale`, `en` when not said.
+    pub default_locale: String,
     /// With `tasks`: how long one run of a task ability may last, in seconds (`task_seconds`, 1..=`MAX_TASK_SECONDS`, the default); 0 without `tasks`.
     pub task_seconds: u8,
     pub abilities: Vec<Ability>,
@@ -278,6 +282,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
         handles: Vec::new(),
         sends: Vec::new(),
         tasks: false,
+        default_locale: String::from("en"),
         task_seconds: 0,
         abilities: Vec::new(),
     };
@@ -338,6 +343,12 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
                     return Err(bad("spawn_pages out of range"));
                 }
                 spawn_pages = Some(n);
+            }
+            "default_locale" => {
+                if !l10n::locale_ok(v) {
+                    return Err(bad("bad default_locale"));
+                }
+                m.default_locale = v.into();
             }
             "task_seconds" => {
                 let n: u8 = v.parse().map_err(|_| bad("bad task_seconds"))?;
@@ -604,6 +615,7 @@ impl<'a> Package<'a> {
         if at != table.len() {
             return Err(Error::BadTable);
         }
+        l10n::check_resources(files.iter().map(|f| (f.path, f.data))).map_err(Error::BadResource)?;
         for a in &manifest.abilities {
             let f = files.iter().find(|f| f.path == a.entry).ok_or(Error::MissingEntry)?;
             if f.data.len() < 64 || f.data[..4] != *b"\x7fELF" {
@@ -758,6 +770,8 @@ pub fn check(pkg: &Package, keys: &[TrustedKey], policy: &Policy) -> Result<Trus
         None => Err(TrustError::Unsigned),
     }
 }
+
+pub mod l10n;
 
 #[cfg(test)]
 mod tests;

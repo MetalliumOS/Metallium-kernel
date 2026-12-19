@@ -1,0 +1,3 @@
+id = badres
+version = 1.0.0
+ability = main ui bin/polyglot

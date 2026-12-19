@@ -134,6 +134,20 @@ Sample and tests: `syncer` (a UI ability that schedules, and the task abilities 
 
 Not done yet: conditions on a run (network, charging, idle), batching runs to save power, a window of tolerance for the due time, and a Settings page for the switch.
 
+## Resources and localisation (`programs/src/resources.rs`, `libs/metallium-map/src/l10n.rs`, in `progmgr`; runtime phase 4)
+
+**In the package.** Everything under `res/` is a resource (at most 256 KiB together; bigger data can live elsewhere in the package, it is just not handed over this way). `res/strings.txt` holds the default strings, in the language the manifest names with `default_locale` (default `en`); `res/strings/<locale>.txt` holds a translation; `res/l10n/<locale>/<path>` is a translated version of the asset `res/<path>`. Strings files are `key = value` lines (keys `[a-z0-9_.-]`, `#` starts a comment only at the start of a line, escapes `\n`, `\t`, `\\`, `\s`), placeholders are `{name}`, plural forms are `key.one`, `key.few`, `key.many`, `key.other` (and `zero`, `two`). A locale is a tag like `de`, `de-CH`, `zh-Hant-TW`. A package whose strings do not parse, or that names a locale badly, is refused at install (`BadResource`). `tools/mkmap.py` packs `programs/packages/<id>.res/` as `res/`.
+
+**The bundle.** When the manager starts a program it makes one shared memory object for it (shared by all its instances, freed when the last one ends): a header with the user's languages and the package's default language, then a table of its resources and their bytes. It is granted right after the start, map-only, into slot 28 (a start can fill only slots 0 to 7, all taken); the SDK maps it on first use and reads strings and assets in place.
+
+**Lookup.** `ctx.resources()`: `string(key)` (the key itself when missing), `get(key)`, `format(key, &[("name", "Ana")])`, `plural(key, n)` (the category by the CLDR rules of the language the string is written in, `{n}` written as the user's locale writes numbers), `number(value, decimals)`, `asset(path)`, `locales()`, `locale()`. The user's list `de-CH,fr` becomes the chain `de-CH`, `de`, `fr`, then the defaults. Plural rules cover English-like languages, French and Portuguese, the East Slavic and Western Balkan languages, Polish, Czech and Slovak, Arabic and the languages without plural forms; number separators cover the common locales (`de-CH` writes `1’234’567.5`).
+
+**The user's languages.** Kept in `/data/locale` (`en` when missing). A shell client sets them with `BEGIN`, the list in the data field and `LOCALE_SET` (45, control endpoint; 14 when the list is not valid; `resources::set_locales_through`, `prog locale de-CH,fr`). The manager rewrites the header of every bundle under a seqlock and wakes every running ability; the ability runtime notices the new sequence number and calls `on_locale_changed` (UIAbility and ServiceAbility).
+
+Sample and tests: `polyglot` (strings in English, German, Swiss German, French and Russian, a translated asset) and the fixture `badres`; `progctl` checks the refused package, the default strings, the switch to `de-CH,fr` with the fallback chain, Russian plural forms, and that an invalid list is refused; the host tests of `metallium-map` cover tags, chains, the strings format, plural rules, numbers and the bundle.
+
+Not done yet: dates and times, right-to-left layout, the system's own strings (SystemUI, Settings), a language page in Settings, resources for screen densities.
+
 ## Supervision
 The manager polls its children once per tick. An ability that ends with a non-zero code (a fault, a panic, killed by its
 limit) is restarted a tick later; `on_create` gets the two words the previous instance passed to `ability::save` (kept

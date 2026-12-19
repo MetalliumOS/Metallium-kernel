@@ -150,6 +150,23 @@ program!("progctl", |c| {
                     }
                 }
             }
+            "locale" => {
+                if id.is_empty() {
+                    println!("languages: {}", fs::read_to_string("/data/locale").map(|t| String::from(t.trim())).unwrap_or_else(|_| String::from("en (not set)")));
+                    0
+                } else {
+                    match metallium_programs::resources::set_locales_through(0, id) {
+                        Ok(()) => {
+                            println!("languages: {id}");
+                            0
+                        }
+                        Err(e) => {
+                            println!("locale: refused ({e}): give locale tags, most wanted first, comma separated (de-CH,fr,en)");
+                            e
+                        }
+                    }
+                }
+            }
             "install" if need_id(id) => say("install", ask(OP_INSTALL, 0, id)[0]),
             "uninstall" | "remove" if need_id(id) => say("uninstall", ask(OP_UNINSTALL, 0, id)[0]),
             "start" if need_id(id) => {
@@ -197,6 +214,7 @@ program!("progctl", |c| {
             _ => {
                 println!("usage: prog list | available | install ID | uninstall ID (or remove ID)");
                 println!("       prog start ID | stop ID | foreground ID | background ID | state ID | info ID");
+                println!("       prog locale [TAGS]   (the user's languages, most wanted first: de-CH,fr,en)");
                 2
             }
         };
@@ -204,7 +222,7 @@ program!("progctl", |c| {
 
     // The data partition outlives a boot (and `make test` boots several times on one disk image): start from nothing, and
     // leave nothing (the programs are uninstalled at the end, which removes their directories).
-    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc", "inbox", "intsend", "badmsg", "notifier", "shadecheck", "syncer"];
+    let ids = ["counter", "crasher", "hog", "probefs", "probenofs", "probespawn", "probespawnall", "fsa", "fsb", "fsq", "notes", "ticker", "eventer", "echod", "echoc", "badsvc", "inbox", "intsend", "badmsg", "notifier", "shadecheck", "syncer", "polyglot"];
     for id in ids {
         ask(OP_STOP, 0, id);
     }
@@ -524,6 +542,35 @@ program!("progctl", |c| {
     until(400, || runs() == "3 0");
     ask(OP_STOP, 0, "syncer");
     until(300, || !state("syncer", 0).running && !state("syncer", 1).running && !state("syncer", 2).running);
+    // ---- resources and localisation (programs/src/resources.rs, metallium_map::l10n): strings, plurals, numbers and assets for the user's languages ----
+    use metallium_programs::resources as rs;
+    let before_locales = fs::read_to_string("/data/locale").ok();
+    let out = || fs::read_to_string("/data/programdata/polyglot/out.txt").unwrap_or_default();
+    let line = |k: &str| out().lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('=')).map(String::from)).unwrap_or_default();
+    check("a package whose strings file does not parse is refused at install", ask(OP_INSTALL, 0, "badres")[0] == 2 && !listed("badres"), "");
+    let en_set = rs::set_locales_through(0, "en").is_ok();
+    ask(OP_START, 0, "polyglot");
+    let en = "locale=en\nhello=Hello\nbye=Goodbye\nonly_fr=only_fr\ngreet=Hi Ana!\nf1=1 file\nf3=3 files\nf5=5 files\nf21=21 files\nf1234=1,234 files\nnum=1,234,567.5\nflag=EN\nmissing=no.such\nchanges=0\n";
+    let got_en = until(400, || out() == en);
+    check("resources: an application reads its default strings, a filled placeholder, plural forms, a number and an asset from the bundle the manager gave it; a missing key shows as itself", en_set && got_en, &alloc::format!("({:?})", out()));
+    let set = rs::set_locales_through(0, "de-CH,fr").is_ok();
+    let de = "locale=de-CH\nhello=Gr\u{fc}ezi\nbye=Tsch\u{fc}ss\nonly_fr=Bonjour seulement\ngreet=Hi Ana!\nf1=1 Datei\nf3=3 Dateien\nf5=5 Dateien\nf21=21 Dateien\nf1234=1\u{2019}234 Dateien\nnum=1\u{2019}234\u{2019}567.5\nflag=DE\nmissing=no.such\nchanges=1\n";
+    let got_de = until(400, || out() == de);
+    check("... when the user changes the languages the running application is told (on_locale_changed) and looks up along the chain: de-CH, then de, then fr, then the defaults; numbers and the translated asset follow", set && got_de, &alloc::format!("({:?})", out()));
+    let ru_set = rs::set_locales_through(0, "ru").is_ok();
+    let got_ru = until(400, || line("changes") == "2");
+    check("... plural forms follow each language's rules (Russian: one, few, many)", ru_set && got_ru && line("f1") == "1 \u{444}\u{430}\u{439}\u{43b}" && line("f3") == "3 \u{444}\u{430}\u{439}\u{43b}\u{430}" && line("f5") == "5 \u{444}\u{430}\u{439}\u{43b}\u{43e}\u{432}" && line("f21") == "21 \u{444}\u{430}\u{439}\u{43b}" && line("hello") == "Hello" && line("flag") == "EN", &alloc::format!("({:?})", out()));
+    // a list that is not valid, sent raw past the SDK's own check, is refused by the manager and changes nothing
+    use metallium_programs::msg::{OP_MSG_BEGIN, OP_MSG_PART, F_DATA};
+    let (a, b) = pack("de_CH");
+    let raw = { call(0, [OP_MSG_BEGIN, 0, 0]); call(0, [OP_MSG_PART | F_DATA << 8, a, b]); call(0, [rs::OP_LOCALE_SET, 0, 0]).1[0] };
+    check("... a language list that is not valid is refused and nothing changes", raw == 14 && fs::read_to_string("/data/locale").unwrap_or_default() == "ru" && { sleep(30); line("changes") == "2" }, &alloc::format!("({raw})"));
+    ask(OP_STOP, 0, "polyglot");
+    until(300, || !state("polyglot", 0).running);
+    let _ = rs::set_locales_through(0, before_locales.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("en"));
+    if before_locales.is_none() {
+        let _ = fs::remove_file("/data/locale");
+    }
     check("uninstalling a program drops its schedules, kept ones too", ask(OP_UNINSTALL, 0, "syncer")[0] == 0 && task_list("syncer").is_empty() && !fs::read_to_string("/data/tasks.sched").unwrap_or_default().contains("syncer "), "");
     // leave the disk as found: the programs and their data go
     for id in ids {

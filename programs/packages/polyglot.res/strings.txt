@@ -1,0 +1,6 @@
+# the default strings (English: the manifest's default_locale)
+hello = Hello
+bye = Goodbye
+greet = Hi {name}!
+files.one = {n} file
+files.other = {n} files

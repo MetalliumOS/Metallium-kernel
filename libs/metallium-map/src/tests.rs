@@ -132,7 +132,7 @@ fn package_rules() {
 #[test]
 fn package_size_grows_with_trust() {
     let e = elf();
-    let big = |n: usize| build(MANIFEST, &[("bin/counter", &e), ("bin/sync", &e), ("res/data", &vec![7u8; n])]);
+    let big = |n: usize| build(MANIFEST, &[("bin/counter", &e), ("bin/sync", &e), ("data/blob", &vec![7u8; n])]);
     // an unsigned package (developer mode, and it asks for it) may be 4 MiB, not more
     let under = big(MAX_PACKAGE_UNSIGNED - 4096);
     let p = Package::parse(&under).unwrap();
@@ -374,4 +374,89 @@ fn task_abilities_need_the_permission_and_are_never_first_or_an_intent_target() 
     assert_eq!(parse_manifest(&std::format!("{base}task_seconds = 5\n")), Err(Error::BadManifest("task_seconds needs permission = tasks")));
     assert_eq!(ok.task_seconds, MAX_TASK_SECONDS);
     assert_eq!(parse_manifest(base).unwrap().task_seconds, 0);
+}
+
+#[test]
+fn locales_and_chains() {
+    use crate::l10n::*;
+    for ok in ["de", "de-CH", "zh-Hant-TW", "gsw"] {
+        assert!(locale_ok(ok), "{ok}");
+    }
+    for bad in ["", "d", "DE", "de_CH", "de-", "de-C", "toolong-x", "de-CH!", "abcd"] {
+        assert!(!locale_ok(bad), "{bad}");
+    }
+    assert!(locales_ok("de-CH,fr") && !locales_ok("de-CH,") && !locales_ok(""));
+    assert_eq!(chain("de-CH,fr,de"), ["de-CH", "de", "fr"]);
+    assert_eq!(chain("zh-Hant-TW"), ["zh-Hant-TW", "zh-Hant", "zh"]);
+}
+
+#[test]
+fn strings_files() {
+    use crate::l10n::*;
+    let s = parse_strings("# comment\n\nhello = Grüezi\nfiles.one = {n} Datei # not a comment\nlead = \\sspace\\nnext\\\\\n".as_bytes()).unwrap();
+    assert_eq!(s[0], ("hello".into(), "Grüezi".into()));
+    assert_eq!(s[1].1, "{n} Datei # not a comment");
+    assert_eq!(s[2].1, " space\nnext\\");
+    assert_eq!(parse_strings(b"no equals"), Err("a strings line without ="));
+    assert_eq!(parse_strings(b"Bad = x"), Err("a bad string key"));
+    assert_eq!(parse_strings(b"a = 1\na = 2"), Err("a string key twice"));
+    assert_eq!(parse_strings(b"a = \\q"), Err("a bad escape in a string"));
+    assert_eq!(parse_strings(b"a = \xff"), Err("a strings file is not UTF-8"));
+    assert_eq!(fill("{n} of {total}, {unknown} {", &[("n", "3"), ("total", "5")]), "3 of 5, {unknown} {");
+}
+
+#[test]
+fn plural_rules() {
+    use crate::l10n::plural;
+    assert_eq!([0, 1, 2].map(|n| plural("en", n)), ["other", "one", "other"]);
+    assert_eq!([0, 1, 2].map(|n| plural("fr-CA", n)), ["one", "one", "other"]);
+    assert_eq!([1, 3, 5, 11, 21, 22, 25, 112].map(|n| plural("ru", n)), ["one", "few", "many", "many", "one", "few", "many", "many"]);
+    assert_eq!([1, 2, 5, 12, 22].map(|n| plural("pl", n)), ["one", "few", "many", "many", "few"]);
+    assert_eq!([1, 3, 5].map(|n| plural("cs", n)), ["one", "few", "other"]);
+    assert_eq!([0, 1, 2, 5, 11, 100].map(|n| plural("ar", n)), ["zero", "one", "two", "few", "many", "other"]);
+    assert_eq!(plural("ja", 1), "other");
+}
+
+#[test]
+fn numbers() {
+    use crate::l10n::format_fixed;
+    assert_eq!(format_fixed("en", 12345675, 1), "1,234,567.5");
+    assert_eq!(format_fixed("de", -12345675, 1), "-1.234.567,5");
+    assert_eq!(format_fixed("de-CH", 12345675, 1), "1\u{2019}234\u{2019}567.5");
+    assert_eq!(format_fixed("fr", 1000, 0), "1\u{202F}000");
+    assert_eq!(format_fixed("en", 5, 2), "0.05");
+    assert_eq!(format_fixed("en", 999, 0), "999");
+}
+
+#[test]
+fn resources_in_packages_and_bundles() {
+    use crate::l10n::*;
+    let e = elf();
+    let m = "id = poly\nversion = 1\ndefault_locale = en\nability = main ui bin/a\n";
+    let good = build(m, &[("bin/a", &e), ("res/strings.txt", b"hello = Hello\n"), ("res/strings/de.txt", b"hello = Hallo\n"), ("res/l10n/de/flag.txt", b"DE"), ("res/flag.txt", b"EN")]);
+    let p = Package::parse(&good).unwrap();
+    assert_eq!(p.manifest.default_locale, "en");
+    assert_eq!(Package::parse(&build(m, &[("bin/a", &e), ("res/strings/de.txt", b"hello Hallo")])).unwrap_err(), Error::BadResource("a strings line without ="));
+    assert_eq!(Package::parse(&build(m, &[("bin/a", &e), ("res/strings/DE.txt", b"")])).unwrap_err(), Error::BadResource("a translation named with a bad locale"));
+    assert_eq!(Package::parse(&build(m, &[("bin/a", &e), ("res/strings/de.json", b"")])).unwrap_err(), Error::BadResource("a file in res/strings that is not <locale>.txt"));
+    let big = std::vec![0u8; MAX_RESOURCE_BYTES + 1];
+    assert_eq!(Package::parse(&build(m, &[("bin/a", &e), ("res/big.bin", &big)])).unwrap_err(), Error::BadResource("the resources are larger than 256 KiB"));
+    assert!(parse_manifest("id = a\nversion = 1\ndefault_locale = EN\nability = main ui bin/a\n").is_err());
+    // the bundle the manager makes from it
+    let files: Vec<(&str, &[u8])> = p.files().iter().filter_map(|f| f.path.strip_prefix("res/").map(|r| (r, f.data))).collect();
+    let mut buf = std::vec![0u8; bundle_len(&files)];
+    build_bundle(&mut buf, &files, "en-GB", "de-CH,fr");
+    let b = Bundle::parse(&buf).unwrap();
+    assert_eq!(b.default_locale(), "en-GB");
+    assert_eq!(b.len(), 4);
+    let c = chain("de-CH,fr");
+    assert_eq!(find_asset(&b, &c, "flag.txt"), Some(&b"DE"[..]));
+    assert_eq!(find_asset(&b, &chain("fr"), "flag.txt"), Some(&b"EN"[..]));
+    let t = tables(&b, &c);
+    assert_eq!(t.len(), 2);
+    assert_eq!((t[0].0.as_deref(), t[0].1[0].1.as_str(), t[1].0.as_deref()), (Some("de"), "Hallo", None));
+    assert_eq!(&buf[B_LOCALES..B_LOCALES + 8], b"de-CH,fr");
+    buf[B_TABLE] = 0xFF; // (an entry pointing outside)
+    buf[B_TABLE + 1] = 0xFF;
+    assert!(Bundle::parse(&buf).is_none());
 }
