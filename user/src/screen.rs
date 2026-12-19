@@ -90,8 +90,9 @@ fn session_display(w2: u64) -> u64 {
     display
 }
 
-/// The window service before anybody is logged in (`metallium_desktop_login`, docs/DESKTOP-INTERFACE.md, *Logging in*): its lock screen is the login screen. Only in the
-/// interactive boot, with a session service. Returns only where it cannot log anybody in (a locked volume, no account yet): the greeter does it then.
+/// The window service before anybody is logged in (`metallium_desktop_login`, docs/DESKTOP-INTERFACE.md, *Logging in*): its lock screen is the login screen, and it
+/// has the screen from then on (a locked volume's passphrase, a damaged volume, the first account: all its own). Only in the interactive boot, with a session
+/// service; elsewhere it returns at once and the greeter (or the built-in prompt) runs as before.
 #[cfg(desktop)]
 pub fn desktop_login() {
     let interactive = sysinfo(2)[1] != 0 && matches!(sysinfo(2)[3], 0 | 16);
@@ -101,7 +102,7 @@ pub fn desktop_login() {
     }
     println!("[console] the window service logs the user in");
     metallium_desktop_boot::metallium_desktop_login(1, 4, 2, FB_VA, crate::greeter::SL_STORE, sessions, wait_session);
-    println!("[console] the window service cannot log anybody in here (a locked volume, or no account yet): the greeter does");
+    println!("[console] the window service has no login screen here: the greeter does");
 }
 #[cfg(not(desktop))]
 pub fn desktop_login() {}

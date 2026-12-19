@@ -48,9 +48,11 @@ pub fn metallium_desktop_login(gpu: u64, input: u64, framebuffer: u64, fb_handle
 ```
 
 In the interactive boot, with a session service, the screen task calls it first, before the greeter (`screen::desktop_login`). `store` and `sessions` are the data store's and the
-session service's endpoints, as a greeter has them (`docs/GREETER-INTERFACE.md`). The desktop returns `false` at once, having started nothing, where it cannot log anybody in
-(a data volume that is locked or damaged, no account yet): the greeter runs then, as before, and the console later calls `metallium_desktop_run`. Otherwise it shows its login
-screen and logs the user in with the session service (`BEGIN` with the login action, then the passphrase; the screen task is the one that logged the session in, as with a
+session service's endpoints, as a greeter has them (`docs/GREETER-INTERFACE.md`). From then on the desktop has the screen whatever the data volume is: a locked
+volume's passphrase is its to ask for (`LFS_UNLOCK` to `store`; the session service is a program, which starts only once the volume is open, so it must not be called
+before), a damaged one it says is damaged and goes no further, and with no account yet it makes the first (the administrator) itself. There is no greeter behind it in the
+interactive boot. It returns `false` at once, having started nothing, only where `sessions` is 0 (the conductor's test modes): the greeter, or the built-in prompt, runs
+then, as before. Otherwise it shows its login screen and logs the user in with the session service (`BEGIN` with the login action, then the passphrase; the screen task is the one that logged the session in, as with a
 greeter). Then it calls `session`, the screen task's: that waits for the conductor to hand the console the session (`INFO_CONSOLE`), makes the session's display endpoint and
 gives its manager a send copy, as for `metallium_desktop_run`, and returns `[display, manager, power, control]` with the same meanings as there. The desktop goes on with them,
 on the same screen, and does not return.

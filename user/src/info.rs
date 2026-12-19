@@ -78,7 +78,7 @@ pub fn info_task() -> ! {
         exit(1)
     }
     let fb = va(FB_VA) as *mut u32;
-    // (a desktop that logs the user in itself: it does not return once somebody has; where it cannot, the greeter below does it)
+    // (a desktop that logs the user in itself, the window service: in the interactive boot it does not return; elsewhere the greeter below does it)
     crate::screen::desktop_login();
     crate::greeter::unlock_screen(fb); // (an encrypted, locked data volume: ask for the passphrase before anything else)
     if sysinfo(2)[3] == 15 {
@@ -126,8 +126,8 @@ pub fn tty_console_task() -> ! {
                     println!("[tty] cannot map the buffer");
                     exit(1)
                 }
-                // the desktop's login screen, as on tty 0 (it does not return once somebody has logged in: the conductor hands this console the session, `INFO_CONSOLE`,
-                // which the desktop's `session` takes); where it cannot, the greeter
+                // the desktop's login screen, as on tty 0 (it does not return: once somebody has logged in, the conductor hands this console the session, `INFO_CONSOLE`,
+                // which the desktop's `session` takes); without a desktop, the greeter
                 crate::screen::desktop_login();
                 // returns when somebody has logged in; whose session it is, the conductor finds out from the session service (it asks which session this task logged in)
                 crate::greeter::unlock_screen(va(FB_VA) as *mut u32);
