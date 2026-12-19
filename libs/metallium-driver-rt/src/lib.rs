@@ -152,7 +152,7 @@ pub const BIG_HANDLE_LO: usize = 0xA000_0000;
 pub fn is_handle(h: usize) -> bool {
     (HANDLE_LO..HANDLE_HI).contains(&h) || (BIG_HANDLE_LO..0xC000_0000).contains(&h)
 }
-pub const MAX_HANDLES: usize = 24;
+pub const MAX_HANDLES: usize = 48;
 static HANDLES: [core::sync::atomic::AtomicUsize; MAX_HANDLES] = [const { core::sync::atomic::AtomicUsize::new(0) }; MAX_HANDLES];
 static REAL: [core::sync::atomic::AtomicUsize; MAX_HANDLES] = [const { core::sync::atomic::AtomicUsize::new(0) }; MAX_HANDLES];
 
