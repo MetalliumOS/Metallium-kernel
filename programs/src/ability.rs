@@ -140,7 +140,7 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
         if !suspended {
             if let Some(ls) = crate::resources::locale_seq() {
                 if ls & 1 == 0 && Some(ls) != locale_seq {
-                    // (the bundle arriving after the start is not a change)
+                    // (a bundle seen for the first time is not a change: the manager puts it in place before the start, but a program run by hand has none at first)
                     let first = locale_seq.is_none();
                     locale_seq = Some(ls);
                     if !first {

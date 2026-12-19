@@ -112,6 +112,19 @@ multiples of 4096 — and 8 bytes of name), code from the first byte after it (t
 15, delegated capabilities in slots 0–7. With file access: the VFS endpoint in slot 8, the session page (a memory
 capability) in slot 9. Heap: `HEAP_GROW`, window as above, limited by the heap quota in the request.
 
+**Capability slots of a program.** A table has 32 slots. Who fills which:
+
+| slots | filled by |
+|---|---|
+| 0–6 | the parent, through the request's delegation list. For a program the program manager runs: 0 the ability board, 1 the manager's program endpoint, 2 the display, 3 the control endpoint (shell clients), 4 the revoke capability (`admin`) or the notification board (shell clients), 5 the endpoint factory, 6 the spawn capability |
+| 7 | the console (standard streams), by convention, always: a parent that has one passes it here (`programs::process::Command` does) |
+| 8–11 | the kernel: the file session (endpoint, page) and the network session |
+| 12–14, 16–23 | the program's own new capabilities (`SHM_CREATE`, `EP_CREATE`, grants it receives with `dest` 0 go to the first free slot) |
+| 15 | the kernel: the console capability |
+| 24–31 | the parent, before the program's first instruction: a `CAP_GRANT` with a named slot into the embryo between `SPAWN` and `TASK_START` (`Command::give` does this for any slot past 7). For a program the program manager runs: 28 the resource bundle (`programs/src/resources.rs`); the others are free for later runtime services |
+
+The request carries only eight delegations, so slots past 7 are filled by granting into the embryo: it never runs before `TASK_START`, so the program finds them in place as surely as the delegated ones, and if a grant fails the parent condemns the embryo instead of starting it (`metallium_loader::spawn_with`'s `before_start`). New capabilities of the program's own fill from the bottom, so they do not reach 24 in practice; a runtime service that needs a fixed slot takes one of 24–31 and is listed here.
+
 **Argument block.** NUL-terminated strings: the command line (`argv[0]` is the program's name by convention), then an
 empty string, then environment variables `KEY=VALUE`. (So an empty argument cannot be passed.) The shell supplies `PWD`,
 `PATH`, `TERM`, `HOME`. `programs/src/lib.rs` has `Ctx::argc/argv/env`.

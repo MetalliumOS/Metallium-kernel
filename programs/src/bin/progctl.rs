@@ -550,11 +550,11 @@ program!("progctl", |c| {
     check("a package whose strings file does not parse is refused at install", ask(OP_INSTALL, 0, "badres")[0] == 2 && !listed("badres"), "");
     let en_set = rs::set_locales_through(0, "en").is_ok();
     ask(OP_START, 0, "polyglot");
-    let en = "locale=en\nhello=Hello\nbye=Goodbye\nonly_fr=only_fr\ngreet=Hi Ana!\nf1=1 file\nf3=3 files\nf5=5 files\nf21=21 files\nf1234=1,234 files\nnum=1,234,567.5\nflag=EN\nmissing=no.such\nchanges=0\n";
+    let en = "locale=en\nhello=Hello\nbye=Goodbye\nonly_fr=only_fr\ngreet=Hi Ana!\nf1=1 file\nf3=3 files\nf5=5 files\nf21=21 files\nf1234=1,234 files\nnum=1,234,567.5\nflag=EN\nmissing=no.such\nchanges=0\nat_start=1\n";
     let got_en = until(400, || out() == en);
-    check("resources: an application reads its default strings, a filled placeholder, plural forms, a number and an asset from the bundle the manager gave it; a missing key shows as itself", en_set && got_en, &alloc::format!("({:?})", out()));
+    check("resources: an application reads its default strings, a filled placeholder, plural forms, a number and an asset from the bundle the manager gave it; a missing key shows as itself; the bundle was in its slot before the program's first instruction (granted into the embryo, slot 28)", en_set && got_en, &alloc::format!("({:?})", out()));
     let set = rs::set_locales_through(0, "de-CH,fr").is_ok();
-    let de = "locale=de-CH\nhello=Gr\u{fc}ezi\nbye=Tsch\u{fc}ss\nonly_fr=Bonjour seulement\ngreet=Hi Ana!\nf1=1 Datei\nf3=3 Dateien\nf5=5 Dateien\nf21=21 Dateien\nf1234=1\u{2019}234 Dateien\nnum=1\u{2019}234\u{2019}567.5\nflag=DE\nmissing=no.such\nchanges=1\n";
+    let de = "locale=de-CH\nhello=Gr\u{fc}ezi\nbye=Tsch\u{fc}ss\nonly_fr=Bonjour seulement\ngreet=Hi Ana!\nf1=1 Datei\nf3=3 Dateien\nf5=5 Dateien\nf21=21 Dateien\nf1234=1\u{2019}234 Dateien\nnum=1\u{2019}234\u{2019}567.5\nflag=DE\nmissing=no.such\nchanges=1\nat_start=1\n";
     let got_de = until(400, || out() == de);
     check("... when the user changes the languages the running application is told (on_locale_changed) and looks up along the chain: de-CH, then de, then fr, then the defaults; numbers and the translated asset follow", set && got_de, &alloc::format!("({:?})", out()));
     let ru_set = rs::set_locales_through(0, "ru").is_ok();

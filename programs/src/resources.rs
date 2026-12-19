@@ -17,8 +17,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use metallium_map::l10n::{self, Bundle};
 
-/// Where a program started by the manager finds its bundle (map, not write). The manager grants it right after the start (a start can only fill slots 0 to 7,
-/// and those are taken, 7 by the console), so it may arrive a moment after the program's first instruction: a lookup before then finds nothing and the next one tries again.
+/// Where a program started by the manager finds its bundle (map, not write): one of the slots the runtime fills before a program's first instruction (24 to 31,
+/// docs/ABI.md). A program started some other way has nothing there; a lookup then finds nothing (and the next one looks again, which costs one system call).
 pub const RES_SLOT: u64 = 28;
 /// A shell client sets the user's languages (control endpoint): `BEGIN`, the comma-separated list in the data field, then `w0 = 45`. Answers 14 for a list that is not valid.
 pub const OP_LOCALE_SET: u64 = 45;

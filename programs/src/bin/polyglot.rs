@@ -8,9 +8,10 @@ use metallium_programs::*;
 
 // Sample "polyglot": looks up its strings, plural forms, a number and a translated asset for the user's languages (resources.rs) and writes them to
 // /data/out.txt, one `name=value` a line, when it starts and every time the user changes the languages (`on_locale_changed`, counted in `changes`).
-#[derive(Default)]
+// `at_start` says whether the bundle was already in its slot when the program's own code first ran (the manager puts it there before the start).
 struct Polyglot {
     changes: u32,
+    at_start: bool,
 }
 
 impl Polyglot {
@@ -30,6 +31,7 @@ impl Polyglot {
         put("flag", core::str::from_utf8(r.asset("flag.txt").unwrap_or(b"none")).unwrap_or("?"));
         put("missing", &r.string("no.such"));
         put("changes", &format!("{}", self.changes));
+        put("at_start", if self.at_start { "1" } else { "0" });
         let _ = fs::write("/data/out.txt", out.as_bytes());
     }
 }
@@ -44,4 +46,5 @@ impl UIAbility for Polyglot {
     }
 }
 
-metallium_app!(Polyglot);
+// (built before the ability runtime does anything: the first look at the slot is this one)
+metallium_app!(Polyglot, |_c| Polyglot { changes: 0, at_start: svc(38 /* SHM_INFO */, resources::RES_SLOT, 0, 0, 0, 0)[0] as i64 > 0 });

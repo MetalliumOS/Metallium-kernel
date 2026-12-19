@@ -514,6 +514,9 @@ impl Mgr {
             cmd.give(FACTORY as u8, FACTORY_PROGRAM_SLOT, R_EP_CREATE);
         }
         cmd.give(self.board_slot as u8, BOARD_SLOT as u8, 8 /* map, not write */).give(self.program_ep.0 as u8, PROGRAM_EP_SLOT as u8, 1 /* send */);
+        if let Some(b) = bundle {
+            cmd.give(b as u8, RES_SLOT as u8, 8 /* map, not write */); // (its resources and the user's languages: in place before its first instruction)
+        }
         if display {
             cmd.give(DISPLAY.0 as u8, DISPLAY_SLOT, 1 /* send */);
         }
@@ -531,13 +534,6 @@ impl Mgr {
         match cmd.spawn() {
             Ok(c) => {
                 println!("[progmgr] {id}/{} started as task {}", a.name, c.id());
-                if let Some(b) = bundle {
-                    // its resources and the user's languages, map only, in the slot the SDK looks in (a start fills only slots 0 to 7)
-                    let r = svc(CAP_GRANT, b, c.id() as u64, 8, RES_SLOT + 1, 0)[0] as i64;
-                    if r < 0 {
-                        println!("[progmgr] {id}: resource bundle not given ({r})");
-                    }
-                }
                 if (m.desktop && shell) || ((m.launcher || m.lockscreen) && display) {
                     // the compositor gives the desktop role (taskbar, Start menu, the shell requests) or the launcher role (the home screen) only on the manager's word
                     let role: u64 = if m.desktop { 1 } else if m.launcher { 2 } else { 3 };

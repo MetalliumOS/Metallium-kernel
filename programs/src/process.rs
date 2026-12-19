@@ -69,6 +69,11 @@ pub struct Command {
     quota: u64,
 }
 
+/// Whether a child slot may be named in `give`: the spawn request's 0 to 7, or a slot the kernel does not fill itself (not 8 to 11, not 15), below 32.
+pub fn give_slot_ok(slot: u8) -> bool {
+    (slot as usize) < 32 && !(8..=11).contains(&slot) && slot != 15
+}
+
 pub struct Child {
     id: i64,
 }
@@ -157,7 +162,10 @@ impl Command {
         self
     }
 
-    /// Give the child a copy of the capability in my slot `mine` as its slot `theirs` (0..7), rights ANDed with `mask`.
+    /// Give the child a copy of the capability in my slot `mine` as its slot `theirs`, rights ANDed with `mask`. Slots 0 to 7 travel in the spawn request; any
+    /// other slot up to 31 is granted into the new program after it is loaded and *before its first instruction* (it never runs without it; if the grant fails
+    /// the start fails). The kernel's own slots cannot be named: 8 to 11 (file and network sessions) and 15 (the console capability); `spawn` refuses them
+    /// (`InvalidInput`). See docs/ABI.md, "Capability slots of a program".
     pub fn give(&mut self, mine: u8, theirs: u8, mask: u16) -> &mut Command {
         self.give.push((mine, theirs, mask));
         self
@@ -259,6 +267,9 @@ impl Command {
         if block.len() > 1024 {
             return Err(Error::new(ErrorKind::InvalidInput));
         }
+        if self.give.iter().any(|&(_, theirs, _)| !give_slot_ok(theirs)) {
+            return Err(Error::new(ErrorKind::InvalidInput));
+        }
         let slot = SPAWN_SLOT.load(Ordering::Relaxed);
         // what the child asks for, then less if the parent may not hand it out
         for (fs, net) in [(self.files, self.net), (self.files, false), (false, false)] {
@@ -269,16 +280,28 @@ impl Command {
             // confined parent never hands out an unconfined file session, and an unconfined one leaves the child unconfined
             let scope = self.scope.clone().or_else(|| Some(String::from("/data"))).filter(|_| fs);
             let quota = self.quota;
+            let mut grant_err: Option<i64> = None;
+            let late: Vec<(u8, u8, u16)> = self.give.iter().copied().filter(|&(_, theirs, _)| theirs >= 8).collect();
             let mut hook = |tid: u64| -> i64 {
-                match &scope {
-                    Some(dir) => match crate::fs::scope_with_quota(tid, dir, quota) {
-                        Ok(()) => 0,
-                        Err(_) => -5,
-                    },
-                    None => 0,
+                if let Some(dir) = &scope {
+                    if crate::fs::scope_with_quota(tid, dir, quota).is_err() {
+                        return -5;
+                    }
                 }
+                // the capabilities for slots past the request's eight: into the embryo, in the slot named, before it runs
+                for &(mine, theirs, mask) in &late {
+                    let r = crate::svc(crate::CAP_GRANT, mine as u64, tid, mask as u64, theirs as u64 + 1, 0)[0] as i64;
+                    if r < 0 {
+                        grant_err = Some(r);
+                        return r;
+                    }
+                }
+                0
             };
             let id = metallium_loader::spawn_with(|i, a1, a2, a3, a4| crate::svc(i, a1, a2, a3, a4, 0)[0], slot, &mut rq, &image, &mut hook);
+            if let Some(e) = grant_err {
+                return Err(Error::from_kernel(e)); // (not a missing right to hand out files or network: trying with less would not help)
+            }
             match id {
                 id if id > 0 => return Ok(Child { id }),
                 -1 if fs || net => continue, // not allowed to hand out file or network access: try with less
