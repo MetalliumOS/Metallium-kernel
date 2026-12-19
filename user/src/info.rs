@@ -126,6 +126,9 @@ pub fn tty_console_task() -> ! {
                     println!("[tty] cannot map the buffer");
                     exit(1)
                 }
+                // the desktop's login screen, as on tty 0 (it does not return once somebody has logged in: the conductor hands this console the session, `INFO_CONSOLE`,
+                // which the desktop's `session` takes); where it cannot, the greeter
+                crate::screen::desktop_login();
                 // returns when somebody has logged in; whose session it is, the conductor finds out from the session service (it asks which session this task logged in)
                 crate::greeter::unlock_screen(va(FB_VA) as *mut u32);
             }

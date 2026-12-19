@@ -55,6 +55,11 @@ greeter). Then it calls `session`, the screen task's: that waits for the conduct
 gives its manager a send copy, as for `metallium_desktop_run`, and returns `[display, manager, power, control]` with the same meanings as there. The desktop goes on with them,
 on the same screen, and does not return.
 
+The consoles of the other ttys (role 22) call it too, when the conductor asks them for a login screen (`INFO_GREETER`): each user's session has a tty of its own, with the same
+window service and lock screen on that tty's buffer (drawn by the CPU: only tty 0 has the second buffer the GPU's scenes need). Switch user, on the lock and login screens
+where somebody has a session, is the input driver's `INPUT_SWITCH`: the next tty comes to the front, the one left stays locked behind it. The session service lets a user have
+one session; a login of somebody who has one is answered "logged in already".
+
 Notes for a desktop's author:
 - The screen task is a boot task: the kernel refuses fixed mapping addresses. A crate that has its own copy of `metallium-driver-rt` (the usual case)
   must call `metallium_driver_rt::auto_maps()` first, because that copy has its own statics.
