@@ -10,7 +10,7 @@ use crate::*;
 /// The screen task's capability slots (`kernel/src/task.rs`): the display driver, the keyboard driver, the data store's endpoint.
 const SL_GPU: u64 = 1;
 const SL_KBD: u64 = 4;
-const SL_STORE: u64 = 30;
+pub const SL_STORE: u64 = 30;
 /// The session service's endpoint (the screen task has a send right to it; nothing receives until a session service runs: one is started in the interactive boot and in `opt/metallium/only=14` (`make greeter-test`),
 /// so only there is the slot passed on: a call on an endpoint nobody receives on would wait for ever; 0 tells a greeter there is no service).
 const SL_SESSIONS: u64 = 29;
@@ -46,6 +46,17 @@ pub fn logout() -> bool {
         ACTIVE_ID.store(0, Relaxed);
     }
     ok
+}
+
+/// Remember whose session has the screen (the newest, `ACTIVE`): the window service's login screen logged somebody in. False if nobody is.
+pub fn note_active() -> bool {
+    use core::sync::atomic::Ordering::Relaxed;
+    let Some((id, name)) = ask_active() else { return false };
+    ACTIVE_NAME[0].store(name[0], Relaxed);
+    ACTIVE_NAME[1].store(name[1], Relaxed);
+    ACTIVE_ID.store(id, Relaxed);
+    println!("[greeter] session {id} has the screen (logged in at the window service's login screen)");
+    true
 }
 
 /// Ask the session service whose session is the newest (`ACTIVE`, programs/src/bin/sessiond.rs): `(id, name words)`, or `None` if nobody is logged in.

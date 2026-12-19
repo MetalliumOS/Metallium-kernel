@@ -78,6 +78,8 @@ pub fn info_task() -> ! {
         exit(1)
     }
     let fb = va(FB_VA) as *mut u32;
+    // (a desktop that logs the user in itself: it does not return once somebody has; where it cannot, the greeter below does it)
+    crate::screen::desktop_login();
     crate::greeter::unlock_screen(fb); // (an encrypted, locked data volume: ask for the passphrase before anything else)
     if sysinfo(2)[3] == 15 {
         // (`make tty-test`: a task that is neither the input driver nor the conductor may not switch the screen)

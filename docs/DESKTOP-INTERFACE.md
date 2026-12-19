@@ -38,6 +38,23 @@ none of the desktop's types:
 
 If there is no display endpoint (no program manager) the console runs instead.
 
+### Logging in (2026-12-19)
+
+A desktop may also log the user in itself, so the login screen and the lock screen are one (Metallium-window-service's lock screen is drawn by the window service,
+`metallium-lock`). Its crate then exports a second function as well:
+
+```rust
+pub fn metallium_desktop_login(gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, store: u64, sessions: u64, session: fn() -> [u64; 4]) -> bool
+```
+
+In the interactive boot, with a session service, the screen task calls it first, before the greeter (`screen::desktop_login`). `store` and `sessions` are the data store's and the
+session service's endpoints, as a greeter has them (`docs/GREETER-INTERFACE.md`). The desktop returns `false` at once, having started nothing, where it cannot log anybody in
+(a data volume that is locked or damaged, no account yet): the greeter runs then, as before, and the console later calls `metallium_desktop_run`. Otherwise it shows its login
+screen and logs the user in with the session service (`BEGIN` with the login action, then the passphrase; the screen task is the one that logged the session in, as with a
+greeter). Then it calls `session`, the screen task's: that waits for the conductor to hand the console the session (`INFO_CONSOLE`), makes the session's display endpoint and
+gives its manager a send copy, as for `metallium_desktop_run`, and returns `[display, manager, power, control]` with the same meanings as there. The desktop goes on with them,
+on the same screen, and does not return.
+
 Notes for a desktop's author:
 - The screen task is a boot task: the kernel refuses fixed mapping addresses. A crate that has its own copy of `metallium-driver-rt` (the usual case)
   must call `metallium_driver_rt::auto_maps()` first, because that copy has its own statics.

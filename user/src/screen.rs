@@ -58,16 +58,7 @@ const MANAGER_DISPLAY_SLOT: u64 = 3;
 #[cfg(desktop)]
 /// Runs the desktop, if the image has one; true when it came back because the user logged out of it (the session is ended here). A desktop that never returns is fine too.
 fn desktop(ctl: u64, w2: u64) -> bool {
-    let mut display = w2 & 0xFF;
-    // bit 24 of `w2`: the sessions are on, so this console makes its own display endpoint and gives its session's program manager a send copy in the slot it keeps it in
-    // (the manager has none yet: `sessiond` does not give it the shared one). A boot task may grant to anyone; it holds an endpoint factory in slot 9.
-    if (w2 >> 24) & 1 != 0 {
-        let manager = (w2 >> 8) & 0xFF;
-        let ep = svc(27, 9, 0, 0, 0, 0)[0] as i64; // EP_CREATE
-        let granted = ep > 0 && manager != 0 && svc(5, ep as u64, manager, 0b101, MANAGER_DISPLAY_SLOT + 1, 0)[0] as i64 >= 0;
-        println!("[console] own display endpoint {ep}, send copy to the manager task {manager} in its slot {MANAGER_DISPLAY_SLOT}: {granted}");
-        display = if granted { ep as u64 } else { 0 };
-    }
+    let display = session_display(w2);
     if display != 0 {
         println!("[console] handing the screen to the desktop");
         #[allow(unreachable_code)]
@@ -80,6 +71,64 @@ fn desktop(ctl: u64, w2: u64) -> bool {
         }
     }
     false
+}
+
+/// The display endpoint a session's desktop serves: `w2`'s slot, or (bit 24: the sessions are on) one this console makes now, a send copy of which goes to the session's
+/// program manager in the slot it keeps it in. 0 if there is none.
+#[cfg(desktop)]
+fn session_display(w2: u64) -> u64 {
+    let mut display = w2 & 0xFF;
+    // bit 24 of `w2`: the sessions are on, so this console makes its own display endpoint and gives its session's program manager a send copy in the slot it keeps it in
+    // (the manager has none yet: `sessiond` does not give it the shared one). A boot task may grant to anyone; it holds an endpoint factory in slot 9.
+    if (w2 >> 24) & 1 != 0 {
+        let manager = (w2 >> 8) & 0xFF;
+        let ep = svc(27, 9, 0, 0, 0, 0)[0] as i64; // EP_CREATE
+        let granted = ep > 0 && manager != 0 && svc(5, ep as u64, manager, 0b101, MANAGER_DISPLAY_SLOT + 1, 0)[0] as i64 >= 0;
+        println!("[console] own display endpoint {ep}, send copy to the manager task {manager} in its slot {MANAGER_DISPLAY_SLOT}: {granted}");
+        display = if granted { ep as u64 } else { 0 };
+    }
+    display
+}
+
+/// The window service before anybody is logged in (`metallium_desktop_login`, docs/DESKTOP-INTERFACE.md, *Logging in*): its lock screen is the login screen. Only in the
+/// interactive boot, with a session service. Returns only where it cannot log anybody in (a locked volume, no account yet): the greeter does it then.
+#[cfg(desktop)]
+pub fn desktop_login() {
+    let interactive = sysinfo(2)[1] != 0 && matches!(sysinfo(2)[3], 0 | 16);
+    let sessions = crate::greeter::sessions_slot();
+    if !interactive || sessions == 0 {
+        return;
+    }
+    println!("[console] the window service logs the user in");
+    metallium_desktop_boot::metallium_desktop_login(1, 4, 2, FB_VA, crate::greeter::SL_STORE, sessions, wait_session);
+    println!("[console] the window service cannot log anybody in here (a locked volume, or no account yet): the greeter does");
+}
+#[cfg(not(desktop))]
+pub fn desktop_login() {}
+
+/// For the window service, once somebody logged in at its login screen: wait for the conductor to hand this console the session (`INFO_CONSOLE`, as `info_task` does), and
+/// give the desktop what it needs: `[display endpoint, program manager, power right, control endpoint]`.
+#[cfg(desktop)]
+fn wait_session() -> [u64; 4] {
+    loop {
+        let m = recv(0);
+        match m.w[0] {
+            crate::info::INFO_CONSOLE => {
+                reply([0, 0, 0]);
+                crate::greeter::note_active();
+                let (ctl, w2) = (m.w[1], m.w[2]);
+                let display = session_display(w2);
+                println!("[console] the session has the screen: display endpoint {display}");
+                return [display, (w2 >> 8) & 0xFF, (w2 >> 16) & 0xFF, ctl];
+            }
+            crate::info::INFO_START | crate::info::INFO_CARD => {
+                reply([0, 0, 0]);
+            }
+            _ => {
+                reply([1, 0, 0]);
+            }
+        }
+    }
 }
 #[cfg(not(desktop))]
 fn desktop(_ctl: u64, _w2: u64) -> bool {
