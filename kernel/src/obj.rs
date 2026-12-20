@@ -270,8 +270,10 @@ pub fn gpu_present() -> bool {
     get(OBJ_GPU_MMIO).is_some()
 }
 
+/// Whether there is a network service: the ring `netd` shares with its driver exists (made with a virtio-net device, or by the platform for a driver of its
+/// own, such as a phone's Wi-Fi).
 pub fn net_present() -> bool {
-    get(OBJ_NET_MMIO).is_some()
+    get(OBJ_NET_RING).is_some()
 }
 
 #[allow(dead_code)] // (the device table asks `devices::present` now; a platform may still call this)

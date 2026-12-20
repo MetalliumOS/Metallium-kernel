@@ -486,9 +486,12 @@ pub fn spawn(parent: usize, spawn_rights: Rights, req_va: usize) -> Result<usize
     if flags & FLAG_FS != 0 && spawn_rights & R_SPAWN_FS == 0 {
         return Err(E_PERM);
     }
-    if flags & FLAG_NET != 0 && (spawn_rights & R_SPAWN_NET == 0 || !crate::obj::net_present()) {
+    if flags & FLAG_NET != 0 && spawn_rights & R_SPAWN_NET == 0 {
         return Err(E_PERM);
     }
+    // (network on a machine without a network service: the program starts without a session, and its network calls fail as they would with the
+    // service gone; a phone without its Wi-Fi still opens Settings)
+    let flags = if crate::obj::net_present() { flags } else { flags & !FLAG_NET };
     let class = match u32_at(24) {
         0 => Class::Interactive,
         1 => Class::Background,
