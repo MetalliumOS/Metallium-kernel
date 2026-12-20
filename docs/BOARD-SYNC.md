@@ -114,7 +114,7 @@ endpoint is 35. The OnePlus 6T's first client is its audio service.
 
 Three changes a board must follow (the ROCK 3C one is done, `ec86dab`'s successor): `platform::coproc_start` takes the caller's role first (`coproc_start(role, id)`) and the syscall now lets roles 12
 (the display driver) and 20 (the audio service) ask, the platform deciding who may start which; there is a new hook `platform::iommu_setup(device, op) -> i64` for `IOMMU_SETUP` (syscall 55, role 12
-only; a board with nothing to set up returns `E_NOSYS`); and `obj::PLATFORM_EXT_FIRST` (64 ids, `PLATFORM_EXT_COUNT`) gives boards a second range of object numbers beside 52..=63.
+only; a board with nothing to set up returns `E_NOSYS`); and `obj::PLATFORM_EXT_FIRST` (96 ids, `PLATFORM_EXT_COUNT`) gives boards a second range of object numbers beside 52..=63.
 `FIRST_DYNAMIC` moved up by 64, so a board that named an object by a literal past 583 has to look again (none does). `metallium-driver-rt` has `iommu_setup`.
 
 ## 2026-12-14: `proto::input::VIBRATE` (op 78)
