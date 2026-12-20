@@ -1598,13 +1598,13 @@ pub fn tests() {
     // ---- Rust's std (the port in Metallium-std; in the image only when its toolchain was there to build it) ------------------------
     if stdcheck.len() >= 32 {
         let frames0 = sysinfo(0)[3];
-        let r = Req::new().args(b"stdcheck\0one\0two\0\0K=V\0").heap(3000).threads(8);
+        let r = Req::new().args(b"stdcheck\0one\0two\0\0K=V\0STDCHECK_FILES=1\0").heap(3000).threads(8).fs();
         // (shown as it comes, and stopped after a minute: a std that hangs shows where, and the suite goes on)
         let (code, out, err) = run_with_console_opts(r, &stdcheck, b"first\nsecond\n", true, 6000);
         let (outs, errs) = (String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned());
         println!("[client] std port output: {outs:?}");
         println!("[client] std port errors: {errs:?}");
-        println!("[client] TEST a program written against Rust's std runs (heap, collections, arguments, environment, streams, clocks, threads, locks, channels, thread-locals; exit {code}): {}",
+        println!("[client] TEST a program written against Rust's std runs (heap, collections, arguments, environment, streams, clocks, threads, locks, channels, thread-locals, files; exit {code}): {}",
             verdict(code == 0 && outs.contains("stdcheck: all sections ok") && errs.contains("stdcheck: to standard error")));
         sleep(30);
         let frames1 = sysinfo(0)[3];
