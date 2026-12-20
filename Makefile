@@ -153,6 +153,8 @@ FP_TARGET := aarch64-unknown-none
 # the std port (Metallium-std) and the programs of it that go into the image
 STD_DIR ?= ../Metallium-std
 STD_PROGRAMS := stdcheck stdnet stdchild
+# C programs (Metallium-std's libc/tests/<name>.c)
+C_PROGRAMS := ccheck cnet
 # (applications, in Metallium-std's apps/: a program and a package manifest each)
 STD_APPS := stdapp
 # the desktop's programs (bin names in its `os/` workspace) built for hardware floating point; the others stay soft-float
@@ -174,6 +176,11 @@ programs:
 	  (cd $(STD_DIR)/programs && ../scripts/cargo-metallium.sh build --release) && \
 	  for a in $(STD_PROGRAMS); do cp $(STD_DIR)/programs/target/aarch64-unknown-metallium/release/$$a programs/build/$$a.pie; done; \
 	else echo "programs: no std programs (needs $(STD_DIR) and its metallium toolchain)"; fi
+	# C programs: picolibc over the std port's POSIX layer (Metallium-std's libc/; needs aarch64-linux-gnu-gcc, meson and ninja besides the toolchain)
+	if [ -d $(STD_DIR)/libc ] && rustup toolchain list | grep -q '^metallium' && command -v aarch64-linux-gnu-gcc >/dev/null && command -v meson >/dev/null; then \
+	  bash $(STD_DIR)/libc/build-libc.sh && \
+	  for a in $(C_PROGRAMS); do $(STD_DIR)/libc/mcc $(STD_DIR)/libc/tests/$$a.c -o programs/build/$$a.pie; done; \
+	else echo "programs: no C programs (needs $(STD_DIR)/libc, its toolchain, aarch64-linux-gnu-gcc and meson)"; fi
 
 disk: programs
 	python3 tools/mkdisk.py $(DISK)

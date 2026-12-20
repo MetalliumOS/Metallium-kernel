@@ -810,6 +810,7 @@ pub fn tests() {
     let threads = load("threads");
     let stdtest = load("stdtest");
     let stdcheck = load("stdcheck");
+    let ccheck = load("ccheck");
     let have = [&hello, &crash, &ping, &memp, &burn, &spawner, &cat, &fswrite, &ls, &fdprobe, &kv, &kvc, &blocker, &argdump, &upper].iter().all(|p| p.len() >= 32 && p[..4] == [0x7F, b'E', b'L', b'F']);
     println!("[client] TEST the programs are in the system image as position-independent ELF files (hello {} B, sleeper {} B, spawner {} B): {}", hello.len(), sleeper.len(), spawner.len(), verdict(have));
     if !have {
@@ -1613,6 +1614,23 @@ pub fn tests() {
         println!("[client] std port: no stdcheck in the image (Metallium-std's toolchain was not installed when it was built)");
     }
 
+    // ---- C (picolibc over the std port's POSIX layer: Metallium-std's libc/) ----------------------------------------------------
+    if ccheck.len() >= 32 {
+        let frames0 = sysinfo(0)[3];
+        let r = Req::new().args(b"ccheck\0one\0two\0\0K=V\0").heap(3000).threads(8).fs().budget(3000);
+        let (code, out, err) = run_with_console_opts(r, &ccheck, b"", true, 6000);
+        let (outs, errs) = (String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned());
+        println!("[client] C program output: {outs:?}");
+        println!("[client] C program errors: {errs:?}");
+        println!("[client] TEST a C program runs on picolibc (formatting, strings, math, memory, files, directories, environment, setjmp, clocks, atexit, threads and locks; exit {code}): {}",
+            verdict(code == 0 && outs.contains("ccheck: C library ok (3 arguments)")));
+        sleep(30);
+        let frames1 = sysinfo(0)[3];
+        println!("[client] TEST the C program left no memory behind (frames {frames0} -> {frames1}): {}", verdict(frames1 + 64 >= frames0));
+    } else {
+        println!("[client] C: no ccheck in the image (Metallium-std's libc was not built)");
+    }
+
     // ---- many at once ------------------------------------------------------------------------------------------------------
     let t0 = counter();
     let kids: Vec<i64> = (0..8).map(|i| Req::new().arg(20 + i).go(&burn)).collect();
@@ -1688,6 +1706,7 @@ pub fn net_tests() {
     let fetch = v.read_file("/system/bin/fetch").unwrap_or_default();
     let tlstest = v.read_file("/system/bin/tlstest").unwrap_or_default();
     let stdnet = v.read_file("/system/bin/stdnet").unwrap_or_default();
+    let cnet = v.read_file("/system/bin/cnet").unwrap_or_default();
     let frames0 = sysinfo(0)[3];
     let nodes0 = sysinfo(1)[5];
     let run = |mode: u64| -> (i64, String, String) {
@@ -1728,6 +1747,17 @@ pub fn net_tests() {
                     verdict(code == 0 && o.contains("stdnet: all ok")));
             } else {
                 println!("[client] net: std port: no stdnet in the image (Metallium-std not built)");
+            }
+            // a C program (picolibc and the POSIX layer over std: Metallium-std's libc/): sockets, poll, threads
+            if cnet.len() >= 32 {
+                let r = Req::new().net().threads(8).heap(3000).args(b"cnet\0");
+                let (code, out, err) = run_with_console_opts(r, &cnet, b"", true, 9000);
+                let (o, e) = (String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned());
+                println!("[client] net: cnet errors {e:?}");
+                println!("[client] TEST net: a C program's sockets work: names, TCP with timeouts and nonblocking, poll and select, UDP, a listener the host connects to (exit {code}): {}",
+                    verdict(code == 0 && o.contains("cnet: sockets ok")));
+            } else {
+                println!("[client] net: C: no cnet in the image (Metallium-std's libc was not built)");
             }
         }
     }
