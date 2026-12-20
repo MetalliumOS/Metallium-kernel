@@ -460,6 +460,8 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
             // the right to unlock the encrypted data volume (the desktop's lock screen, or the plain prompt, asks for the passphrase and sends it here; the store accepts only the lock's calls from a task that
             // has no file page of its own, so this is no access to the files)
             install(t, tid, 30, Kind::Endpoint, ipc::EP_LFS, R_SEND);
+            // memory control, to push the pages of apps that have been out of sight into the compressed swap store (the window service decides which: it knows what is on the screen)
+            install(t, tid, 31, Kind::MemCtl, 0, R_MEM_STATS | R_MEM_SWAP);
             if sessions_in_boot() {
                 install(t, tid, 29, Kind::Endpoint, ipc::EP_SESSIONS, R_SEND); // (the desktop's login screen logs users in through it; only where the conductor starts a session service)
             }

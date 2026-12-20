@@ -34,7 +34,24 @@ const VERIFY_STORE: bool = false;
 const POOL_BYTES: usize = crate::platform::SWAP_POOL_BYTES;
 pub const NSLOTS: usize = crate::platform::SWAP_SLOTS;
 
-static POOL: Global<[u8; POOL_BYTES]> = Global::new([0; POOL_BYTES]);
+/// The store's pool: frames taken from the allocator at boot (`init`), not a static array: the kernel image's room (its bss) is a few MiB, the ramdisk sits just above it.
+static POOL: Global<Option<&'static mut [u8]>> = Global::new(None);
+static POOL_LEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Take the pool's frames (the platform's size, or the largest half of it that RAM has in one piece), before anything else fragments memory.
+pub fn init() {
+    let mut want = POOL_BYTES;
+    while want >= 1 << 20 {
+        if let Some(pa) = mem::alloc_contig(want / PAGE, mem::OWNER_KERNEL) {
+            *POOL.get() = Some(crate::frame::phys::arena(pa, want));
+            POOL_LEN.store(want, Ordering::Relaxed);
+            crate::kprintln!("[swap] a compressed store of {} MiB ({} pages at most)", want >> 20, NSLOTS);
+            return;
+        }
+        want /= 2;
+    }
+    panic!("no room for the swap store");
+}
 static SLOTS: Global<[Slot; NSLOTS]> = Global::new([Slot::EMPTY; NSLOTS]);
 static WS: Global<PageWorkspace> = Global::new(PageWorkspace::new());
 static STORE: SpinLock<Option<Zram<'static>>> = SpinLock::new(None);
@@ -48,8 +65,8 @@ static AGED: AtomicU64 = AtomicU64::new(0);
 static TOUCHED: AtomicU64 = AtomicU64::new(0);
 
 /// The size of the compressed store (a build-time capacity of the platform: the memory daemon scales its policy to it).
-pub const fn pool_bytes() -> usize {
-    POOL_BYTES
+pub fn pool_bytes() -> usize {
+    POOL_LEN.load(Ordering::Relaxed)
 }
 
 fn with_store<R>(f: impl FnOnce(&mut Zram<'static>) -> R) -> R {
@@ -57,7 +74,7 @@ fn with_store<R>(f: impl FnOnce(&mut Zram<'static>) -> R) -> R {
     let z = g.get_or_insert_with(|| {
         // (runs once, under the lock: the arenas belong to the store for good)
         Zram::with_zstd(
-            POOL.take().expect("swap pool taken twice"),
+            POOL.get().take().expect("the swap pool was not made at boot"),
             SLOTS.take().expect("swap slots taken twice"),
             WS.take().expect("swap workspace taken twice"),
         )
@@ -174,6 +191,9 @@ fn try_evict(frame: usize, tid: usize, va: usize, f: Filter) -> Tried {
 
 /// One pass of the clock over the frames: evict up to `budget` pages. Returns (pages evicted, frames looked at).
 pub fn evict(budget: usize, f: Filter) -> (usize, usize) {
+    if let Some(t) = f.only {
+        return evict_task(t, budget, f);
+    }
     let n = mem::total_frames();
     let (mut done, mut looked, mut aged) = (0, 0, false);
     let mut hand = HAND.load(Ordering::Relaxed);
@@ -197,6 +217,44 @@ pub fn evict(budget: usize, f: Filter) -> (usize, usize) {
     HAND.store(hand, Ordering::Relaxed);
     if aged {
         mmu::flush_tlb(); // cached descriptors still say "accessed": drop them so the next touch faults
+    }
+    (done, looked)
+}
+
+/// `evict` for one task's pages: through its own list of frames (a few thousand), not a sweep of all of RAM (over a million frames on a phone, each under the
+/// allocator's lock: a call that found nothing to take held up the whole machine for a long moment).
+fn evict_task(t: usize, budget: usize, f: Filter) -> (usize, usize) {
+    if t >= task::limit() {
+        return (0, 0);
+    }
+    let owner = mem::OWNER_TASK0 + t as mem::Owner;
+    let mut batch = [0usize; 64];
+    let (mut done, mut looked, mut skip, mut aged) = (0, 0, 0, false);
+    'walk: while done < budget {
+        let n = mem::movable_of(owner, skip, &mut batch);
+        if n == 0 {
+            break;
+        }
+        for &frame in &batch[..n] {
+            looked += 1;
+            let (tid, va) = mem::lock().rmap_at(frame);
+            // (an evicted frame leaves the list, so the place to go on from moves only for the ones that stay)
+            match try_evict(frame, tid, va, f) {
+                Tried::Evicted => done += 1,
+                Tried::Aged => {
+                    aged = true;
+                    skip += 1;
+                }
+                Tried::Skipped => skip += 1,
+                Tried::Full => break 'walk,
+            }
+            if done >= budget {
+                break 'walk;
+            }
+        }
+    }
+    if aged {
+        mmu::flush_tlb();
     }
     (done, looked)
 }

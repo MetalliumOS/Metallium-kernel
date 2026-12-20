@@ -373,6 +373,25 @@ pub fn free(pa: usize) {
     m.release(i);
 }
 
+/// Up to `out.len()` of `owner`'s movable frames (their indexes), in the order of its list, after the first `skip` of them: the swap's eviction of one task
+/// walks that task's own frames this way, not all of RAM.
+pub fn movable_of(owner: Owner, skip: usize, out: &mut [usize]) -> usize {
+    let m = lock();
+    let (mut i, mut n, mut seen) = (m.head[owner as usize], 0, 0);
+    while i != NIL && n < out.len() {
+        let k = i as usize;
+        if m.kind[k] == FKind::Movable {
+            if seen >= skip {
+                out[n] = k;
+                n += 1;
+            }
+            seen += 1;
+        }
+        i = m.next[k];
+    }
+    n
+}
+
 /// How many frames `owner` holds.
 pub fn count_owned(owner: Owner) -> usize {
     lock().held[owner as usize] as usize

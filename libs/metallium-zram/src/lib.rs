@@ -1,5 +1,9 @@
 //! ZRAM-style compressed page store. All storage is caller-provided (static
 //! arenas in the kernel), so there is no heap and no runtime allocation.
+//!
+//! The pool is a log: each entry is an 8-byte header (the slot that owns it, its length) and the compressed page, appended at `top`. A page that goes
+//! leaves a hole; when the pool is full, one pass over it slides the live entries together (the header says whose each is, and whether it is still live: the
+//! slot still points at it). Free slots are a list kept in the slots themselves, so a store, a load and a discard cost the same with 200,000 slots as with 20.
 #![forbid(unsafe_code)]
 #![no_std]
 
@@ -20,10 +24,16 @@ pub enum Error {
 
 #[derive(Clone, Copy)]
 pub struct Slot {
+    /// Where the entry's data starts in the pool (just after its header); in a free slot, the next free slot (`NONE` at the end of the list).
     off: u32,
     /// 0 = free. `PAGE` = stored raw (incompressible).
     len: u16,
 }
+
+/// The end of the free list.
+const NONE: u32 = u32::MAX;
+/// An entry's header in the pool: the owning slot (u32), the data length (u16), two bytes of padding.
+const HDR: usize = 8;
 
 impl Slot {
     pub const EMPTY: Slot = Slot { off: 0, len: 0 };
@@ -44,6 +54,9 @@ pub struct Zram<'a> {
     slots: &'a mut [Slot],
     top: usize,
     stored_bytes: usize,
+    /// The first free slot that has been used before, and the first slot that never has (all after it are fresh).
+    free_head: u32,
+    fresh: usize,
     codec: Codec<'a>,
 }
 
@@ -60,10 +73,10 @@ impl<'a> Zram<'a> {
 
     pub fn with_codec(pool: &'a mut [u8], slots: &'a mut [Slot], codec: Codec<'a>) -> Self {
         slots.fill(Slot::EMPTY);
-        Zram { pool, slots, top: 0, stored_bytes: 0, codec }
+        Zram { pool, slots, top: 0, stored_bytes: 0, free_head: NONE, fresh: 0, codec }
     }
 
-    /// Bytes of pool currently holding live compressed data.
+    /// Bytes of pool currently holding live entries (headers included).
     pub fn stored_bytes(&self) -> usize {
         self.stored_bytes
     }
@@ -80,17 +93,30 @@ impl<'a> Zram<'a> {
             _ => PAGE, // incompressible (or encoder overflow): keep raw
         };
         let data: &[u8] = if clen == PAGE { page } else { &tmp[..clen] };
-        let idx = self.slots.iter().position(|s| s.len == 0).ok_or(Error::Full)?;
-        if self.pool.len() - self.top < clen {
+        if self.free_head == NONE && self.fresh >= self.slots.len() {
+            return Err(Error::Full);
+        }
+        if self.pool.len() - self.top < HDR + clen {
             self.compact();
-            if self.pool.len() - self.top < clen {
+            if self.pool.len() - self.top < HDR + clen {
                 return Err(Error::Full);
             }
         }
-        self.pool[self.top..self.top + clen].copy_from_slice(data);
-        self.slots[idx] = Slot { off: self.top as u32, len: clen as u16 };
-        self.top += clen;
-        self.stored_bytes += clen;
+        let idx = if self.free_head != NONE {
+            let i = self.free_head as usize;
+            self.free_head = self.slots[i].off;
+            i
+        } else {
+            self.fresh += 1;
+            self.fresh - 1
+        };
+        let at = self.top;
+        self.pool[at..at + 4].copy_from_slice(&(idx as u32).to_le_bytes());
+        self.pool[at + 4..at + 6].copy_from_slice(&(clen as u16).to_le_bytes());
+        self.pool[at + HDR..at + HDR + clen].copy_from_slice(data);
+        self.slots[idx] = Slot { off: (at + HDR) as u32, len: clen as u16 };
+        self.top += HDR + clen;
+        self.stored_bytes += HDR + clen;
         Ok(Handle(idx as u32))
     }
 
@@ -134,9 +160,15 @@ impl<'a> Zram<'a> {
                 return Err(Error::BadHandle);
             }
         }
-        self.slots[h.0 as usize] = Slot::EMPTY;
-        self.stored_bytes -= s.len as usize;
+        self.free(h.0 as usize, s.len as usize);
         Ok(())
+    }
+
+    /// Slot `i` (holding `len` bytes) goes onto the free list.
+    fn free(&mut self, i: usize, len: usize) {
+        self.slots[i] = Slot { off: self.free_head, len: 0 };
+        self.free_head = i as u32;
+        self.stored_bytes -= HDR + len;
     }
 
     /// Drop a stored page without decompressing it (the page it held is no longer wanted).
@@ -145,29 +177,25 @@ impl<'a> Zram<'a> {
         if s.len == 0 {
             return Err(Error::BadHandle);
         }
-        self.slots[h.0 as usize] = Slot::EMPTY;
-        self.stored_bytes -= s.len as usize;
+        self.free(h.0 as usize, s.len as usize);
         Ok(())
     }
 
-    /// Slide live entries toward the start of the pool (in offset order).
+    /// Slide live entries toward the start of the pool: one pass over the log (an entry is live while its slot still points at its data).
     fn compact(&mut self) {
-        let mut cursor = 0usize;
-        loop {
-            // next live slot at or after `cursor`
-            let mut best: Option<usize> = None;
-            for (i, s) in self.slots.iter().enumerate() {
-                if s.len != 0 && s.off as usize >= cursor {
-                    if best.map_or(true, |b| s.off < self.slots[b].off) {
-                        best = Some(i);
-                    }
+        let (mut pos, mut cursor) = (0usize, 0usize);
+        while pos < self.top {
+            let idx = u32::from_le_bytes([self.pool[pos], self.pool[pos + 1], self.pool[pos + 2], self.pool[pos + 3]]) as usize;
+            let len = u16::from_le_bytes([self.pool[pos + 4], self.pool[pos + 5]]) as usize;
+            let total = HDR + len;
+            if self.slots[idx].len != 0 && self.slots[idx].off as usize == pos + HDR {
+                if cursor != pos {
+                    self.pool.copy_within(pos..pos + total, cursor);
+                    self.slots[idx].off = (cursor + HDR) as u32;
                 }
+                cursor += total;
             }
-            let Some(i) = best else { break };
-            let s = self.slots[i];
-            self.pool.copy_within(s.off as usize..s.off as usize + s.len as usize, cursor);
-            self.slots[i].off = cursor as u32;
-            cursor += s.len as usize;
+            pos += total;
         }
         self.top = cursor;
     }
@@ -314,6 +342,49 @@ mod tests {
             assert_eq!(z.stored_bytes(), 0);
             assert!(stored > 1000 && compactions_possible > 0, "the pool was meant to run full ({stored} stores, {compactions_possible} refusals)");
         }
+    }
+
+    /// A phone-sized store: 200,000 slots in a 64 MiB pool, filled, half of it freed, filled again (the pool compacts), every page checked. It must not take
+    /// time that grows with the number of slots for each page (it once did: a search of every slot for a free one).
+    #[test]
+    fn a_large_store_stays_fast_and_intact() {
+        let (mut pool, mut slots) = (vec![0u8; 64 << 20], vec![Slot::EMPTY; 200_000]);
+        let mut z = Zram::new(&mut pool, &mut slots);
+        let mk = |n: usize| page(|i| if i < 64 { (n >> (i % 24)) as u8 } else { b"cold page "[i % 10] });
+        let started = std::time::Instant::now();
+        let mut live: Vec<(Handle, usize)> = Vec::new();
+        let mut n = 0usize;
+        while let Ok(h) = z.store(&mk(n)) {
+            live.push((h, n));
+            n += 1;
+            if n == 150_000 {
+                break;
+            }
+        }
+        assert!(n >= 100_000, "only {n} pages fitted");
+        // free every other page, then store as many again: the holes are compacted away
+        let mut kept = Vec::new();
+        for (i, (h, v)) in live.drain(..).enumerate() {
+            if i % 2 == 0 {
+                z.discard(h).unwrap();
+            } else {
+                kept.push((h, v));
+            }
+        }
+        let more = n;
+        for k in 0..n / 2 {
+            match z.store(&mk(more + k)) {
+                Ok(h) => kept.push((h, more + k)),
+                Err(_) => break,
+            }
+        }
+        for (h, v) in &kept {
+            let mut out = [0u8; PAGE];
+            z.load(*h, &mut out).unwrap();
+            assert!(out == mk(*v), "page {v} came back different");
+        }
+        assert_eq!(z.stored_bytes(), 0);
+        assert!(started.elapsed().as_secs() < 20, "took {:?}", started.elapsed());
     }
 
     /// Not an assertion of superiority: a measurement, printed with `cargo test -- --nocapture`.

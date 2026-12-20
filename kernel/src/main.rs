@@ -211,6 +211,7 @@ extern "C" fn kmain(dtb: usize) -> ! {
     sched::init_placement();
     platform::init_devices();
     kprintln!("[timer] {} + generic timer at {} Hz", platform::intc_name(), timer::HZ);
+    swap::init();
     zram_selftest();
     if platform::HAS_SMMU {
         smmu::init();

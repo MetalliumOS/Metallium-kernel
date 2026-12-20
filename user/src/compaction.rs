@@ -27,7 +27,8 @@ use metallium_compact::policy::{self, Marks};
 
 fn current_marks() -> Marks {
     let pager_running = sysinfo(16)[2] >> 16 & 1 != 0;
-    if pager_running { policy::marks(sysinfo(0)[2]) } else { policy::EMERGENCY }
+    // (a store big enough to be worth filling ahead of need, a phone's: compressing alone frees memory, so the marks scale with the machine without a pager too)
+    if pager_running || pool_bytes() >= 64 << 20 { policy::marks(sysinfo(0)[2]) } else { policy::EMERGENCY }
 }
 
 /// The size of the kernel's compressed store (SYSINFO page 17).

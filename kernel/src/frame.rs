@@ -108,6 +108,18 @@ pub mod phys {
         }
     }
 
+    /// A long-lived arena of RAM at `pa` (page-aligned, `len` bytes, inside RAM, in one piece in the kernel's address space: wholly in the identity window or wholly in
+    /// the direct map), for the compressed swap store. The frames must belong to the caller for good (allocated to the kernel, never freed). Hands out once; a second call panics.
+    pub fn arena(pa: usize, len: usize) -> &'static mut [u8] {
+        static TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        assert!(!TAKEN.swap(true, Ordering::AcqRel), "frame::phys: the arena was handed out twice");
+        check(pa, len, PAGE);
+        assert!(pa + len <= ID_END || pa >= ID_END, "frame::phys: an arena must not straddle the identity window and the direct map");
+        // SAFETY: `pa..pa+len` is whole frames of RAM (checked), reached through one linear mapping (checked), allocated to the kernel for good by the caller, and `TAKEN`
+        // makes this the only call, so the slice is the only reference into it. Any byte is a valid `u8`.
+        unsafe { core::slice::from_raw_parts_mut(va(pa) as *mut u8, len) }
+    }
+
     /// Is `pa` the start of a whole, aligned frame of RAM?
     pub fn is_ram_page(pa: usize) -> bool {
         in_ram(pa, PAGE, PAGE)
