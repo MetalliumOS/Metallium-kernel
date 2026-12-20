@@ -1687,6 +1687,7 @@ pub fn net_tests() {
     let netcheck = v.read_file("/system/bin/netcheck").unwrap_or_default();
     let fetch = v.read_file("/system/bin/fetch").unwrap_or_default();
     let tlstest = v.read_file("/system/bin/tlstest").unwrap_or_default();
+    let stdnet = v.read_file("/system/bin/stdnet").unwrap_or_default();
     let frames0 = sysinfo(0)[3];
     let nodes0 = sysinfo(1)[5];
     let run = |mode: u64| -> (i64, String, String) {
@@ -1716,6 +1717,19 @@ pub fn net_tests() {
     for (mode, what) in names {
         let (code, _, _) = run(mode);
         println!("[client] TEST net: {what} (exit {code}): {}", verdict(code == 0));
+        if mode == 7 {
+            // a program written against Rust's std (Metallium-std), right after the native listener test, while the host still connects in
+            if stdnet.len() >= 32 {
+                let r = Req::new().net().threads(8).heap(3000).args(b"stdnet\0");
+                let (code, out, err) = run_with_console_opts(r, &stdnet, b"", true, 9000);
+                let (o, e) = (String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned());
+                println!("[client] net: stdnet errors {e:?}");
+                println!("[client] TEST net: std::net works: names, TCP both ways, timeouts, UDP, a listener the host connects to (exit {code}): {}",
+                    verdict(code == 0 && o.contains("stdnet: all ok")));
+            } else {
+                println!("[client] net: std port: no stdnet in the image (Metallium-std not built)");
+            }
+        }
     }
     // the little programs a person would use
     let (code, out, _) = run_with_console3(Req::new().net().args(b"netcheck\0localhost\0"), &netcheck, b"");

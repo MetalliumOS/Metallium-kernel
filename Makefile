@@ -147,7 +147,7 @@ PROGRAM_BINS := racetest guardtest pager pagetest hello crash ping mem burn spaw
 FP_TARGET := aarch64-unknown-none
 # the std port (Metallium-std) and the programs of it that go into the image
 STD_DIR ?= ../Metallium-std
-STD_PROGRAMS := stdcheck
+STD_PROGRAMS := stdcheck stdnet
 # the desktop's programs (bin names in its `os/` workspace) built for hardware floating point; the others stay soft-float
 FP_DESKTOP_PROGRAMS ?=
 PIE_FLAGS := -C relocation-model=pic -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=-znorelro --cfg getrandom_backend=\"custom\"
