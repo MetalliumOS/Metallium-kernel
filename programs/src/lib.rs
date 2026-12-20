@@ -455,6 +455,7 @@ pub const fn name8(s: &str) -> [u8; 8] {
     out
 }
 
+#[cfg(not(feature = "hosted"))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     io::_eprint(format_args!("[program] panic: {info}\n"));

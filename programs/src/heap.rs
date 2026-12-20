@@ -36,7 +36,7 @@ pub struct Heap {
 // several threads is serialised; the blocks are the program's own heap memory.
 unsafe impl Sync for Heap {}
 
-#[global_allocator]
+#[cfg_attr(not(feature = "hosted"), global_allocator)]
 static HEAP: Heap = Heap { lock: Mutex::new(), inner: UnsafeCell::new(Inner { head: null_mut() }) };
 
 fn round(size: usize) -> usize {

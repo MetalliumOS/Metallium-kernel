@@ -109,6 +109,11 @@ desktop-programs:
 	cp $(DESKTOP_DIR)/os/packages/*.manifest $(DESKTOP_PKG)/packages/
 	cp $(DESKTOP_DIR)/os/defaults $(DESKTOP_PKG)/defaults
 	if [ -d $(DESKTOP_DIR)/os/share ]; then cp -r $(DESKTOP_DIR)/os/share $(DESKTOP_PKG)/share; fi
+	# the applications written against Rust's std (the Metallium-std repository, when its toolchain is installed): built there, packaged and installed like the desktop's own
+	if [ -d $(STD_DIR)/apps ] && rustup toolchain list | grep -q '^metallium'; then \
+	  (cd $(STD_DIR)/apps && bash ../scripts/cargo-metallium.sh build --release) || exit 1; \
+	  for a in $(STD_APPS); do cp $(STD_DIR)/apps/target/aarch64-unknown-metallium/release/$$a $(DESKTOP_PKG)/bin/$$a.pie; cp $(STD_DIR)/apps/packages/$$a.manifest $(DESKTOP_PKG)/packages/; echo $$a >> $(DESKTOP_PKG)/defaults; done; \
+	else echo "desktop-programs: no std apps (needs ../Metallium-std and its metallium toolchain)"; fi
 disk: desktop-programs
 endif
 
@@ -148,6 +153,8 @@ FP_TARGET := aarch64-unknown-none
 # the std port (Metallium-std) and the programs of it that go into the image
 STD_DIR ?= ../Metallium-std
 STD_PROGRAMS := stdcheck stdnet stdchild
+# (applications, in Metallium-std's apps/: a program and a package manifest each)
+STD_APPS := stdapp
 # the desktop's programs (bin names in its `os/` workspace) built for hardware floating point; the others stay soft-float
 FP_DESKTOP_PROGRAMS ?=
 PIE_FLAGS := -C relocation-model=pic -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=-znorelro --cfg getrandom_backend=\"custom\"

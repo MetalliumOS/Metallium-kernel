@@ -31,6 +31,11 @@ path = "../../Metallium-networking/programs/tlstest.rs"
 name = "fetch"
 path = "../../Metallium-networking/programs/fetch.rs"
 
+[features]
+# For a program written against Rust's std (the Metallium-std repository): std provides the allocator and the panic handler, and the program's
+# `fn main` calls `rt::run_hosted`, so this crate gives up its own.
+hosted = []
+
 [profile.release]
 panic = "abort"
 opt-level = "s"
