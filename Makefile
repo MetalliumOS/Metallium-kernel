@@ -145,6 +145,9 @@ kernel: user
 # it); the static `.elf` copies of argdump and hello exist to test the loader's fixed-address path.
 PROGRAM_BINS := racetest guardtest pager pagetest hello crash ping mem burn spawner cat fswrite ls fdprobe kv kvc blocker argdump upper threads stdtest nettest netcheck fetch tlstest quotatest shmtest pietest progmgr progctl counter crasher hog probe fsprog sessiond homeprobe fsbench notes ticker eventer echod echoc badsvc inbox intsend badmsg notifier shadecheck syncer syncjob polyglot updapp updcrash winapp lnch
 FP_TARGET := aarch64-unknown-none
+# the std port (Metallium-std) and the programs of it that go into the image
+STD_DIR ?= ../Metallium-std
+STD_PROGRAMS := stdcheck
 # the desktop's programs (bin names in its `os/` workspace) built for hardware floating point; the others stay soft-float
 FP_DESKTOP_PROGRAMS ?=
 PIE_FLAGS := -C relocation-model=pic -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=-znorelro --cfg getrandom_backend=\"custom\"
@@ -159,6 +162,11 @@ programs:
 	# programs built for hardware floating point (aarch64-unknown-none: the compiler may use the FP and SIMD registers; the kernel switches them, kernel/src/fp.rs)
 	cd programs && METALLIUM_PIE=1 RUSTFLAGS="$(PIE_FLAGS)" cargo build --release --target $(FP_TARGET) --bin fpmath --target-dir target-pie-fp
 	cp programs/target-pie-fp/$(FP_TARGET)/release/fpmath programs/build/fpmath.pie
+	# programs written against Rust's std (the port in Metallium-std, checked out next to this one), when its toolchain is installed (its scripts/setup-toolchain.sh)
+	if [ -d $(STD_DIR)/programs ] && rustup toolchain list | grep -q '^metallium'; then \
+	  (cd $(STD_DIR)/programs && ../scripts/cargo-metallium.sh build --release) && \
+	  for a in $(STD_PROGRAMS); do cp $(STD_DIR)/programs/target/aarch64-unknown-metallium/release/$$a programs/build/$$a.pie; done; \
+	else echo "programs: no std programs (needs $(STD_DIR) and its metallium toolchain)"; fi
 
 disk: programs
 	python3 tools/mkdisk.py $(DISK)

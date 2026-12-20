@@ -225,6 +225,13 @@ fn run_with_console(req: Req, img: &[u8], input: &[u8]) -> (i64, Vec<u8>) {
 
 /// ... and what it wrote to standard error (operation 3 of the same endpoint).
 fn run_with_console3(req: Req, img: &[u8], input: &[u8]) -> (i64, Vec<u8>, Vec<u8>) {
+    run_with_console_opts(req, img, input, false, 0)
+}
+
+/// `run_with_console3`, and: `live`, each piece of output is shown on this console too as it arrives (a program that hangs
+/// still shows how far it got); `limit` ticks (0 none), after which the program is killed (its code is then `EXIT_KILLED`).
+fn run_with_console_opts(req: Req, img: &[u8], input: &[u8], live: bool, limit: u64) -> (i64, Vec<u8>, Vec<u8>) {
+    let start = svc(TICKS, 0, 0, 0, 0, 0)[0];
     let ep = svc(EP_CREATE, FACTORY_SLOT, 0, 0, 0, 0)[0] as i64;
     if ep < 0 {
         return (ep, Vec::new(), Vec::new());
@@ -251,6 +258,9 @@ fn run_with_console3(req: Req, img: &[u8], input: &[u8]) -> (i64, Vec<u8>, Vec<u
                         b[6..14].copy_from_slice(&w1.to_le_bytes());
                         b[14..22].copy_from_slice(&w2.to_le_bytes());
                         if op == 1 { &mut out } else { &mut err }.extend_from_slice(&b[..n.min(22)]);
+                        if live {
+                            svc(LOG, CONSOLE, b.as_ptr() as u64, n.min(22) as u64, 0, 0);
+                        }
                         reply([0, 0, 0]);
                     }
                     2 => want = Some((((w0 >> 8) & 0xFF) as usize).clamp(1, 23)),
@@ -274,6 +284,10 @@ fn run_with_console3(req: Req, img: &[u8], input: &[u8]) -> (i64, Vec<u8>, Vec<u
         let w = wait(tid, true);
         if w != E_AGAIN as i64 {
             break w;
+        }
+        if limit != 0 && svc(TICKS, 0, 0, 0, 0, 0)[0] - start > limit {
+            println!("[client] killing a program that ran longer than {limit} ticks");
+            kill(tid);
         }
         sleep(1);
     };
@@ -795,6 +809,7 @@ pub fn tests() {
     let (argdump, upper, argdump_elf, hello_elf) = (load("argdump"), load("upper"), load("argdump.elf"), load("hello.elf"));
     let threads = load("threads");
     let stdtest = load("stdtest");
+    let stdcheck = load("stdcheck");
     let have = [&hello, &crash, &ping, &memp, &burn, &spawner, &cat, &fswrite, &ls, &fdprobe, &kv, &kvc, &blocker, &argdump, &upper].iter().all(|p| p.len() >= 32 && p[..4] == [0x7F, b'E', b'L', b'F']);
     println!("[client] TEST the programs are in the system image as position-independent ELF files (hello {} B, sleeper {} B, spawner {} B): {}", hello.len(), sleeper.len(), spawner.len(), verdict(have));
     if !have {
@@ -1578,6 +1593,24 @@ pub fn tests() {
         let (frames1, nodes1) = (sysinfo(0)[3], sysinfo(1)[5]);
         println!("[client] TEST the std test left nothing behind (frames {frames0} -> {frames1}, nodes {nodes0} -> {nodes1}, files: {:?}): {}",
             v.read_file("/data/std_test.txt").is_err(), verdict(frames1 + 64 >= frames0 && nodes1 <= nodes0 && v.read_file("/data/std_test.txt").is_err()));
+    }
+
+    // ---- Rust's std (the port in Metallium-std; in the image only when its toolchain was there to build it) ------------------------
+    if stdcheck.len() >= 32 {
+        let frames0 = sysinfo(0)[3];
+        let r = Req::new().args(b"stdcheck\0one\0two\0\0K=V\0").heap(3000).threads(8);
+        // (shown as it comes, and stopped after a minute: a std that hangs shows where, and the suite goes on)
+        let (code, out, err) = run_with_console_opts(r, &stdcheck, b"first\nsecond\n", true, 6000);
+        let (outs, errs) = (String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned());
+        println!("[client] std port output: {outs:?}");
+        println!("[client] std port errors: {errs:?}");
+        println!("[client] TEST a program written against Rust's std runs (heap, collections, arguments, environment, streams, clocks, threads, locks, channels, thread-locals; exit {code}): {}",
+            verdict(code == 0 && outs.contains("stdcheck: all sections ok") && errs.contains("stdcheck: to standard error")));
+        sleep(30);
+        let frames1 = sysinfo(0)[3];
+        println!("[client] TEST the std program left no memory behind (frames {frames0} -> {frames1}): {}", verdict(frames1 + 64 >= frames0));
+    } else {
+        println!("[client] std port: no stdcheck in the image (Metallium-std's toolchain was not installed when it was built)");
     }
 
     // ---- many at once ------------------------------------------------------------------------------------------------------
