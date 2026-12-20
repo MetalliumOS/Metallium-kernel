@@ -41,6 +41,9 @@ use metallium_programs::*;
 //   NETCONF_GET w0 = 11 -> [OK | static << 8, w1 w2 = the address and mask, the gateway and name server (four IPv4 addresses as 32-bit words)]: the network address an administrator set by hand,
 //          kept in /data/netconf; static 0 when it comes from DHCP. The network service asks once, when the first program uses it
 //   NETCONF_SET w0 = 12, w1 w2 as above (both 0: DHCP) -> [OK, 0, 0]; only the network service (role 19) may, and only after it has checked an administrator asked
+//   USERS  w0 = 13 | index << 8 -> [OK | uid << 8 | flags << 16, w1 w2 = the name (16 bytes, NUL padded)] of the account at `index` (0, 1, ... in the order they were made), or
+//          [E_BAD, 0, 0] past the last; flags: bit 0 an administrator, bit 1 the user has a session now, bit 2 that session is the sender's (it logged it in): the Settings
+//          app's list of users, through the compositor. Names and roles only: nothing about a credential.
 // Actions: VERIFY (the screen task of a session: the secret is a passphrase; OK when it is the session's user's, E_LOGIN when not; changes nothing: the lock screen), CREATE (secret: the passphrase; reply w0 = status | uid << 8, w1 w2 = the recovery key: show it once), LOGIN (the passphrase; reply w1 = the session id),
 // RESET (the 16 recovery-key bytes: opens the account's domain for a following SETPASS), SETPASS (the new passphrase: after a RESET, or by the user's own session `acting`),
 // CHANGE (the user's own screen task, the task that logged the session in: the secret is the length of the current passphrase in one byte, the current passphrase, then the new one; the
@@ -59,6 +62,7 @@ const OP_LOOK_OF: u64 = 9;
 const OP_ADMIN: u64 = 10;
 const OP_NETCONF_GET: u64 = 11;
 const OP_NETCONF_SET: u64 = 12;
+const OP_USERS: u64 = 13;
 const NETD_ROLE: u64 = 19;
 const ACT_CREATE: u64 = 1;
 const ACT_LOGIN: u64 = 2;
@@ -486,6 +490,16 @@ impl Svc {
             OP_ADMIN => [OK, self.task_is_admin((w[0] >> 8) & 0xFFFF_FFFF) as u64, 0],
             OP_LOGOUT => self.logout(w[1]),
             OP_STATUS => [self.accounts.len() as u64, self.sessions.len() as u64, 0],
+            OP_USERS => {
+                let Some(a) = self.accounts.get(((w[0] >> 8) & 0xFF) as usize) else { return [E_BAD, 0, 0] };
+                let live = self.sessions.iter().any(|s| s.uid == a.uid);
+                let mine = self.sessions.iter().any(|s| s.uid == a.uid && s.by == sender);
+                let flags = a.admin as u64 | (live as u64) << 1 | (mine as u64) << 2;
+                let mut raw = [0u8; 16];
+                let n = a.name.len().min(16);
+                raw[..n].copy_from_slice(&a.name.as_bytes()[..n]);
+                [OK | (a.uid as u64) << 8 | flags << 16, u64::from_le_bytes(raw[..8].try_into().unwrap()), u64::from_le_bytes(raw[8..].try_into().unwrap())]
+            }
             OP_ACTIVE => self.sessions.last().map_or([E_BAD, 0, 0], Self::describe),
             OP_LAST => {
                 if self.last.is_empty() {

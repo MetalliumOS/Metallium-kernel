@@ -537,7 +537,7 @@ impl Mgr {
         self.insts[ix].off = off;
         let (files, network, display, shell, allfiles, admin) = (m.files && off & 1 == 0, m.network && off & 2 == 0, m.display && off & 4 == 0, m.shell && off & 8 == 0, m.allfiles && off & 16 == 0, m.admin && off & 32 == 0);
         let spawn = m.spawn && off & 64 == 0;
-        if (m.desktop || m.launcher || m.lockscreen) && display && DISPLAY.call([0, 0, 0]).is_err() {
+        if (m.desktop || m.launcher || m.lockscreen || m.settings) && display && DISPLAY.call([0, 0, 0]).is_err() {
             // (the session's console has not given the manager the display endpoint yet: the caller asks again. Asked before anything below makes a capability:
             // a new one goes into the first free slot, which can be the display's (3), and a resource bundle is kept, so the console's grant would find the slot full
             // and the session would have no desktop)
@@ -620,12 +620,12 @@ impl Mgr {
         match cmd.spawn() {
             Ok(c) => {
                 println!("[progmgr] {id}/{} started as task {}", a.name, c.id());
-                if (m.desktop && shell) || ((m.launcher || m.lockscreen) && display) {
-                    // the compositor gives the desktop role (taskbar, Start menu, the shell requests) or the launcher role (the home screen) only on the manager's word
-                    let role: u64 = if m.desktop { 1 } else if m.launcher { 2 } else { 3 };
-                    let r = DISPLAY.call([97 | role << 24 /* MGR_SET_ROLE: 1 desktop, 2 launcher, 3 lock screen */, c.id() as u64, 0]);
+                if (m.desktop && shell) || ((m.launcher || m.lockscreen || m.settings) && display) {
+                    // the compositor gives the desktop role (taskbar, Start menu, the shell requests), the launcher role (the home screen) or the Settings role only on the manager's word
+                    let role: u64 = if m.desktop { 1 } else if m.launcher { 2 } else if m.lockscreen { 3 } else { 4 };
+                    let r = DISPLAY.call([97 | role << 24 /* MGR_SET_ROLE: 1 desktop, 2 launcher, 3 lock screen, 4 Settings */, c.id() as u64, 0]);
                     let given = matches!(r, Ok(x) if x[0] == 0);
-                    println!("[progmgr] {id}: {} role {}", if m.desktop { "desktop" } else if m.launcher { "launcher" } else { "lockscreen" }, if given { "given" } else { "refused (no desktop is running the screen yet): asking again until it is" });
+                    println!("[progmgr] {id}: {} role {}", ["", "desktop", "launcher", "lockscreen", "settings"][role as usize], if given { "given" } else { "refused (no desktop is running the screen yet): asking again until it is" });
                     if !given {
                         // (a desktop that starts with the session is up a moment after its first program: the manager keeps asking, every half second, while that program lives)
                         self.role_wait.push((c.id() as u32, ticks() + 50, role));
@@ -1505,8 +1505,9 @@ impl Mgr {
                 return [self.switch(&id, ab, ST_BACKGROUND), 0, 0];
             }
             OP_APP_AT | OP_APP_NAME | OP_APP_LAUNCH | OP_RECENT_AT | OP_APP_CLOSE => {
-                // the launcher's (and the desktop's): which apps there are, and starting one
-                let allowed = self.sender_inst(sender).and_then(|ix| self.program(&self.insts[ix].program)).is_some_and(|m| m.launcher || m.desktop);
+                // the launcher's (and the desktop's): which apps there are, and starting one; Settings may see which apps there are, not start or close them
+                let listing = matches!(w[0] & 0xFF, OP_APP_AT | OP_APP_NAME);
+                let allowed = self.sender_inst(sender).and_then(|ix| self.program(&self.insts[ix].program)).is_some_and(|m| m.launcher || m.desktop || (listing && m.settings));
                 if !allowed {
                     return [E_REFUSED, 0, 0];
                 }

@@ -29,6 +29,7 @@
 //! role = desktop                  # the desktop's main program: the manager gives the compositor its role; implies shell
 //! role = launcher                 # the home screen: wallpaper and home windows under the apps; implies display (not shell)
 //! role = lockscreen               # the lock screen: a window above everything that takes all input while it is shown, and may ask the compositor to check the user's passphrase; implies display (not shell)
+//! role = settings                 # the Settings app: an ordinary app that may also change the system's settings at the compositor (brightness, the look, Add user, the accounts list); implies display (not shell)
 //! permission = files              # files | network | display | shell | allfiles | admin | spawn | notifications (repeatable)
 //! spawn_pages = 4096               # with `spawn`: pages the program may hand down to the programs it starts (default 4096, max 16384)
 //! ability    = main ui bin/counter.pie     # name, kind (ui | service), entry file in the package
@@ -198,6 +199,9 @@ pub struct Manifest {
     pub launcher: bool,
     /// `role = lockscreen`: the program is the lock screen; the manager tells the compositor so after it starts it. Needs the display, not the shell.
     pub lockscreen: bool,
+    /// `role = settings`: the program is the Settings app: an app like any other (in the launcher, in recents) that the manager also tells the compositor may change the
+    /// system's settings there. Needs the display, not the shell.
+    pub settings: bool,
     /// The services it provides (at most `MAX_PROVIDES`): it gets an endpoint factory to make the endpoint it registers.
     pub provides: Vec<ServiceRef>,
     /// The services it may connect to (at most `MAX_USES`).
@@ -276,6 +280,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
         desktop: false,
         launcher: false,
         lockscreen: false,
+        settings: false,
         provides: Vec::new(),
         uses: Vec::new(),
         notifications: false,
@@ -400,6 +405,10 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
                 }
                 "lockscreen" => {
                     m.lockscreen = true;
+                    m.display = true;
+                }
+                "settings" => {
+                    m.settings = true;
                     m.display = true;
                 }
                 "desktop" => {
