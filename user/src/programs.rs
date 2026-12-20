@@ -1598,14 +1598,14 @@ pub fn tests() {
     // ---- Rust's std (the port in Metallium-std; in the image only when its toolchain was there to build it) ------------------------
     if stdcheck.len() >= 32 {
         let frames0 = sysinfo(0)[3];
-        let r = Req::new().args(b"stdcheck\0one\0two\0\0K=V\0STDCHECK_FILES=1\0").heap(3000).threads(8).fs();
-        // (shown as it comes, and stopped after a minute: a std that hangs shows where, and the suite goes on)
-        let (code, out, err) = run_with_console_opts(r, &stdcheck, b"first\nsecond\n", true, 6000);
+        let r = Req::new().args(b"stdcheck\0one\0two\0\0K=V\0STDCHECK_FILES=1\0STDCHECK_PROCESSES=1\0").heap(3000).threads(8).fs().budget(3000).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF);
+        // (shown as it comes, and stopped after two minutes: a std that hangs shows where, and the suite goes on)
+        let (code, out, err) = run_with_console_opts(r, &stdcheck, b"first\nsecond\n", true, 12000);
         let (outs, errs) = (String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned());
         println!("[client] std port output: {outs:?}");
         println!("[client] std port errors: {errs:?}");
-        println!("[client] TEST a program written against Rust's std runs (heap, collections, arguments, environment, streams, clocks, threads, locks, channels, thread-locals, files; exit {code}): {}",
-            verdict(code == 0 && outs.contains("stdcheck: all sections ok") && errs.contains("stdcheck: to standard error")));
+        println!("[client] TEST a program written against Rust's std runs (heap, collections, arguments, environment, streams, clocks, threads, locks, channels, thread-locals, files, processes, pipes; exit {code}): {}",
+            verdict(code == 0 && outs.contains("stdcheck: all sections ok") && errs.contains("stdcheck: to standard error") && outs.contains("stdchild: this line went straight to the parent's output")));
         sleep(30);
         let frames1 = sysinfo(0)[3];
         println!("[client] TEST the std program left no memory behind (frames {frames0} -> {frames1}): {}", verdict(frames1 + 64 >= frames0));
