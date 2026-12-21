@@ -59,7 +59,7 @@ const OP_POLICY_GET: u64 = 13;
 const OP_POLICY_SET: u64 = 14;
 
 /// The permissions in the manager's bit order (docs/PROGRAMS.md, "Permission policy"): bit, short name, what it lets a program do.
-pub const PERMISSIONS: [(u8, &str, &str); 7] = [
+pub const PERMISSIONS: [(u16, &str, &str); 8] = [
     (1, "Files", "Its own folder on the data disk"),
     (2, "Network", "Connect to other computers"),
     (4, "Windows", "Open windows on the console"),
@@ -67,20 +67,21 @@ pub const PERMISSIONS: [(u8, &str, &str); 7] = [
     (16, "All files", "Every file on the disk"),
     (32, "Admin", "Take rights away from other programs"),
     (64, "Start programs", "Run other programs (a terminal)"),
+    (256, "Camera", "Take pictures with the camera"),
 ];
 
 /// What a program may do: what its signed manifest declares (the most it can ever get) and what the user has taken away (stored, from the next
 /// start on), and whether it runs now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
-    pub declared: u8,
-    pub off: u8,
+    pub declared: u16,
+    pub off: u16,
     pub running: bool,
 }
 
 impl Policy {
     /// The permissions the program gets at its next start.
-    pub fn effective(&self) -> u8 {
+    pub fn effective(&self) -> u16 {
         self.declared & !self.off
     }
 }
@@ -88,11 +89,11 @@ impl Policy {
 pub fn policy(id: &str) -> Option<Policy> {
     let (a, b) = pack(id);
     let r = ask([OP_POLICY_GET, a, b])?;
-    Some(Policy { declared: (r[1] >> 8) as u8 & 0x7F, off: r[1] as u8 & 0x7F, running: r[2] != u64::MAX })
+    Some(Policy { declared: (r[1] >> 8) as u16 & 0x7F | (r[1] >> 17 & 1) as u16 * 256, off: r[1] as u16 & 0x7F | (r[1] >> 16 & 1) as u16 * 256, running: r[2] != u64::MAX })
 }
 
 /// Store which permissions are taken away from a program (bits as in [`PERMISSIONS`]). Returns whether the manager accepted it.
-pub fn set_policy(id: &str, off: u8) -> bool {
+pub fn set_policy(id: &str, off: u16) -> bool {
     let (a, b) = pack(id);
-    ask([OP_POLICY_SET | ((off as u64 & 0x7F) << 16), a, b]).is_some()
+    ask([OP_POLICY_SET | ((off as u64 & 0x7F) << 16) | ((off as u64 >> 8 & 1) << 24), a, b]).is_some()
 }

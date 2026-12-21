@@ -367,7 +367,7 @@ fn is_default(id: &str) -> bool {
     fs::read_to_string("/system/etc/program-defaults").is_ok_and(|t| t.lines().any(|l| l.split('#').next().unwrap_or("").split_whitespace().next() == Some(id)))
 }
 
-/// Where a program's stored policy is kept: one byte of permission bits the user has taken away (bit 0 files, 1 network, 2 display, 3 shell, 4 allfiles, 5 admin, 6 spawn).
+/// Where a program's stored policy is kept: one byte of permission bits the user has taken away (bit 0 files, 1 network, 2 display, 3 shell, 4 allfiles, 5 admin, 6 spawn), and optionally a second byte (bit 0: the camera).
 fn policy_path(id: &str) -> String {
     format!("/data/programs/{id}.pol")
 }
@@ -375,9 +375,14 @@ fn policy_path(id: &str) -> String {
 /// The permissions the user has taken away from a program for good (none if nothing is stored or the file is damaged).
 fn policy_of(id: &str) -> u8 {
     match fs::read(&policy_path(id)) {
-        Ok(b) if b.len() == 1 && b[0] & !PERMISSION_BITS == 0 => b[0],
+        Ok(b) if (b.len() == 1 || b.len() == 2) && b[0] & !PERMISSION_BITS == 0 => b[0],
         _ => 0,
     }
+}
+
+/// Whether the user has taken the camera away from a program (the second byte of its stored policy).
+fn camera_off_of(id: &str) -> bool {
+    matches!(fs::read(&policy_path(id)), Ok(b) if b.len() == 2 && b[1] & 1 != 0)
 }
 
 /// The rights of the spawn capability a program with `permission = spawn` gets: start programs, with file access only if the program sees
@@ -588,7 +593,7 @@ impl Mgr {
         if let Some((tid, _)) = self.insts[ix].task {
             cmd.arg(&format!("{tid}"));
         }
-        cmd.image(elf).numeric_arg(entry as u64).heap_pages(m.heap_pages).class(class.number()).threads(m.threads).files(files || allfiles).network(network).camera(m.camera);
+        cmd.image(elf).numeric_arg(entry as u64).heap_pages(m.heap_pages).class(class.number()).threads(m.threads).files(files || allfiles).network(network).camera(m.camera && !camera_off_of(&id));
         if spawn {
             // a program that starts programs (a terminal): an endpoint factory for its children's consoles, and a spawn capability that never
             // gives a child more than the program has. File access for children only with `allfiles`: a child's file session is a new one, not
@@ -887,16 +892,16 @@ impl Mgr {
 
     /// Store which permissions the user has taken away from a program (it keeps applying to every start), and bring a running instance in line:
     /// its record of what it runs without follows, and a shell client that loses `shell` stops being one for the compositor.
-    fn set_policy(&mut self, id: &str, new: u8) -> [u64; 3] {
+    fn set_policy(&mut self, id: &str, new: u8, camera_off: bool) -> [u64; 3] {
         if self.program(id).is_none() {
             return [E_NOAPP, 0, 0];
         }
         let old = policy_of(id);
-        let stored = if new == 0 {
+        let stored = if new == 0 && !camera_off {
             // (nothing to remove is as good as removed)
             fs::remove_file(&policy_path(id)).is_ok() || fs::read(&policy_path(id)).is_err()
         } else {
-            fs::write(&policy_path(id), &[new]).is_ok()
+            fs::write(&policy_path(id), &[new, camera_off as u8][..if camera_off { 2 } else { 1 }]).is_ok()
         };
         if !stored {
             return [E_FAILED, old as u64, 0];
@@ -1013,11 +1018,11 @@ impl Mgr {
                 Some(m) => {
                     let declared = (m.files || m.media) as u64 | (m.network as u64) << 1 | (m.display as u64) << 2 | (m.shell as u64) << 3 | (m.allfiles as u64) << 4 | (m.admin as u64) << 5 | (m.spawn as u64) << 6 | (m.tasks as u64) << 7;
                     let task = self.insts.iter().find(|i| i.program == id).and_then(|i| i.child.as_ref()).map_or(u64::MAX, |c| c.id() as u64);
-                    [OK, policy_of(&id) as u64 | declared << 8, task]
+                    [OK, policy_of(&id) as u64 | declared << 8 | (camera_off_of(&id) as u64) << 16 | (m.camera as u64) << 17, task]
                 }
                 None => [E_NOAPP, 0, 0],
             },
-            OP_POLICY_SET => self.set_policy(&id, ((w[0] >> 16) as u8) & PERMISSION_BITS),
+            OP_POLICY_SET => self.set_policy(&id, ((w[0] >> 16) as u8) & PERMISSION_BITS, w[0] >> 24 & 1 != 0),
             OP_GRANT => self.grant_back(&id, ((w[0] >> 16) as u8) & PERMISSION_BITS),
             OP_LIST => match self.programs.get(w[1] as usize) {
                 Some(program) => {
