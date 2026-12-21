@@ -254,8 +254,9 @@ fn run(cur: usize) -> (u64, Out) {
             const AUDIO_ROLE: u8 = 20;
             const GPU_ROLE: u8 = 12;
             const MODEM_ROLE: u8 = 25; // the modem service: the packet-processing block's firmware (a board decides what each coprocessor number is)
+            const CAMERA_ROLE: u8 = 28; // the camera service: its streams' SMMU entries
             let role = task::info(cur).role;
-            if role != AUDIO_ROLE && role != GPU_ROLE && role != MODEM_ROLE {
+            if role != AUDIO_ROLE && role != GPU_ROLE && role != MODEM_ROLE && role != CAMERA_ROLE {
                 Out::Ret(E_PERM)
             } else {
                 Out::Ret(crate::frame::cpu::coproc_start(role, a1))
