@@ -122,7 +122,8 @@ desktop-lib:
 	cd $(DESKTOP_DIR) && RUSTFLAGS='-C relocation-model=pic -Zembed-metadata=yes' cargo build --release --target $(TARGET) -p metallium-desktop-boot --target-dir target-metallium-os --config 'profile.release.lto="fat"' \
 	  --config 'patch.$(DESKTOP_REPO).metallium-driver-rt.path="$(CURDIR)/libs/metallium-driver-rt"' \
 	  --config 'patch.$(DESKTOP_REPO).metallium-gfx.path="$(CURDIR)/libs/metallium-gfx"' \
-	  --config 'patch.$(DESKTOP_REPO).metallium-input.path="$(CURDIR)/libs/metallium-input"'; rc=$$?; \
+	  --config 'patch.$(DESKTOP_REPO).metallium-input.path="$(CURDIR)/libs/metallium-input"' \
+	  --config 'patch.$(DESKTOP_REPO).metallium-programs.path="$(CURDIR)/programs"'; rc=$$?; \
 	  mv $(DESKTOP_DIR)/Cargo.lock.metallium-os-bak $(DESKTOP_DIR)/Cargo.lock; exit $$rc
 	@touch user/src/main.rs # (cargo does not see the --extern library in RUSTFLAGS: without this a changed desktop would not be linked in)
 user: desktop-lib
