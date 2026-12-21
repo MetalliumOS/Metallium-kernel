@@ -535,7 +535,7 @@ impl Mgr {
         // (the user's stored policy joins what this start gave up)
         let off = (self.insts[ix].off | policy_of(&id)) & PERMISSION_BITS;
         self.insts[ix].off = off;
-        let (files, network, display, shell, allfiles, admin) = (m.files && off & 1 == 0, m.network && off & 2 == 0, m.display && off & 4 == 0, m.shell && off & 8 == 0, m.allfiles && off & 16 == 0, m.admin && off & 32 == 0);
+        let (files, network, display, shell, allfiles, admin) = ((m.files || m.media) && off & 1 == 0, m.network && off & 2 == 0, m.display && off & 4 == 0, m.shell && off & 8 == 0, m.allfiles && off & 16 == 0, m.admin && off & 32 == 0);
         let spawn = m.spawn && off & 64 == 0;
         if (m.desktop || m.launcher || m.lockscreen || m.settings) && display && DISPLAY.call([0, 0, 0]).is_err() {
             // (the session's console has not given the manager the display endpoint yet: the caller asks again. Asked before anything below makes a capability:
@@ -573,7 +573,8 @@ impl Mgr {
         if files && !allfiles {
             // the program's own directory is all of /data to it: made now, entered before the program runs its first instruction
             let _ = fs::create_dir("/data/programdata");
-            let dir = data_dir(&id);
+            // (`permission = media`: the user's shared media folder instead, the same for every program that has it)
+            let dir = if m.media { String::from("/data/media") } else { data_dir(&id) };
             let _ = fs::create_dir(&dir);
             cmd.scope(&dir);
             if m.quota != 0 {
@@ -1010,7 +1011,7 @@ impl Mgr {
             }
             OP_POLICY_GET => match self.program(&id) {
                 Some(m) => {
-                    let declared = m.files as u64 | (m.network as u64) << 1 | (m.display as u64) << 2 | (m.shell as u64) << 3 | (m.allfiles as u64) << 4 | (m.admin as u64) << 5 | (m.spawn as u64) << 6 | (m.tasks as u64) << 7;
+                    let declared = (m.files || m.media) as u64 | (m.network as u64) << 1 | (m.display as u64) << 2 | (m.shell as u64) << 3 | (m.allfiles as u64) << 4 | (m.admin as u64) << 5 | (m.spawn as u64) << 6 | (m.tasks as u64) << 7;
                     let task = self.insts.iter().find(|i| i.program == id).and_then(|i| i.child.as_ref()).map_or(u64::MAX, |c| c.id() as u64);
                     [OK, policy_of(&id) as u64 | declared << 8, task]
                 }
@@ -1033,7 +1034,7 @@ impl Mgr {
                 None => [E_NOAPP, 0, 0],
             },
             OP_INFO => match self.programs.iter().find(|a| a.m.id == id) {
-                Some(Program { m, signer }) => [OK, m.heap_pages as u64 | (m.threads as u64) << 16 | (m.class.number() as u64) << 20 | (m.files as u64) << 24 | (m.network as u64) << 25 | (signer.is_some() as u64) << 27 | (m.display as u64) << 28 | (m.shell as u64) << 29 | (m.allfiles as u64) << 30 | (m.admin as u64) << 31 | (m.spawn as u64) << 32 | (m.spawn_pages as u64) << 33 | (m.tasks as u64) << 48 | (m.task_seconds as u64) << 49, m.abilities.len() as u64],
+                Some(Program { m, signer }) => [OK, m.heap_pages as u64 | (m.threads as u64) << 16 | (m.class.number() as u64) << 20 | ((m.files || m.media) as u64) << 24 | (m.network as u64) << 25 | (signer.is_some() as u64) << 27 | (m.display as u64) << 28 | (m.shell as u64) << 29 | (m.allfiles as u64) << 30 | (m.admin as u64) << 31 | (m.spawn as u64) << 32 | (m.spawn_pages as u64) << 33 | (m.tasks as u64) << 48 | (m.task_seconds as u64) << 49, m.abilities.len() as u64],
                 None => [E_NOAPP, 0, 0],
             },
             OP_TASK_LIST => match self.scheds.get(w[1] as usize) {

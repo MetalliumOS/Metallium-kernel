@@ -595,3 +595,10 @@ fn an_update_cut_short_at_any_step_ends_old_or_new_and_a_rollback_always_ends() 
         }
     }
 }
+
+#[test]
+fn media_permission() {
+    let m = parse_manifest("id = gallery\nname = Gallery\nversion = 1\npermission = media\nability = main ui bin/gallery\n").unwrap();
+    assert!(m.media && m.has(Permission::Media) && !m.camera);
+    assert!(!parse_manifest("id = a\nname = A\nversion = 1\nability = main ui bin/a\n").unwrap().media);
+}
