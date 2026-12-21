@@ -15,6 +15,7 @@ const OP_CLOSE: u64 = 2;
 const OP_NEXT: u64 = 3;
 const OP_RELEASE: u64 = 4;
 const OP_SET: u64 = 5;
+const OP_STILL: u64 = 6;
 /// Buffer `k` of the pool starts at `k * BUF_PITCH` (the service's layout).
 const BUF_PITCH: usize = 0x12_0000;
 
@@ -95,6 +96,18 @@ impl Camera {
         st >= 0 && r[0] == 0
     }
 
+    /// Take a still picture: the sensor changes to its binned 2328x1748 mode, settles with `exposure_lines` (counted as in [`Camera::set_exposure`]) and `gain_code`, and one frame comes back;
+    /// the viewfinder mode returns after. Takes about a second, and the viewfinder's frames are gone meanwhile (drop any held [`Frame`] first). The picture stays valid until the next call.
+    pub fn still(&self, exposure_lines: u32, gain_code: u32) -> Option<Still<'_>> {
+        let (st, r) = crate::call(EP_SLOT, [OP_STILL, exposure_lines as u64, gain_code as u64]);
+        if st < 0 || r[0] != 0 {
+            return None;
+        }
+        let (width, height) = ((r[1] & 0xFFFF_FFFF) as usize, (r[1] >> 32) as usize);
+        let (offset, row_bytes) = ((r[2] & 0xFFFF_FFFF) as usize, (r[2] >> 32) as usize);
+        (width > 0 && height > 0 && row_bytes >= width / 4 * 5).then_some(Still { camera: self, width, height, row_bytes, offset })
+    }
+
     /// Take the next frame (the service captures one; this waits for it).
     pub fn next(&self) -> Result<Frame<'_>, CameraError> {
         let (st, r) = crate::call(EP_SLOT, [OP_NEXT, 0, 0]);
@@ -110,6 +123,24 @@ impl Camera {
             4 => Err(CameraError::Hardware),
             _ => Err(CameraError::Failed),
         }
+    }
+}
+
+/// A still picture (see [`Camera::still`]): packed RAW10 like a [`Frame`], in the pool.
+pub struct Still<'a> {
+    camera: &'a Camera,
+    pub width: usize,
+    pub height: usize,
+    /// Bytes in a row.
+    pub row_bytes: usize,
+    offset: usize,
+}
+
+impl Still<'_> {
+    pub fn data(&self) -> &[u8] {
+        // SAFETY: the pool is mapped read-only for as long as the camera lives and the service has put the picture inside it (it checked the size against the pool); it is not written until the next
+        // request, and `still` borrows the camera.
+        unsafe { core::slice::from_raw_parts((self.camera.pool + self.offset) as *const u8, self.row_bytes * self.height) }
     }
 }
 
