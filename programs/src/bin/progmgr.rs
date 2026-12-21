@@ -587,7 +587,7 @@ impl Mgr {
         if let Some((tid, _)) = self.insts[ix].task {
             cmd.arg(&format!("{tid}"));
         }
-        cmd.image(elf).numeric_arg(entry as u64).heap_pages(m.heap_pages).class(class.number()).threads(m.threads).files(files || allfiles).network(network);
+        cmd.image(elf).numeric_arg(entry as u64).heap_pages(m.heap_pages).class(class.number()).threads(m.threads).files(files || allfiles).network(network).camera(m.camera);
         if spawn {
             // a program that starts programs (a terminal): an endpoint factory for its children's consoles, and a spawn capability that never
             // gives a child more than the program has. File access for children only with `allfiles`: a child's file session is a new one, not

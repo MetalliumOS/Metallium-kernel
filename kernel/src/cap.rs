@@ -77,6 +77,8 @@ pub const R_SPAWN_FS: Rights = 1 << 13;
 pub const R_EP_CREATE: Rights = 1 << 14;
 /// On a Spawn capability: programs it starts may be given network access.
 pub const R_SPAWN_NET: Rights = 1 << 15;
+/// On a Spawn capability: programs it starts may be given the camera (shares bit 14 with `R_EP_CREATE`, which belongs to the Factory kind).
+pub const R_SPAWN_CAMERA: Rights = 1 << 14;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {

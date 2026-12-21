@@ -227,6 +227,10 @@ impl AppContext {
     pub fn notifications(&self) -> crate::notifications::Notifications {
         crate::notifications::Notifications(())
     }
+    /// Media (`media.rs`): the camera, for a program whose manifest says `permission = camera`.
+    pub fn media(&self) -> crate::media::Media {
+        crate::media::Media(())
+    }
     /// Intents (`intents.rs`): send one to another program the manifest says this application may send it to.
     pub fn intents(&self) -> crate::intents::Intents {
         crate::intents::Intents(())

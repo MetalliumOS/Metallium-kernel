@@ -276,6 +276,15 @@ pub fn net_present() -> bool {
     get(OBJ_NET_RING).is_some()
 }
 
+/// The platform's camera frame pool (4 MiB of RAW10 frames the receiver writes; the camera service maps it to write nothing, programs with the camera permission map it read-only).
+/// A platform with a camera makes this object (`PLATFORM_EXT_FIRST + 75`) and runs the service on `EP_CAMERA`.
+pub const OBJ_CAMERA_POOL: u16 = PLATFORM_EXT_FIRST + 75;
+
+/// Whether there is a camera service: the platform made the frame pool.
+pub fn camera_present() -> bool {
+    get(OBJ_CAMERA_POOL).is_some()
+}
+
 #[allow(dead_code)] // (the device table asks `devices::present` now; a platform may still call this)
 pub fn kbd_present() -> bool {
     get(OBJ_KBD_MMIO).is_some()

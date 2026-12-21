@@ -58,6 +58,7 @@ pub struct Command {
     arg: u64,
     files: bool,
     net: bool,
+    camera: bool,
     /// (my slot, child slot, rights mask)
     give: Vec<(u8, u8, u16)>,
     inherit_stdio: bool,
@@ -92,6 +93,7 @@ impl Command {
             arg: 0,
             files: true,
             net: false,
+            camera: false,
             give: Vec::new(),
             inherit_stdio: true,
             image: None,
@@ -162,6 +164,13 @@ impl Command {
         self
     }
 
+    /// Whether the child may use the camera (default no; silently dropped if this program may not hand it out, or the machine has no camera): the camera service's endpoint in the
+    /// child's slot 12 and the frame pool, read-only, in slot 13.
+    pub fn camera(&mut self, yes: bool) -> &mut Command {
+        self.camera = yes;
+        self
+    }
+
     /// Give the child a copy of the capability in my slot `mine` as its slot `theirs`, rights ANDed with `mask`. Slots 0 to 7 travel in the spawn request; any
     /// other slot up to 31 is granted into the new program after it is loaded and *before its first instruction* (it never runs without it; if the grant fails
     /// the start fails). The kernel's own slots cannot be named: 8 to 11 (file and network sessions) and 15 (the console capability); `spawn` refuses them
@@ -211,9 +220,9 @@ impl Command {
         Err(last)
     }
 
-    fn request(&self, console: Option<u64>, fs: bool, net: bool) -> [u8; 96] {
+    fn request(&self, console: Option<u64>, fs: bool, net: bool, camera: bool) -> [u8; 96] {
         let mut b = [0u8; 96];
-        b[4..8].copy_from_slice(&((fs as u32) | (net as u32) << 1 | 4 /* the kernel places the child's mappings */ | (self.threads as u32) << 8).to_le_bytes());
+        b[4..8].copy_from_slice(&((fs as u32) | (net as u32) << 1 | (camera as u32) << 4 | 4 /* the kernel places the child's mappings */ | (self.threads as u32) << 8).to_le_bytes());
         b[8..12].copy_from_slice(&self.budget_pages.to_le_bytes());
         b[24..28].copy_from_slice(&self.class.to_le_bytes());
         b[28..32].copy_from_slice(&self.heap_pages.to_le_bytes());
@@ -272,8 +281,8 @@ impl Command {
         }
         let slot = SPAWN_SLOT.load(Ordering::Relaxed);
         // what the child asks for, then less if the parent may not hand it out
-        for (fs, net) in [(self.files, self.net), (self.files, false), (false, false)] {
-            let mut rq = self.request(console, fs, net);
+        for (fs, net, camera) in [(self.files, self.net, self.camera), (self.files, self.net, false), (self.files, false, false), (false, false, false)] {
+            let mut rq = self.request(console, fs, net, camera);
             rq[40..48].copy_from_slice(&(block.as_ptr() as u64).to_le_bytes());
             rq[48..56].copy_from_slice(&(block.len() as u64).to_le_bytes());
             // a child that has file access is confined to the directory asked for or, by default, to *the same directory as its parent* (`/data` as the parent sees it): a
@@ -304,7 +313,7 @@ impl Command {
             }
             match id {
                 id if id > 0 => return Ok(Child { id }),
-                -1 if fs || net => continue, // not allowed to hand out file or network access: try with less
+                -1 if fs || net || camera => continue, // not allowed to hand out file, network or camera access: try with less
                 e => return Err(Error::from_kernel(e)),
             }
         }

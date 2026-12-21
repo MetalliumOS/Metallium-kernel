@@ -301,6 +301,9 @@ pub const FLAG_NO_FIXED_MAPS: u32 = 4;
 /// Flags bit 3: a position-independent program. The kernel picks a random page-aligned image base in `task::PIE_LO..PIE_HI`
 /// instead of `USER_BASE`; `TASK_BASE` tells the parent which, so that it can relocate the image before loading it.
 pub const FLAG_PIE: u32 = 8;
+/// Flags bit 4: camera access (needs `R_SPAWN_CAMERA`): the camera service's endpoint (send only) in child slot 12, the frame pool (map only, read-only) in slot 13. No session: the camera
+/// service itself decides who may stream, one program at a time.
+pub const FLAG_CAMERA: u32 = 16;
 /// Where each embryo's image area starts (`USER_BASE` unless it was spawned with `FLAG_PIE`).
 static IMG_BASE: crate::table::Table<AtomicUsize> = crate::table::Table::new();
 /// How many pages an image at `base` may have.
@@ -332,6 +335,9 @@ pub fn fixed_maps_allowed(program: usize) -> bool {
 }
 pub const NET_EP_SLOT: usize = 10;
 pub const NET_PAGE_SLOT: usize = 11;
+/// Child slots of the camera capabilities.
+pub const CAMERA_EP_SLOT: usize = 12;
+pub const CAMERA_POOL_SLOT: usize = 13;
 /// Flags bits 8..11: how many threads (besides itself) the program may have at once.
 const THREADS_SHIFT: u32 = 8;
 pub const MAX_THREADS: usize = 8;
@@ -480,7 +486,7 @@ pub fn spawn(parent: usize, spawn_rights: Rights, req_va: usize) -> Result<usize
     }
     let (arg, args_va, args_len) = (u64_at(32), u64_at(40) as usize, u64_at(48) as usize);
     let threads = ((flags >> THREADS_SHIFT) & 0xF) as usize;
-    if flags & !(FLAG_FS | FLAG_NET | FLAG_NO_FIXED_MAPS | FLAG_PIE | 0xF << THREADS_SHIFT) != 0 || args_len > MAX_ARGS || threads > MAX_THREADS {
+    if flags & !(FLAG_FS | FLAG_NET | FLAG_CAMERA | FLAG_NO_FIXED_MAPS | FLAG_PIE | 0xF << THREADS_SHIFT) != 0 || args_len > MAX_ARGS || threads > MAX_THREADS {
         return Err(E_INVAL);
     }
     if flags & FLAG_FS != 0 && spawn_rights & R_SPAWN_FS == 0 {
@@ -489,6 +495,11 @@ pub fn spawn(parent: usize, spawn_rights: Rights, req_va: usize) -> Result<usize
     if flags & FLAG_NET != 0 && spawn_rights & R_SPAWN_NET == 0 {
         return Err(E_PERM);
     }
+    if flags & FLAG_CAMERA != 0 && spawn_rights & crate::cap::R_SPAWN_CAMERA == 0 {
+        return Err(E_PERM);
+    }
+    // (camera on a machine without one: the program starts without it; its calls to the service fail as with the service gone)
+    let flags = if crate::obj::camera_present() { flags } else { flags & !FLAG_CAMERA };
     // (network on a machine without a network service: the program starts without a session, and its network calls fail as they would with the
     // service gone; a phone without its Wi-Fi still opens Settings)
     let flags = if crate::obj::net_present() { flags } else { flags & !FLAG_NET };
@@ -685,6 +696,12 @@ pub fn spawn(parent: usize, spawn_rights: Rights, req_va: usize) -> Result<usize
             if g.kind == Kind::Endpoint && g.rights & R_RECV != 0 {
                 sched::note_recv_endpoint(tid, g.obj);
             }
+        }
+        if flags & FLAG_CAMERA != 0 {
+            let n1 = crate::cap::mint_for(pa, None).ok_or(E_NOMEM)?;
+            t.caps[CAMERA_EP_SLOT] = Cap::new(Kind::Endpoint, crate::ipc::EP_CAMERA, R_SEND, n1);
+            let n2 = crate::cap::mint_for(pa, None).ok_or(E_NOMEM)?;
+            t.caps[CAMERA_POOL_SLOT] = Cap::new(Kind::Memory, crate::obj::OBJ_CAMERA_POOL, R_MAP, n2);
         }
         if net_page.is_some() {
             let n1 = crate::cap::mint_for(pa, None).ok_or(E_NOMEM)?;

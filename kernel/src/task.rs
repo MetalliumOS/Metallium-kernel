@@ -378,7 +378,7 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
                 }
                 install(t, tid, 25, Kind::Sched, 0, R_RT);
                 // programs: the right to create them (and to pass it on), and a demo endpoint they may be given
-                install(t, tid, 26, Kind::Spawn, 0, R_SPAWN | R_SPAWN_FS | R_SPAWN_NET | R_GRANT);
+                install(t, tid, 26, Kind::Spawn, 0, R_SPAWN | R_SPAWN_FS | R_SPAWN_NET | R_SPAWN_CAMERA | R_GRANT);
                 install(t, tid, 12, Kind::Factory, 0, R_EP_CREATE | R_GRANT);
                 install(t, tid, 27, Kind::Endpoint, ipc::EP_DRIVER, R_SEND | R_GRANT);
                 install(t, tid, 28, Kind::Admin, 0, R_REVOKE | R_GRANT | R_POWER | R_FREEZE); // (the console session hands a copy to the program manager for the task manager, and one with only `R_POWER` to the console)
@@ -466,7 +466,7 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
                 install(t, tid, 29, Kind::Endpoint, ipc::EP_SESSIONS, R_SEND); // (the desktop's login screen logs users in through it; only where the conductor starts a session service)
             }
             // the shell starts programs, with file access and a standard-output endpoint it creates itself
-            install(t, tid, 8, Kind::Spawn, 0, R_SPAWN | R_SPAWN_FS | R_SPAWN_NET | R_GRANT); // (grant: the console hands them on to the programs that start programs)
+            install(t, tid, 8, Kind::Spawn, 0, R_SPAWN | R_SPAWN_FS | R_SPAWN_NET | R_SPAWN_CAMERA | R_GRANT); // (grant: the console hands them on to the programs that start programs)
             install(t, tid, 9, Kind::Factory, 0, R_EP_CREATE | R_GRANT);
             if obj::net_present() {
                 // the shell's own network session (`download`, `play URL`): endpoint in slot 12, session page in slot 13

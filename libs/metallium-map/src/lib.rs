@@ -30,7 +30,7 @@
 //! role = launcher                 # the home screen: wallpaper and home windows under the apps; implies display (not shell)
 //! role = lockscreen               # the lock screen: a window above everything that takes all input while it is shown, and may ask the compositor to check the user's passphrase; implies display (not shell)
 //! role = settings                 # the Settings app: an ordinary app that may also change the system's settings at the compositor (brightness, the look, Add user, the accounts list); implies display (not shell)
-//! permission = files              # files | network | display | shell | allfiles | admin | spawn | notifications (repeatable)
+//! permission = files              # files | network | display | shell | allfiles | admin | spawn | notifications | camera (repeatable)
 //! spawn_pages = 4096               # with `spawn`: pages the program may hand down to the programs it starts (default 4096, max 16384)
 //! ability    = main ui bin/counter.pie     # name, kind (ui | service), entry file in the package
 //! handles    = view main          # an intent action this program accepts, and the ability that gets it (repeatable, at most 8)
@@ -110,6 +110,9 @@ pub enum Permission {
     Spawn,
     /// May post notifications (the notification service of the program manager keeps them for the shade).
     Notifications,
+    /// May use the camera (`ctx.media().camera()`): gets the camera service's endpoint and the frame pool, read-only. The service lets one program stream at a time. Declared permission only
+    /// for now (the user cannot take it away in Settings yet).
+    Camera,
     /// May have its `task` abilities run in the background on a schedule (`ctx.tasks()`): the program manager starts them when they are due, in the background
     /// scheduling class, and stops one that runs past its time limit. Without it a package may not declare a task ability.
     Tasks,
@@ -208,6 +211,8 @@ pub struct Manifest {
     pub uses: Vec<ServiceRef>,
     /// `permission = notifications`: it may post notifications.
     pub notifications: bool,
+    /// `permission = camera`: it may use the camera.
+    pub camera: bool,
     /// The intent actions it accepts, and the ability each goes to (at most `MAX_HANDLES`).
     pub handles: Vec<Handler>,
     /// The intent actions it may send to other programs (at most `MAX_SENDS`); an intent to itself needs no declaration.
@@ -235,6 +240,7 @@ impl Manifest {
             Permission::Admin => self.admin,
             Permission::Spawn => self.spawn,
             Permission::Notifications => self.notifications,
+            Permission::Camera => self.camera,
             Permission::Tasks => self.tasks,
         }
     }
@@ -284,6 +290,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
         provides: Vec::new(),
         uses: Vec::new(),
         notifications: false,
+        camera: false,
         handles: Vec::new(),
         sends: Vec::new(),
         tasks: false,
@@ -390,6 +397,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
                 "admin" => m.admin = true,
                 "spawn" => m.spawn = true,
                 "notifications" => m.notifications = true,
+                "camera" => m.camera = true,
                 "tasks" => m.tasks = true,
                 "shell" => {
                     m.shell = true;

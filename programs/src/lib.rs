@@ -42,6 +42,7 @@ pub mod heap;
 pub mod io;
 pub mod intents;
 pub mod ipc;
+pub mod media;
 pub mod msg;
 pub mod notifications;
 // the network client API (sockets, name lookup, ping) lives in the networking repository, checked out next to this one

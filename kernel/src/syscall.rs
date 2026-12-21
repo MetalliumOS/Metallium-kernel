@@ -630,6 +630,7 @@ fn ep_name(e: u16) -> &'static str {
         ipc::EP_TTYD => "tty dispatcher",
         ipc::EP_POWERD => "platform power service",
         ipc::EP_FWD => "firmware store",
+        ipc::EP_CAMERA => "camera service",
         _ => "endpoint",
     }
 }

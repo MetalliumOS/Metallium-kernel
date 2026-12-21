@@ -18,7 +18,7 @@ use core::sync::atomic::{AtomicU16, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use crate::cap::NodeId;
 
 /// Endpoints 0..24 are the boot-time services'; the rest are created at run time (`EP_CREATE`, see below).
-pub const EP_FIRST_DYNAMIC: u16 = 36;
+pub const EP_FIRST_DYNAMIC: u16 = 37;
 /// The most endpoints a boot can have (lock ranks are reserved for this many); `nep()` is how many it does have.
 pub const MAX_EPS: usize = 4400;
 static NEP: AtomicUsize = AtomicUsize::new(0);
@@ -75,6 +75,9 @@ pub const EP_POWERD: u16 = 34;
 /// The platform's firmware store (role 26; a platform whose devices need signed firmware images runs one: it alone maps the archive the boot loader brought, and hands each client
 /// task a read-only copy of the image it may have; others have none).
 pub const EP_FWD: u16 = 35;
+/// The platform's camera service (role 28; a platform with a camera runs it: the sensor, the receiver and the frame ring). Programs with `permission = camera` hold a send capability to it
+/// (`spawn::CAMERA_EP_SLOT`); it answers one streaming program at a time.
+pub const EP_CAMERA: u16 = 36;
 pub const BENCH_PAIRS: usize = 4;
 const QLEN: usize = 8;
 
