@@ -2129,7 +2129,7 @@ program!("progmgr", |_c| {
             let Some(id) = it.next() else { continue };
             if !m.programs.iter().any(|a| a.m.id == id) && fs::metadata(&format!("/data/programs/{id}.gone")).is_err() {
                 let r = m.install(id);
-                println!("[progmgr] default program {id}: {}", if r == OK { "installed" } else { "not installed" });
+                println!("[progmgr] default program {id}: {} (status {})", if r == OK { "installed" } else { "not installed" }, r);
             }
             if it.next() == Some("autostart") {
                 autostart.push(id.into());
