@@ -14,6 +14,7 @@ const OP_OPEN: u64 = 1;
 const OP_CLOSE: u64 = 2;
 const OP_NEXT: u64 = 3;
 const OP_RELEASE: u64 = 4;
+const OP_SET: u64 = 5;
 /// Buffer `k` of the pool starts at `k * BUF_PITCH` (the service's layout).
 const BUF_PITCH: usize = 0x12_0000;
 
@@ -87,6 +88,13 @@ impl Camera {
     pub fn row_bytes(&self) -> usize {
         self.width / 4 * 5
     }
+    /// Set the sensor's exposure (in lines, 1..=780) and analogue gain (the sensor's code: gain = 1024 / (1024 - code), codes 0..=960 are 1x to 16x), for the frames that follow
+    /// (a frame or two later). The receiver's test pattern ignores it. Returns whether the service accepted it.
+    pub fn set_exposure(&self, lines: u32, gain_code: u32) -> bool {
+        let (st, r) = crate::call(EP_SLOT, [OP_SET, lines as u64, gain_code as u64]);
+        st >= 0 && r[0] == 0
+    }
+
     /// Take the next frame (the service captures one; this waits for it).
     pub fn next(&self) -> Result<Frame<'_>, CameraError> {
         let (st, r) = crate::call(EP_SLOT, [OP_NEXT, 0, 0]);
