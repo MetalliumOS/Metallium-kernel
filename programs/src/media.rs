@@ -18,7 +18,7 @@ const OP_SET: u64 = 5;
 const OP_STILL: u64 = 6;
 const OP_FOCUS: u64 = 7;
 /// Buffer `k` of the pool starts at `k * BUF_PITCH` (the service's layout).
-const BUF_PITCH: usize = 0x12_0000;
+const BUF_PITCH: usize = 0x13_0000;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum CameraError {

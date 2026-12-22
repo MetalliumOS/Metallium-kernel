@@ -113,7 +113,12 @@ fn rd64(b: &[u8], o: usize) -> u64 {
 
 /// Segment size is a pure function of the device size, so mount recomputes it.
 fn seg_blocks_for(blocks: u64) -> u64 {
-    (blocks / 32).clamp(4, 32)
+    if blocks >= 262_144 {
+        // 1 GiB and up: the segment grows with the disk (2 MiB on a phone's whole 100 GB), so the segment count (which every commit walks) stays near 50 000; at 1 GiB this is the 32 blocks it always was, so volumes of that size or less keep their layout
+        (blocks / 8192).clamp(32, 512)
+    } else {
+        (blocks / 32).clamp(4, 32)
+    }
 }
 
 impl<D: BlockDev> Lfs<D> {
