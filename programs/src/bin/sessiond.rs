@@ -80,8 +80,9 @@ const E_FAILED: u64 = 6; // storage or start failure
 const E_LOGIN: u64 = 7; // LOGIN: no such user or wrong passphrase (one answer for both: no way to find out which names exist)
 const E_BUSY: u64 = 8; // LOGIN: that user already has a session
 
-/// Files and directories a home may hold (the account holder's own quota; programs under it have theirs, never more).
-const HOME_QUOTA: u64 = 64;
+/// Files and directories a home may hold (the account holder's own quota; programs under it have theirs, never more). The data table holds `NENT` (1024)
+/// entries in all: most of them for the home (its programs, their folders, photos), some left for the system and other accounts.
+const HOME_QUOTA: u64 = 768;
 
 const R_GRANT: u16 = 4;
 const R_SPAWN: u16 = 1 << 12;

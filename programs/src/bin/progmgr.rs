@@ -74,6 +74,74 @@ const OP_FRONT: u64 = 55;
 const OP_RECENT_AT: u64 = 56;
 /// The launcher's and the desktop's: end the app `w1, w2` (as `STOP`: it hears `on_destroy`).
 const OP_APP_CLOSE: u64 = 57;
+/// Asking the user (`docs/PROGRAMS.md`, "Asking the user"). Program endpoint: ASK (`w0 = 58 | consent index << 8 | bit 16: ask now`) whether the caller may have one of
+/// the asked-for permissions (`metallium_map::ASKED`): `[OK, 1, 0]` yes, `[OK, 0, 0]` the user is being asked (ask again, without bit 16, until it is decided),
+/// `E_REFUSED` no (or not declared). Control endpoint (the shell): PROMPT the question waiting for the user (`w1 = 0`: `[OK, id, id]`; `w1 = 1`: `[OK, index, how many
+/// wait]`; `E_STATE` none), ANSWER it (`w0 = 60 | index << 8 | allow << 16`, the id), ASK_GET a program's answers (`[OK, 2 bits per index (0 not asked yet, 1 allowed,
+/// 2 not allowed once, 3 not allowed) | declared << 16 | asks << 24, 0]`), ASK_SET one (`w0 = 62 | index << 8 | state << 16`, the id: Settings).
+const OP_ASK: u64 = 58;
+const OP_PROMPT: u64 = 59;
+const OP_ANSWER: u64 = 60;
+const OP_ASK_GET: u64 = 61;
+const OP_ASK_SET: u64 = 62;
+/// The file picker and the share chooser (`docs/PROGRAMS.md`, "Picking and sharing files"). Program endpoint: PICK (an app: `w0 = 63`, a photo; `w0 = 63 | 1 << 8`,
+/// share the file named by w1, w2 from its own folder) starts the picker (`role = picker`); PICKED (the app, until it is answered: `[OK, name, name]`, the photo
+/// copied into its folder, zero words if the user chose nothing; `E_STATE` not yet); PICK_WHAT (the picker: `[OK, mode, 0]`, `w1 = 1`: the app's name; `E_STATE` nothing
+/// asked); PICK_DONE (the picker: the photo's name, or for a share the app's id; zero words: nothing); SHARE_AT (the picker: the `w1`th app that takes `share`, `w0 bit 8`:
+/// its name).
+const OP_PICK: u64 = 63;
+const OP_PICKED: u64 = 64;
+const OP_PICK_WHAT: u64 = 65;
+const OP_PICK_DONE: u64 = 66;
+const OP_SHARE_AT: u64 = 67;
+/// The intent action a shared file arrives with (its data: the file's name in the receiver's folder).
+const SHARE_ACTION: &str = "share";
+/// Where the photos are, in the shared media folder.
+const PICTURES: &str = "/data/media/Pictures";
+
+/// A file name the picker or an app may name: a plain name in one folder.
+fn plain_name(n: &str) -> bool {
+    !n.is_empty() && n != "." && n != ".." && !n.contains('/') && !n.contains('\0')
+}
+
+/// Copy a file in pieces (photos are megabytes; the manager's heap is small).
+fn copy_file(from: &str, to: &str) -> bool {
+    use metallium_programs::io::{Read, Write};
+    let (Ok(mut a), Ok(mut b)) = (fs::File::open(from), fs::File::create(to)) else { return false };
+    let mut buf = alloc::vec![0u8; 32 * 1024];
+    loop {
+        match a.read(&mut buf) {
+            Ok(0) => return true,
+            Ok(n) => {
+                if b.write_all(&buf[..n]).is_err() {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+}
+const ASK_NONE: u8 = 0;
+const ASK_ALLOWED: u8 = 1;
+const ASK_DENIED_ONCE: u8 = 2;
+const ASK_DENIED: u8 = 3;
+/// The asked-for permissions a program gets only when it starts (camera, photos, network): a change to one restarts a running app.
+const ASK_AT_START: u8 = 0b1011;
+
+/// Where a program's answers are kept: one byte per asked-for permission (`ASK_*`), in `metallium_map::ASKED`'s order.
+fn ask_path(id: &str) -> String {
+    format!("/data/programs/{id}.ask")
+}
+
+fn answers_of(id: &str) -> [u8; 7] {
+    let mut a = [ASK_NONE; 7];
+    if let Ok(b) = fs::read(&ask_path(id)) {
+        for (k, v) in b.iter().take(7).enumerate() {
+            a[k] = *v & 3;
+        }
+    }
+    a
+}
 /// The window service's call that names the program whose app is in front (`MGR_SET_FRONT`; `w1` = its task, 0 none).
 const MGR_SET_FRONT: u64 = 98;
 
@@ -212,6 +280,8 @@ struct Inst {
     off: u8,
     /// A task ability's run: the schedule's id and the tick its time is up.
     task: Option<(u8, u64)>,
+    /// Started again as soon as it has stopped (an asked-for permission it gets only at its start changed).
+    relaunch: bool,
     /// The run was stopped because its time was up.
     timed_out: bool,
 }
@@ -239,6 +309,12 @@ struct Mgr {
     nboard_slot: u64,
     nposted: u32,
     blocked: Vec<String>,
+    /// The questions waiting for the user (program id, consent index), the first one shown by the shell.
+    prompts: Vec<(String, u8)>,
+    /// What the picker is asked: the app that asked, and for a share the file's name in its folder.
+    pick: Option<(String, Option<String>)>,
+    /// Photos picked and not yet collected: (app, name; empty when the user chose nothing).
+    picked: Vec<(String, String)>,
     programs: Vec<Program>,
     insts: Vec<Inst>,
     /// The background tasks' schedules, and the schedule id the next start of a task ability is for.
@@ -541,6 +617,11 @@ impl Mgr {
         let off = (self.insts[ix].off | policy_of(&id)) & PERMISSION_BITS;
         self.insts[ix].off = off;
         let (files, network, display, shell, allfiles, admin) = ((m.files || m.media) && off & 1 == 0, m.network && off & 2 == 0, m.display && off & 4 == 0, m.shell && off & 8 == 0, m.allfiles && off & 16 == 0, m.admin && off & 32 == 0);
+        // (the permissions the user is asked for: only those allowed; photos not allowed is the program's own folder instead of the shared one)
+        let answers = answers_of(&id);
+        let asked_ok = |k: usize| !Self::asks(&m) || answers[k] == ASK_ALLOWED;
+        let network = network && asked_ok(3);
+        let media = m.media && asked_ok(1);
         let spawn = m.spawn && off & 64 == 0;
         if (m.desktop || m.launcher || m.lockscreen || m.settings) && display && DISPLAY.call([0, 0, 0]).is_err() {
             // (the session's console has not given the manager the display endpoint yet: the caller asks again. Asked before anything below makes a capability:
@@ -579,7 +660,7 @@ impl Mgr {
             // the program's own directory is all of /data to it: made now, entered before the program runs its first instruction
             let _ = fs::create_dir("/data/programdata");
             // (`permission = media`: the user's shared media folder instead, the same for every program that has it)
-            let dir = if m.media { String::from("/data/media") } else { data_dir(&id) };
+            let dir = if media { String::from("/data/media") } else { data_dir(&id) };
             let _ = fs::create_dir(&dir);
             cmd.scope(&dir);
             if m.quota != 0 {
@@ -593,7 +674,7 @@ impl Mgr {
         if let Some((tid, _)) = self.insts[ix].task {
             cmd.arg(&format!("{tid}"));
         }
-        cmd.image(elf).numeric_arg(entry as u64).heap_pages(m.heap_pages).class(class.number()).threads(m.threads).files(files || allfiles).network(network).camera(m.camera && !camera_off_of(&id));
+        cmd.image(elf).numeric_arg(entry as u64).heap_pages(m.heap_pages).class(class.number()).threads(m.threads).files(files || allfiles).network(network).camera(m.camera && !camera_off_of(&id) && asked_ok(0));
         if spawn {
             // a program that starts programs (a terminal): an endpoint factory for its children's consoles, and a spawn capability that never
             // gives a child more than the program has. File access for children only with `allfiles`: a child's file session is a new one, not
@@ -684,7 +765,7 @@ impl Mgr {
                         e
                     }
                 };
-                self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, frozen: false, reclaimed: false, inbox: Vec::new(), mail_busy: false, mail_at: 0, mail_n: 0, off: 0, task: None, timed_out: false });
+                self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, frozen: false, reclaimed: false, inbox: Vec::new(), mail_busy: false, mail_at: 0, mail_n: 0, off: 0, task: None, timed_out: false, relaunch: false });
                 self.insts.len() - 1
             }
         };
@@ -783,6 +864,126 @@ impl Mgr {
         m.display && !m.desktop && !m.launcher && !m.lockscreen
     }
 
+    /// Whether the user is asked before the program gets the permissions in `metallium_map::ASKED`: an app on the screen that is not one of the system's own (the shell,
+    /// the Settings app, a program trusted with all files or admin). The others, and programs without windows (no one to ask), get what they declare.
+    fn asks(m: &Manifest) -> bool {
+        Self::is_app(m) && !(m.shell || m.settings || m.picker || m.admin || m.allfiles)
+    }
+
+    /// The folder that is `/data` to program `id` (the shared media folder for one with photos allowed).
+    fn files_root(&self, id: &str) -> String {
+        if self.program(id).is_some_and(|m| m.media) && self.may(id, 1) {
+            String::from("/data/media")
+        } else {
+            data_dir(id)
+        }
+    }
+
+    /// The system's picker (`role = picker`).
+    fn picker_id(&self) -> Option<String> {
+        self.programs.iter().find(|p| p.m.picker).map(|p| p.m.id.clone())
+    }
+
+    /// The apps that take shared files (a handler for `share`), but the one sharing.
+    fn share_targets(&self, but: &str) -> Vec<String> {
+        self.programs.iter().filter(|p| p.m.id != but && p.m.handles.iter().any(|h| h.action == SHARE_ACTION)).map(|p| p.m.id.clone()).collect()
+    }
+
+    /// The picker is done: the photo is copied into the asking app's folder (or the shared file into the chosen app's, which gets a `share` intent), and the app is in front.
+    fn pick_done(&mut self, chosen: &str) -> u64 {
+        let Some((from, share)) = self.pick.take() else { return E_STATE };
+        if !chosen.is_empty() && !plain_name(chosen) {
+            return E_INVALID;
+        }
+        match share {
+            None => {
+                let mut name = String::from(chosen);
+                if !chosen.is_empty() {
+                    let _ = fs::create_dir(&data_dir(&from));
+                    let to = format!("{}/{chosen}", self.files_root(&from));
+                    if !copy_file(&format!("{PICTURES}/{chosen}"), &to) {
+                        println!("[progmgr] picker: {chosen} was not copied for {from}");
+                        name.clear();
+                    } else {
+                        println!("[progmgr] picker: {chosen} copied for {from}");
+                    }
+                }
+                self.picked.retain(|p| p.0 != from);
+                self.picked.push((from.clone(), name));
+                let _ = self.app_launch(&from);
+                OK
+            }
+            Some(file) => {
+                if chosen.is_empty() {
+                    let _ = self.app_launch(&from);
+                    return OK;
+                }
+                if !self.share_targets(&from).iter().any(|t| t == chosen) {
+                    return E_REFUSED;
+                }
+                let _ = fs::create_dir("/data/programdata");
+                let _ = fs::create_dir(&data_dir(chosen));
+                if !copy_file(&format!("{}/{file}", self.files_root(&from)), &format!("{}/{file}", self.files_root(chosen))) {
+                    println!("[progmgr] share: {file} was not copied from {from} to {chosen}");
+                    return E_FAILED;
+                }
+                println!("[progmgr] share: {file} from {from} to {chosen}");
+                let Some((tab, ab)) = self.program(chosen).and_then(|m| m.handles.iter().find(|h| h.action == SHARE_ACTION).map(|h| h.ability.clone())).and_then(|t| self.program(chosen).and_then(|m| m.abilities.iter().position(|a| a.name == t)).map(|ab| (t, ab))) else { return E_NOHANDLER };
+                let _ = tab;
+                let ix = match self.inst(chosen, ab) {
+                    Some(ix) if self.running(&self.insts[ix]) => ix,
+                    _ => {
+                        if self.start(chosen, ab, 0)[0] != OK {
+                            return E_FAILED;
+                        }
+                        match self.inst(chosen, ab) {
+                            Some(ix) => ix,
+                            None => return E_FAILED,
+                        }
+                    }
+                };
+                self.insts[ix].inbox.push(Pending { action: String::from(SHARE_ACTION), data: file, from, extras: (0, 0), foreground: true });
+                self.pump(ix);
+                OK
+            }
+        }
+    }
+
+    /// Whether program `id` may have asked-for permission `k` now (declared, and allowed by the user if it is asked).
+    fn may(&self, id: &str, k: usize) -> bool {
+        let Some(m) = self.program(id) else { return false };
+        m.asked_bits() & 1 << k != 0 && (!Self::asks(m) || answers_of(id)[k] == ASK_ALLOWED)
+    }
+
+    /// Store answer `state` for program `id`'s permission `k`; a running app that gets or loses one it can only have from its start is started again.
+    fn set_answer(&mut self, id: &str, k: usize, state: u8) -> u64 {
+        let Some(m) = self.program(id) else { return E_NOAPP };
+        if k >= 7 || m.asked_bits() & 1 << k == 0 {
+            return E_REFUSED;
+        }
+        let mut a = answers_of(id);
+        let was_allowed = a[k] == ASK_ALLOWED;
+        a[k] = state & 3;
+        if fs::write(&ask_path(id), &a[..]).is_err() {
+            return E_FAILED;
+        }
+        println!("[progmgr] {id}: {} now {}", ["camera", "photos", "notifications", "network", "location", "microphone", "contacts"][k], ["not asked", "allowed", "not allowed (once)", "not allowed"][a[k] as usize]);
+        if ASK_AT_START & 1 << k != 0 && was_allowed != (a[k] == ASK_ALLOWED) {
+            self.relaunch(id);
+        }
+        OK
+    }
+
+    /// A running app is stopped and started again (in front), its saved state kept.
+    fn relaunch(&mut self, id: &str) {
+        let Some(ab) = self.program(id).and_then(Self::app_ability) else { return };
+        if let Some(ix) = self.inst(id, ab).filter(|&ix| self.insts[ix].child.is_some()) {
+            println!("[progmgr] {id}: started again for a permission it gets at its start");
+            self.insts[ix].relaunch = true;
+            let _ = self.stop(id, ab, ticks());
+        }
+    }
+
     /// The first UI ability of an app: the one the launcher starts.
     fn app_ability(m: &Manifest) -> Option<usize> {
         if !Self::is_app(m) {
@@ -828,14 +1029,15 @@ impl Mgr {
     }
 
     /// The launcher's view: the `n`-th installed app.
+    /// (the picker is not listed: it comes when an app asks for it, and is not in the launcher or recents)
     fn app_at(&self, n: usize) -> Option<&Manifest> {
-        self.programs.iter().map(|p| &p.m).filter(|m| Self::app_ability(m).is_some()).nth(n)
+        self.programs.iter().map(|p| &p.m).filter(|m| Self::app_ability(m).is_some() && !m.picker).nth(n)
     }
 
     /// Recents: the running apps (their UI ability has a task), the one in front last first, then those that never were in front; each with its task and its place in
     /// `app_at`'s order.
     fn running_apps(&self) -> Vec<(u64, usize)> {
-        let apps: Vec<&str> = self.programs.iter().map(|p| &p.m).filter(|m| Self::app_ability(m).is_some()).map(|m| m.id.as_str()).collect();
+        let apps: Vec<&str> = self.programs.iter().map(|p| &p.m).filter(|m| Self::app_ability(m).is_some() && !m.picker).map(|m| m.id.as_str()).collect();
         let mut order: Vec<&str> = self.recent.iter().map(|s| s.as_str()).collect();
         order.extend(apps.iter().copied().filter(|a| !self.recent.iter().any(|r| r == a)));
         let mut v = Vec::new();
@@ -1023,6 +1225,40 @@ impl Mgr {
                 None => [E_NOAPP, 0, 0],
             },
             OP_POLICY_SET => self.set_policy(&id, ((w[0] >> 16) as u8) & PERMISSION_BITS, w[0] >> 24 & 1 != 0),
+            OP_PROMPT => {
+                // (a question for an app that is gone, or that was decided meanwhile, is dropped)
+                self.prompts.retain(|p| answers_of(&p.0)[p.1 as usize] != ASK_ALLOWED && answers_of(&p.0)[p.1 as usize] != ASK_DENIED);
+                match self.prompts.first() {
+                    Some((_, k)) if w[1] == 1 => [OK, *k as u64, self.prompts.len() as u64],
+                    Some((pid, _)) => {
+                        let (a, b) = pack(pid);
+                        [OK, a, b]
+                    }
+                    None => [E_STATE, 0, 0],
+                }
+            }
+            OP_ANSWER => {
+                let (k, allow) = (((w[0] >> 8) & 0xFF) as usize, (w[0] >> 16) & 1 != 0);
+                let Some(pos) = self.prompts.iter().position(|p| p.0 == id && p.1 as usize == k) else { return [E_STATE, 0, 0] };
+                self.prompts.remove(pos);
+                let state = if allow {
+                    ASK_ALLOWED
+                } else if answers_of(&id)[k] == ASK_DENIED_ONCE {
+                    ASK_DENIED // (the second no: not asked again; Settings can still allow it)
+                } else {
+                    ASK_DENIED_ONCE
+                };
+                [self.set_answer(&id, k, state), 0, 0]
+            }
+            OP_ASK_GET => match self.program(&id) {
+                Some(m) => {
+                    let a = answers_of(&id);
+                    let packed = a.iter().enumerate().fold(0u64, |v, (k, s)| v | (*s as u64) << (2 * k));
+                    [OK, packed | (m.asked_bits() as u64) << 16 | (Self::asks(m) as u64) << 24, 0]
+                }
+                None => [E_NOAPP, 0, 0],
+            },
+            OP_ASK_SET => [self.set_answer(&id, ((w[0] >> 8) & 0xFF) as usize, ((w[0] >> 16) & 3) as u8), 0, 0],
             OP_GRANT => self.grant_back(&id, ((w[0] >> 16) as u8) & PERMISSION_BITS),
             OP_LIST => match self.programs.get(w[1] as usize) {
                 Some(program) => {
@@ -1505,6 +1741,81 @@ impl Mgr {
             OP_NOTIFY_CANCEL => return self.notify_cancel(sender, w),
             OP_TASK_SCHEDULE => return self.task_schedule(sender, w),
             OP_TASK_CANCEL => return self.task_cancel(sender, w),
+            OP_ASK => {
+                let Some(ix) = self.sender_inst(sender) else { return [E_NOAPP, 0, 0] };
+                let id = self.insts[ix].program.clone();
+                let (k, now) = (((w[0] >> 8) & 0xFF) as usize, (w[0] >> 16) & 1 != 0);
+                let Some(m) = self.program(&id) else { return [E_NOAPP, 0, 0] };
+                if k >= 7 || m.asked_bits() & 1 << k == 0 {
+                    return [E_REFUSED, 0, 0];
+                }
+                if !Self::asks(m) {
+                    return [OK, 1, 0];
+                }
+                let queued = self.prompts.iter().any(|p| p.0 == id && p.1 as usize == k);
+                return match answers_of(&id)[k] {
+                    ASK_ALLOWED => [OK, 1, 0],
+                    ASK_DENIED => [E_REFUSED, 0, 0],
+                    _ if queued => [OK, 0, 0],
+                    _ if now => {
+                        println!("[progmgr] {id} asks for {}: the user is asked", ["the camera", "photos", "notifications", "the network", "location", "the microphone", "contacts"][k]);
+                        self.prompts.push((id, k as u8));
+                        [OK, 0, 0]
+                    }
+                    _ => [E_REFUSED, 0, 0],
+                };
+            }
+            OP_PICK | OP_PICKED => {
+                let Some(ix) = self.sender_inst(sender) else { return [E_NOAPP, 0, 0] };
+                let id = self.insts[ix].program.clone();
+                if w[0] & 0xFF == OP_PICKED {
+                    return match self.picked.iter().position(|p| p.0 == id) {
+                        Some(p) => {
+                            let (a, b) = pack(&self.picked.remove(p).1);
+                            [OK, a, b]
+                        }
+                        None => [E_STATE, 0, 0],
+                    };
+                }
+                let share = if (w[0] >> 8) & 1 != 0 {
+                    let f = id_of(w[1], w[2]);
+                    if !plain_name(&f) || !fs::exists(&format!("{}/{f}", self.files_root(&id))) {
+                        return [E_INVALID, 0, 0];
+                    }
+                    Some(f)
+                } else {
+                    None
+                };
+                let Some(picker) = self.picker_id() else { return [E_NOHANDLER, 0, 0] };
+                println!("[progmgr] {id} {}: the picker starts", if share.is_some() { "shares a file" } else { "asks for a photo" });
+                self.picked.retain(|p| p.0 != id);
+                self.pick = Some((id, share));
+                return self.app_launch(&picker);
+            }
+            OP_PICK_WHAT | OP_PICK_DONE | OP_SHARE_AT => {
+                let Some(ix) = self.sender_inst(sender) else { return [E_NOAPP, 0, 0] };
+                if !self.program(&self.insts[ix].program).is_some_and(|m| m.picker) {
+                    return [E_REFUSED, 0, 0];
+                }
+                let Some((from, share)) = self.pick.clone() else { return [E_STATE, 0, 0] };
+                return match w[0] & 0xFF {
+                    OP_PICK_WHAT if w[1] == 1 => {
+                        let name = self.program(&from).map_or_else(|| from.clone(), |m| m.name.clone());
+                        let (a, b) = pack(&name);
+                        [OK, a, b]
+                    }
+                    OP_PICK_WHAT => [OK, share.is_some() as u64, 0],
+                    OP_SHARE_AT => match self.share_targets(&from).get(w[1] as usize) {
+                        Some(t) => {
+                            let s = if (w[0] >> 8) & 1 != 0 { self.program(t).map_or_else(|| t.clone(), |m| m.name.clone()) } else { t.clone() };
+                            let (a, b) = pack(&s);
+                            [OK, a, b]
+                        }
+                        None => [E_NOAPP, 0, 0],
+                    },
+                    _ => [self.pick_done(&id_of(w[1], w[2])), 0, 0],
+                };
+            }
             OP_TO_BACK => {
                 let Some(ix) = self.sender_inst(sender) else { return [E_NOAPP, 0, 0] };
                 let (id, ab) = (self.insts[ix].program.clone(), self.insts[ix].ability);
@@ -1646,7 +1957,7 @@ impl Mgr {
         let Some(ix) = self.sender_inst(sender) else { return [E_REFUSED, 0, 0] };
         let app = self.insts[ix].program.clone();
         let draft = self.drafts.iter().position(|d| d.0 == sender).map(|p| self.drafts.remove(p).1);
-        if !self.program(&app).is_some_and(|m| m.notifications) {
+        if !self.may(&app, 2) {
             return [E_REFUSED, 0, 0];
         }
         let Some(d) = draft else { return [E_INVALID, 0, 0] };
@@ -2038,6 +2349,9 @@ impl Mgr {
             self.insts[ix].inbox.clear(); // (intents for an instance that is gone with an intended stop; after a crash they wait for the restart)
             self.insts[ix].state = ST_STOPPED;
             self.set_state(entry, ST_STOPPED);
+            if core::mem::take(&mut self.insts[ix].relaunch) {
+                self.insts[ix].restart_at = Some(now + 1);
+            }
         } else {
             println!("[progmgr] {} crashed (exit {code:#x})", self.insts[ix].program);
             self.crashed(ix, now);
@@ -2088,7 +2402,7 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), front: None, recent: Vec::new(), keys, policy };
+    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), front: None, recent: Vec::new(), prompts: Vec::new(), pick: None, picked: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // a package pushed from a debugging host (`<id>.dev` beside its copy: user/src/programs.rs, `DevPush`) lasts until the manager starts again: then the installed one is back
     if let Ok(list) = fs::read_dir("/data/programs") {

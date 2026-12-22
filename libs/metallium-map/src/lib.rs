@@ -119,7 +119,17 @@ pub enum Permission {
     /// May have its `task` abilities run in the background on a schedule (`ctx.tasks()`): the program manager starts them when they are due, in the background
     /// scheduling class, and stops one that runs past its time limit. Without it a package may not declare a task ability.
     Tasks,
+    /// The phone's position (no location service yet: declared, and asked for, ahead of one).
+    Location,
+    /// The microphone (no capture service yet: declared, and asked for, ahead of one).
+    Microphone,
+    /// The user's contacts (no contacts store yet: declared, and asked for, ahead of one).
+    Contacts,
 }
+
+/// The permissions the user is asked for before an app gets them (`docs/PROGRAMS.md`, "Asking the user"), in the order of their consent index: camera, photos (`media`),
+/// notifications, network, location, microphone, contacts.
+pub const ASKED: [Permission; 7] = [Permission::Camera, Permission::Media, Permission::Notifications, Permission::Network, Permission::Location, Permission::Microphone, Permission::Contacts];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
@@ -208,6 +218,9 @@ pub struct Manifest {
     /// `role = settings`: the program is the Settings app: an app like any other (in the launcher, in recents) that the manager also tells the compositor may change the
     /// system's settings there. Needs the display, not the shell.
     pub settings: bool,
+    /// `role = picker`: the system's file picker and share chooser: an app the manager starts when another app asks for a photo or shares a file, the only one that may
+    /// say what the user chose (the manager copies the file). Needs the display and `permission = media`; it is not asked for photos.
+    pub picker: bool,
     /// The services it provides (at most `MAX_PROVIDES`): it gets an endpoint factory to make the endpoint it registers.
     pub provides: Vec<ServiceRef>,
     /// The services it may connect to (at most `MAX_USES`).
@@ -224,6 +237,10 @@ pub struct Manifest {
     pub sends: Vec<String>,
     /// `permission = tasks`: its task abilities may be scheduled.
     pub tasks: bool,
+    /// `permission = location`, `microphone`, `contacts`: declared ahead of the services (see [`Permission::Location`]).
+    pub location: bool,
+    pub microphone: bool,
+    pub contacts: bool,
     /// The language of the package's default strings (`res/strings.txt`): `default_locale`, `en` when not said.
     pub default_locale: String,
     /// With `tasks`: how long one run of a task ability may last, in seconds (`task_seconds`, 1..=`MAX_TASK_SECONDS`, the default); 0 without `tasks`.
@@ -248,7 +265,14 @@ impl Manifest {
             Permission::Camera => self.camera,
             Permission::Media => self.media,
             Permission::Tasks => self.tasks,
+            Permission::Location => self.location,
+            Permission::Microphone => self.microphone,
+            Permission::Contacts => self.contacts,
         }
+    }
+    /// Which of the [`ASKED`] permissions it declares (bit i: `ASKED[i]`).
+    pub fn asked_bits(&self) -> u8 {
+        ASKED.iter().enumerate().filter(|(_, p)| self.has(**p)).fold(0, |b, (i, _)| b | 1 << i)
     }
 }
 
@@ -293,6 +317,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
         launcher: false,
         lockscreen: false,
         settings: false,
+        picker: false,
         provides: Vec::new(),
         uses: Vec::new(),
         notifications: false,
@@ -301,6 +326,9 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
         handles: Vec::new(),
         sends: Vec::new(),
         tasks: false,
+        location: false,
+        microphone: false,
+        contacts: false,
         default_locale: String::from("en"),
         task_seconds: 0,
         abilities: Vec::new(),
@@ -407,6 +435,9 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
                 "camera" => m.camera = true,
                 "media" => m.media = true,
                 "tasks" => m.tasks = true,
+                "location" => m.location = true,
+                "microphone" => m.microphone = true,
+                "contacts" => m.contacts = true,
                 "shell" => {
                     m.shell = true;
                     m.display = true;
@@ -425,6 +456,10 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Error> {
                 }
                 "settings" => {
                     m.settings = true;
+                    m.display = true;
+                }
+                "picker" => {
+                    m.picker = true;
                     m.display = true;
                 }
                 "desktop" => {

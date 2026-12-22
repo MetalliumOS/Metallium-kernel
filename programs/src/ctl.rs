@@ -97,3 +97,51 @@ pub fn set_policy(id: &str, off: u16) -> bool {
     let (a, b) = pack(id);
     ask([OP_POLICY_SET | ((off as u64 & 0x7F) << 16) | ((off as u64 >> 8 & 1) << 24), a, b]).is_some()
 }
+
+const OP_PROMPT: u64 = 59;
+const OP_ANSWER: u64 = 60;
+const OP_ASK_GET: u64 = 61;
+const OP_ASK_SET: u64 = 62;
+
+/// The question waiting for the user (SystemUI shows it): the program's id and name, the permission's consent index ([`crate::permissions::Permission`]), and how many wait.
+pub fn prompt() -> Option<(String, String, usize, usize)> {
+    let r = ask([OP_PROMPT, 0, 0])?;
+    let k = ask([OP_PROMPT, 1, 0])?;
+    let id = unpack(r[1], r[2]);
+    let name = ask([OP_NAME, r[1], r[2]]).map(|n| unpack(n[1], n[2])).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
+    Some((id, name, k[1] as usize, k[2] as usize))
+}
+
+/// The user's answer to the question for program `id`'s permission `k`. Returns whether the manager took it.
+pub fn answer(id: &str, k: usize, allow: bool) -> bool {
+    let (a, b) = pack(id);
+    ask([OP_ANSWER | (k as u64) << 8 | (allow as u64) << 16, a, b]).is_some()
+}
+
+/// Where a program's asked-for permission stands (Settings): never asked, allowed, not allowed once (asked again), not allowed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Consent {
+    NotAsked = 0,
+    Allowed = 1,
+    DeniedOnce = 2,
+    Denied = 3,
+}
+
+/// A program's answers: for each consent index, `None` when it does not declare that permission; and whether the user is asked at all (system programs are not).
+pub fn consents(id: &str) -> Option<([Option<Consent>; 7], bool)> {
+    let (a, b) = pack(id);
+    let r = ask([OP_ASK_GET, a, b])?;
+    let mut out = [None; 7];
+    for (k, o) in out.iter_mut().enumerate() {
+        if r[1] >> (16 + k) & 1 != 0 {
+            *o = Some([Consent::NotAsked, Consent::Allowed, Consent::DeniedOnce, Consent::Denied][(r[1] >> (2 * k) & 3) as usize]);
+        }
+    }
+    Some((out, r[1] >> 24 & 1 != 0))
+}
+
+/// Settings: allow program `id`'s permission `k`, or not (a running app that gets or loses the camera, photos or the network starts again).
+pub fn set_consent(id: &str, k: usize, allow: bool) -> bool {
+    let (a, b) = pack(id);
+    ask([OP_ASK_SET | (k as u64) << 8 | (if allow { 1u64 } else { 3 }) << 16, a, b]).is_some()
+}

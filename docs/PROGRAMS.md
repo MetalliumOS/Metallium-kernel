@@ -225,3 +225,21 @@ The program gets `manifest & !stored & !start`. Nothing can add a permission the
 There is no graphical front end in the tree. A revoke of one of the three capabilities above can be **kept off**, which stores the policy bit after the kernel has accepted the revoke. In a running program only the bits that change at once (window, shell, revoke, spawn) follow in the program manager's record of what it runs without; the others show *on until restart* / *off until restart* until the next start.
 
 **HTTPS.** `metallium_programs::tls::TlsStream` (client code in the networking repository, `client/tls.rs`) is a TCP stream wrapped in TLS 1.2/1.3: `TlsStream::connect(host, port, timeout)` checks the server's certificate chain against the Mozilla roots, the host name and the validity dates against the wall clock (which `netd` sets from network time; with no clock every connection fails), and there is no way to switch the check off; `connect_pinned` trusts only the roots given. It reads and writes plain data (`Read`/`Write`); `fetch https://host/path` is the command-line use, and `tlstest` (QEMU group 8) checks a good certificate and a wrong name, an expired certificate and an unknown authority being refused. The cryptography is the RustCrypto provider of rustls (pure Rust, pre-release, not audited).
+
+## Asking the user (`programs/src/permissions.rs`, in `progmgr` and SystemUI)
+
+Seven permissions are not just declared but **asked for**: camera, photos (`media`: the shared media folder), notifications, network, location, microphone and contacts (in that order: their *consent index*, `metallium_map::ASKED`). Location, microphone and contacts have no services yet; apps can declare them (`permission = location` ...) and ask ahead.
+
+- An app that declares one gets it only once the user allows it. Nothing is asked until the app asks: `permissions::request(Permission::Camera)` (program endpoint `ASK`, 58) queues a question; SystemUI asks the manager for it (`PROMPT`, 59) about five times a second and shows "Allow <app> to use the camera?" over the screen; the answer goes back with `ANSWER` (60). `permissions::check` says where it stands without asking.
+- A "no" can be asked once more (the next `request`); after the second "no" the app is refused without a question. Settings, Apps, <app> lists the asked-for permissions with a switch each (`ASK_GET` 61, `ASK_SET` 62).
+- The answers are kept in `/data/programs/<id>.ask`, one byte per consent index: 0 not asked yet, 1 allowed, 2 not allowed once, 3 not allowed.
+- Camera, photos and network come with a program at its start. When one of them changes while the app runs, the manager stops the app and starts it again at once (its saved state kept). Notifications are checked at each post.
+- The system's own programs are not asked: the shell, Settings, the picker, and programs with `admin` or `allfiles`; neither are programs without a window (there is no one to ask). They get what they declare.
+
+## Picking and sharing files (`programs/src/picker.rs`, in `progmgr`; the picker is `Metallium-window-service/os/src/bin/picker.rs`)
+
+An app never sees another's files, nor the shared media folder without the photos permission. It asks the system instead:
+
+- `picker::pick_photo()` (program endpoint `PICK`, 63) starts the picker app (`role = picker`, not in the launcher or recents), which shows the user's photos. The one chosen is **copied** by the manager into the app's own folder and the app comes back to the front; `picker::picked()` (`PICKED`, 64) names the file (a plain name in its `/data`), or says nothing was chosen.
+- `picker::share(name)` (`PICK` with bit 8) offers a file of the app's folder. The picker lists the apps whose manifest says `handles = share <ability>`; the file is copied into the chosen app's folder, and it gets a `share` intent whose data is the file's name.
+- Only the picker may say what was chosen (`PICK_WHAT` 65, `PICK_DONE` 66, `SHARE_AT` 67). Names are plain file names (no `/`), at most 16 bytes.
