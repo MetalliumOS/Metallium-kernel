@@ -16,6 +16,7 @@ const OP_NEXT: u64 = 3;
 const OP_RELEASE: u64 = 4;
 const OP_SET: u64 = 5;
 const OP_STILL: u64 = 6;
+const OP_FOCUS: u64 = 7;
 /// Buffer `k` of the pool starts at `k * BUF_PITCH` (the service's layout).
 const BUF_PITCH: usize = 0x12_0000;
 
@@ -93,6 +94,12 @@ impl Camera {
     /// (a frame or two later). The receiver's test pattern ignores it. Returns whether the service accepted it.
     pub fn set_exposure(&self, lines: u32, gain_code: u32) -> bool {
         let (st, r) = crate::call(EP_SLOT, [OP_SET, lines as u64, gain_code as u64]);
+        st >= 0 && r[0] == 0
+    }
+
+    /// Move the lens: 0 (rest) ..= 2047. False if the module has no lens motor or the camera is not live.
+    pub fn set_focus(&self, position: u32) -> bool {
+        let (st, r) = crate::call(EP_SLOT, [OP_FOCUS, position as u64, 0]);
         st >= 0 && r[0] == 0
     }
 
