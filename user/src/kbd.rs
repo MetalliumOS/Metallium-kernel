@@ -602,7 +602,8 @@ pub fn kbd_driver() -> ! {
                     _ => reply([1, 0, 0]),
                 }
             }
-            INPUT_ACTIVE => reply([k.active as u64, 0, 0]),
+            // (the tty in front; whether it is the caller's own; and 1 for "the second word is given", which older drivers left 0)
+            INPUT_ACTIVE => reply([k.active as u64, mine as u64, 1]),
             // (a machine without a battery reports none; the phone's build replaces this line with its power driver's answer)
             POWER_STATUS => reply([0, 0, 0]),
             // (a machine without a vibration motor; the phone's build replaces this line with its haptics driver's answer)
