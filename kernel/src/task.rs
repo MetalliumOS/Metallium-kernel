@@ -83,7 +83,7 @@ pub const CONDUCTOR_HEAP_PAGES: usize = 60_000;
 /// What a boot-time task may hand down to the programs it starts: the conductor (which runs the test suites) a good deal
 /// of the machine, the others (shell, the programs task, the fuzzer) 32 MiB.
 pub const CONDUCTOR_BUDGET_PAGES: usize = 30_000;
-pub const ROLE_BUDGET_PAGES: usize = 8_192;
+pub const ROLE_BUDGET_PAGES: usize = 24_576;
 /// Where a task's submission/completion ring page is mapped (see ring.rs).
 /// (the page is put at a random page of the 16 MiB from here, `RING_SLIDE_PAGES`)
 pub const RING_VA: usize = 0x8F00_0000;

@@ -355,7 +355,9 @@ pub const MAX_ARGS: usize = 1024;
 pub const FS_EP_SLOT: usize = 8;
 pub const FS_PAGE_SLOT: usize = 9;
 /// File and network sessions one program may hold for the programs it starts, and the ones programs may never take.
-const SESSION_SHARE: usize = 5;
+// (the program manager is one of these programs and starts every app, a dozen of them live at once on the phone: five were used up by the home screen, SystemUI, Settings, Toolkit and the std demo, and every app after them
+// that wanted files failed to start with E_FULL)
+const SESSION_SHARE: usize = 32;
 const SESSION_RESERVE: usize = 2;
 const NO_FS: u8 = u8::MAX;
 static FS_PAGE: crate::table::Table<AtomicU8> = crate::table::Table::new();

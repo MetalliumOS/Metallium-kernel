@@ -63,6 +63,10 @@ const OP_ADMIN: u64 = 10;
 const OP_NETCONF_GET: u64 = 11;
 const OP_NETCONF_SET: u64 = 12;
 const OP_USERS: u64 = 13;
+/// The system's look (the window service's `Theme::pack` words), kept here so the login screen can show it before anybody is in: `THEME_SET` with the half in bits 8..16 (0: words 0 and 1, 1: words 2 and 3; the
+/// look is kept once the second half is in), `THEME_GET` with the half asked for. Colours are no secret: anyone who can call the service may read and set them.
+const OP_THEME_SET: u64 = 14;
+const OP_THEME_GET: u64 = 15;
 const NETD_ROLE: u64 = 19;
 const ACT_CREATE: u64 = 1;
 const ACT_LOGIN: u64 = 2;
@@ -95,7 +99,7 @@ const SPAWN: u8 = 6;
 /// The display endpoint (send, and the right to pass it on): given only in the interactive boot.
 const DISPLAY: u8 = 3;
 /// Pages a session's program manager may hand down to the programs it starts.
-const SESSION_PAGES: u32 = 7000;
+const SESSION_PAGES: u32 = 20_000;
 const STORE: Endpoint = Endpoint(4);
 
 // the data store's domain calls (`proto::volume`)
@@ -165,6 +169,9 @@ struct Svc {
     last: String,
     /// Each user's look for the login screen (`LOOK`), by name.
     looks: Vec<(String, u64)>,
+    /// The look kept for the login screen (`OP_THEME_SET`), if there is one, and the first half of a new one.
+    theme: Option<[u64; 4]>,
+    theme_half: Option<[u64; 2]>,
     /// The address set by hand (two words: address and mask, gateway and name server), if any.
     netconf: Option<(u64, u64)>,
 }
@@ -226,6 +233,12 @@ impl Svc {
         }
         let _ = fs::write("/data/looks", t.as_bytes());
         [OK, 0, 0]
+    }
+
+    fn load_theme() -> Option<[u64; 4]> {
+        let t = fs::read_to_string("/data/login-theme").ok()?;
+        let w: Vec<u64> = t.split_whitespace().filter_map(|x| u64::from_str_radix(x, 16).ok()).collect();
+        (w.len() == 4).then(|| [w[0], w[1], w[2], w[3]])
     }
 
     fn load_last() -> String {
@@ -513,6 +526,26 @@ impl Svc {
             }
             OP_FROM => self.sessions.iter().rev().find(|s| s.by == w[1]).map_or([E_BAD, 0, 0], Self::describe),
             OP_LOOK => self.set_look(sender, (w[0] >> 8) & 0xFF_FFFF),
+            OP_THEME_SET => match (((w[0] >> 8) & 0xFF) as u8, self.theme_half.take()) {
+                (0, _) => {
+                    self.theme_half = Some([w[1], w[2]]);
+                    [OK, 0, 0]
+                }
+                (1, Some(first)) => {
+                    let t = [first[0], first[1], w[1], w[2]];
+                    if self.theme != Some(t) {
+                        self.theme = Some(t);
+                        let _ = fs::write("/data/login-theme", alloc::format!("{:x} {:x} {:x} {:x}\n", t[0], t[1], t[2], t[3]).as_bytes());
+                    }
+                    [OK, 0, 0]
+                }
+                _ => [E_BAD, 0, 0],
+            },
+            OP_THEME_GET => match (self.theme, ((w[0] >> 8) & 0xFF) as u8) {
+                (Some(t), 0) => [OK, t[0], t[1]],
+                (Some(t), 1) => [OK, t[2], t[3]],
+                _ => [E_BAD, 0, 0],
+            },
             OP_LOOK_OF => {
                 let mut raw = [0u8; 16];
                 raw[..8].copy_from_slice(&w[1].to_le_bytes());
@@ -528,7 +561,7 @@ impl Svc {
 
 program!("sessiond", |_c| {
     process::set_capabilities(SPAWN as u64, FACTORY as u64);
-    let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last(), looks: Svc::load_looks(), netconf: Svc::load_netconf() };
+    let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last(), looks: Svc::load_looks(), theme: Svc::load_theme(), theme_half: None, netconf: Svc::load_netconf() };
     println!("[sessiond] up: {} account(s)", svc.accounts.len());
     let ctl = Endpoint(0);
     loop {
