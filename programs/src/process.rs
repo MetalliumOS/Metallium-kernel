@@ -59,6 +59,7 @@ pub struct Command {
     files: bool,
     net: bool,
     camera: bool,
+    audio_ctl: bool,
     audio: bool,
     /// (my slot, child slot, rights mask)
     give: Vec<(u8, u8, u16)>,
@@ -95,6 +96,7 @@ impl Command {
             files: true,
             net: false,
             camera: false,
+            audio_ctl: false,
             audio: false,
             give: Vec::new(),
             inherit_stdio: true,
@@ -173,6 +175,12 @@ impl Command {
         self
     }
 
+    /// Whether the child may change the system volume (default no; only the program manager can hand it out): the audio service's control endpoint in the child's slot 16.
+    pub fn audio_ctl(&mut self, yes: bool) -> &mut Command {
+        self.audio_ctl = yes;
+        self
+    }
+
     /// Whether the child may play sound (default no; dropped on a machine with no audio): the audio service's endpoint in the child's slot 14 (`audio::Stream`).
     pub fn audio(&mut self, yes: bool) -> &mut Command {
         self.audio = yes;
@@ -230,7 +238,7 @@ impl Command {
 
     fn request(&self, console: Option<u64>, fs: bool, net: bool, camera: bool) -> [u8; 96] {
         let mut b = [0u8; 96];
-        b[4..8].copy_from_slice(&((fs as u32) | (net as u32) << 1 | (camera as u32) << 4 | (self.audio as u32) << 5 | 4 /* the kernel places the child's mappings */ | (self.threads as u32) << 8).to_le_bytes());
+        b[4..8].copy_from_slice(&((fs as u32) | (net as u32) << 1 | (camera as u32) << 4 | (self.audio as u32) << 5 | (self.audio_ctl as u32) << 6 | 4 /* the kernel places the child's mappings */ | (self.threads as u32) << 8).to_le_bytes());
         b[8..12].copy_from_slice(&self.budget_pages.to_le_bytes());
         b[24..28].copy_from_slice(&self.class.to_le_bytes());
         b[28..32].copy_from_slice(&self.heap_pages.to_le_bytes());

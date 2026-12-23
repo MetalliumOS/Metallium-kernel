@@ -11,6 +11,8 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
 const EP_SLOT: u64 = 14;
+/// The control endpoint (only SystemUI and Settings have it): the system volume.
+const CTL_SLOT: u64 = 16;
 const OP_KICK: u64 = 1;
 const OP_OPEN: u64 = 2;
 const OP_CLOSE: u64 = 3;
@@ -217,8 +219,8 @@ pub fn master_volume() -> Option<u32> {
     (st >= 0 && r[0] == 0).then_some(r[1] as u32)
 }
 
-/// Set the system volume (0 to 100 percent). True if the service took it.
+/// Set the system volume (0 to 100 percent). True if the service took it: only SystemUI and Settings hold the control endpoint, any other program gets false.
 pub fn set_master_volume(percent: u32) -> bool {
-    let (st, r) = crate::call(EP_SLOT, [OP_MASTER, percent.min(100) as u64, 0]);
+    let (st, r) = crate::call(CTL_SLOT, [OP_MASTER, percent.min(100) as u64, 0]);
     st >= 0 && r[0] == 0
 }

@@ -66,6 +66,9 @@ pub const EP_MONKEY: u16 = 19;
 pub const EP_NET: u16 = 20;
 /// The audio service (a platform with an audio device runs it as role 20; others have none).
 pub const EP_AUDIO: u16 = 21;
+/// The audio service's control endpoint: not a queue of its own, a name for `EP_AUDIO` that marks the message (`Msg::ctl`, bit 1 of the receiver's x5). Only SystemUI and Settings hold it
+/// (`FLAG_AUDIO_CTL`, given by the program manager), and the service lets only those messages change the system volume.
+pub const EP_AUDIO_CTL: u16 = 37;
 /// The consoles of ttys 1..11 (role 22), each told when a session has its tty: 22..=32 (the first three ttys 1..3 as before). Only the tty dispatcher (role 23) holds them.
 pub const EP_TTY: u16 = 22;
 /// The tty dispatcher (role 23): the conductor's one way to the consoles. `w[0]` = the request, tty number << 32; it passes the request on to that tty's console.
@@ -88,9 +91,11 @@ pub struct Msg {
     /// 0 = synchronous caller blocked in IPC_CALL; otherwise 1 + index of the async call in the sender's ring.
     pub tag: u8,
     pub w: [u64; 3],
+    /// Sent through `EP_AUDIO_CTL` (delivered on `EP_AUDIO`, marked).
+    pub ctl: bool,
 }
 
-const NO_MSG: Msg = Msg { sender: 0, call: false, tag: 0, w: [0; 3] };
+const NO_MSG: Msg = Msg { sender: 0, call: false, tag: 0, w: [0; 3], ctl: false };
 
 pub struct Endpoint {
     q: [Msg; QLEN],
@@ -305,7 +310,7 @@ fn deliver_regs(rcv: usize, m: &Msg) {
     f.x[2] = m.w[0];
     f.x[3] = m.w[1];
     f.x[4] = m.w[2];
-    f.x[5] = m.call as u64;
+    f.x[5] = m.call as u64 | (m.ctl as u64) << 1;
 }
 
 pub enum SendErr {
@@ -315,6 +320,7 @@ pub enum SendErr {
 /// Send `m` (from task `cur`) to endpoint `e`. For a synchronous call the sender is left
 /// blocked in `CallWait`; the caller of this function then reports `Block`.
 pub fn send(cur: usize, e: u16, m: Msg) -> Result<(), SendErr> {
+    let (e, m) = if e == EP_AUDIO_CTL { (EP_AUDIO, Msg { ctl: true, ..m }) } else { (e, m) };
     let mut ep = lock_ep(e);
     let sync_call = m.call && m.tag == 0;
     if let Some(r) = ep.waiter.take() {
