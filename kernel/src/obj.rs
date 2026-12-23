@@ -285,6 +285,15 @@ pub fn camera_present() -> bool {
     get(OBJ_CAMERA_POOL).is_some()
 }
 
+/// The audio ring (`PLATFORM_EXT_FIRST + 15`): a platform with a loudspeaker makes it and runs the audio service on `EP_AUDIO`; programs started with `FLAG_AUDIO` get the
+/// service's endpoint.
+pub const OBJ_AUDIO_RING: u16 = PLATFORM_EXT_FIRST + 15;
+
+/// Whether there is an audio service: the platform made the ring.
+pub fn audio_present() -> bool {
+    get(OBJ_AUDIO_RING).is_some()
+}
+
 #[allow(dead_code)] // (the device table asks `devices::present` now; a platform may still call this)
 pub fn kbd_present() -> bool {
     get(OBJ_KBD_MMIO).is_some()

@@ -34,6 +34,7 @@ pub const SYSINFO: u64 = 21;
 pub mod ability;
 pub mod app;
 pub mod apps;
+pub mod audio;
 pub mod async_rt;
 pub mod env;
 pub mod fs;
