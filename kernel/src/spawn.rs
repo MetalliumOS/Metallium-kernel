@@ -40,7 +40,8 @@ const MAX_DELEG: usize = 8;
 const MAX_HEAP: usize = 16384;
 const DEFAULT_HEAP: usize = 256;
 /// Most programs one program may have at a time (zombies and embryos count), and the same for a boot-time task.
-const MAX_CHILDREN_PROGRAM: usize = 8;
+// (the program manager is a program too: SystemUI, the home screen and six apps made eight, and the ninth refused to start with E_FULL, whatever it was)
+const MAX_CHILDREN_PROGRAM: usize = 32;
 /// A boot-time task (the shell, the program manager) is trusted with as many programs at once as there are slots (at least this many).
 const MAX_CHILDREN_ROLE: usize = 64;
 /// What every program costs its parent's budget on top of its heap quota and its own budget: its stack and page tables.
