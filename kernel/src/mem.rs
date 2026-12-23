@@ -447,3 +447,24 @@ pub fn largest_free_run() -> usize {
 pub fn free_runs() -> usize {
     metallium_compact::free_runs(&*lock())
 }
+
+/// The free runs, lowest first, as (physical start, frames): up to `out.len()` of them; how many there are. For a failure report (where the memory went).
+pub fn free_run_list(out: &mut [(usize, usize)]) -> usize {
+    let m = lock();
+    let (mut n, mut i) = (0, 0);
+    while i < m.nframes {
+        if m.kind[i] == FKind::Free {
+            let s = i;
+            while i < m.nframes && m.kind[i] == FKind::Free {
+                i += 1;
+            }
+            if n < out.len() {
+                out[n] = (RAM_BASE + s * PAGE, i - s);
+            }
+            n += 1;
+        } else {
+            i += 1;
+        }
+    }
+    n
+}
