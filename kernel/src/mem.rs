@@ -432,6 +432,30 @@ pub fn alloc_contig(n: usize, owner: Owner) -> Option<usize> {
     Some(RAM_BASE + start * PAGE)
 }
 
+/// [`alloc_contig`], from physical address `above` up (the first run that fits there): for memory a device reaches through its own translation, which need not take the
+/// low memory others must have. `None` when no run fits there.
+pub fn alloc_contig_above(n: usize, owner: Owner, above: usize) -> Option<usize> {
+    let start = {
+        let mut m = lock();
+        let from = above.saturating_sub(RAM_BASE) / PAGE;
+        let start = metallium_compact::find_run(&*m, from.max(m.low_hint), n)?;
+        for i in start..start + n {
+            m.claim(i, owner, FKind::Pinned);
+        }
+        // (`low_hint` stays: no frame below it was freed or taken here, unless the run began at it)
+        let mut h = m.low_hint;
+        while h < m.nframes && m.kind[h] != FKind::Free {
+            h += 1;
+        }
+        m.low_hint = h;
+        start
+    };
+    for i in start..start + n {
+        zero(RAM_BASE + i * PAGE);
+    }
+    Some(RAM_BASE + start * PAGE)
+}
+
 pub fn free_frames() -> usize {
     lock().free
 }
