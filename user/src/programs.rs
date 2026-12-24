@@ -693,6 +693,11 @@ impl DevPush {
         b[..id.len()].copy_from_slice(id.as_bytes());
         let (w1, w2) = (u64::from_le_bytes(b[..8].try_into().unwrap()), u64::from_le_bytes(b[8..].try_into().unwrap()));
         let stop = call(mgr, [4, w1, w2]);
+        if stop.0 == 0 && stop.1[0] != 0 {
+            // (not running: nothing to restart. Starting it would throw every pushed app onto the screen: it takes the new package the next time somebody opens it)
+            println!("[push] {id}: {} bytes installed; not running, so it starts from the new package when it is next opened", pkg.len());
+            return;
+        }
         let mut started = None;
         for _ in 0..100 {
             let r = call(mgr, [3, w1, w2]);
