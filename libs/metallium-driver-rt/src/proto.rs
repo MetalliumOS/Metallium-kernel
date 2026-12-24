@@ -128,6 +128,10 @@ pub mod gpu {
     /// from the place `w2` (sx | sy << 16, picture coordinates), replacing what is there, or with bit 32 of `w0` set blended over it (the picture's top byte is its alpha, premultiplied). Sub-op 2: slot `w0 >> 40 & 0xFF`'s picture (one of the whole screen) is drawn onto the rectangle from the same place, then the slot's picture is blended
     /// over it as in sub-op 1, in one call. Replies as `GPU_GLASS`, and 3: done, but keeping a picture of another size than the slot's made the GPU drop the other slots' pictures.
     pub const GPU_LAYER: u64 = 47;
+    /// From the screen task (role 13): copy a quarter-size picture of what the screen shows (every 4th pixel of every 4th row, `0x00RRGGBB`, `W / 4` x `H / 4`) into the snapshot memory the
+    /// kernel shares with it (slot 28 of the driver, slot 20 of the screen task), from the driver's cached view of the scanned-out buffer, where reading it from the compositor's own
+    /// write-combining mapping costs 40 ms. Replies `[0, W / 4 | H / 4 << 32, 0]`; 2 not the screen task, 1 the driver has no snapshot memory (or the screen is not 32 bits a pixel).
+    pub const GPU_SNAPSHOT: u64 = 50;
     /// The version of this module's protocol: bumped when an op or a field changes meaning in a way an older client or driver would misread. (`GPU_FENCE` and `PRESENT_ASYNC` are
     /// additions that an older driver answers as an unknown op or ignores: a client finds out from the reply, so the version did not change.)
     pub const VERSION: u32 = 1;
