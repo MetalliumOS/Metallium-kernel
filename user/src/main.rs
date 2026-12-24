@@ -681,7 +681,7 @@ pub extern "C" fn _start(role: u64, arg1: u64) -> ! {
         2 => driver(),
         4 => blk::blk_driver(),
         12 => gpu::gpu_driver(),
-        13 => info::info_task(),
+        13 => info::info_task(arg1),
         22 => info::tty_console_task(),
         23 => info::tty_dispatcher(),
         14 => kbd::kbd_driver(),

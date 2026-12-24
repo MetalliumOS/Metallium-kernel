@@ -475,6 +475,8 @@ pub const BANNER_SUFFIX: &str = "";
 pub const SEED_SOURCE: &str = "fw_cfg ";
 /// Whether the machine has the SMMUv3 the kernel confines devices with.
 pub const HAS_SMMU: bool = true;
+/// Whether a debugging build may replace a service's code while the machine runs (`ROLE_IMAGE`, `task::set_role_image`): only a platform that has a way to push it.
+pub const DEV_ROLE_IMAGES: bool = false;
 /// The compressed swap store: bytes of pool, and entries (a platform with memory to spare gives a bigger one; the memory daemon reads it from SYSINFO page 17).
 pub const SWAP_POOL_BYTES: usize = 2 * 1024 * 1024;
 pub const SWAP_SLOTS: usize = 2048;

@@ -222,7 +222,7 @@ pub fn set_exit_code(tid: usize, code: u64) {
 }
 
 /// Copy `dst.len()` bytes from the caller's address space; false if any of it is not mapped.
-fn copy_from_user(tid: usize, mut va: usize, dst: &mut [u8]) -> bool {
+pub(crate) fn copy_from_user(tid: usize, mut va: usize, dst: &mut [u8]) -> bool {
     let tid = task::aspace(tid); // (a thread reads its program's memory)
     let mut done = 0;
     while done < dst.len() {

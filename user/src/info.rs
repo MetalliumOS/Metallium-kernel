@@ -73,7 +73,7 @@ pub fn ram(f: &Facts) -> String {
     format!("{} MiB / {} MiB", (f.ram_pages - free) * 4096 >> 20, f.ram_pages * 4096 >> 20)
 }
 
-pub fn info_task() -> ! {
+pub fn info_task(tid: u64) -> ! {
     if mem_map(2, FB_VA, true) != 0 {
         println!("[shell] cannot map the framebuffer");
         exit(1)
@@ -81,7 +81,9 @@ pub fn info_task() -> ! {
     let fb = va(FB_VA) as *mut u32;
     // (the desktop's login screen, the window service: in the interactive boot it does not return; elsewhere there is no login, only the plain prompt below
     // for a locked volume)
-    crate::screen::desktop_login();
+    // (built again by the kernel under a session that has the screen: it crashed, or a debugging build pushed a new window service: the desktop does not ask for the login again)
+    let resumed = sysinfo_at(3, tid)[4] > 0;
+    crate::screen::desktop_login(resumed);
     crate::login::unlock_screen(fb); // (an encrypted, locked data volume: ask for the passphrase before anything else)
     if sysinfo(2)[3] == 15 {
         // (`make tty-test`: a task that is neither the input driver nor the conductor may not switch the screen)
@@ -130,7 +132,7 @@ pub fn tty_console_task() -> ! {
                 }
                 // the desktop's login screen, as on tty 0 (it does not return: once somebody has logged in, the conductor hands this console the session, `INFO_CONSOLE`,
                 // which the desktop's `session` takes); without a desktop there is no login on another tty, only the plain prompt
-                crate::screen::desktop_login();
+                crate::screen::desktop_login(false);
                 // returns when somebody has logged in; whose session it is, the conductor finds out from the session service (it asks which session this task logged in)
                 crate::login::unlock_screen(va(FB_VA) as *mut u32);
             }

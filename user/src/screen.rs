@@ -94,18 +94,18 @@ fn session_display(w2: u64) -> u64 {
 /// has the screen from then on (a locked volume's passphrase, a damaged volume, the first account: all its own). Only in the interactive boot, with a session
 /// service; elsewhere (no accounts) it returns at once, and the plain prompt asks for a locked volume's passphrase.
 #[cfg(desktop)]
-pub fn desktop_login() {
+pub fn desktop_login(resumed: bool) {
     let interactive = sysinfo(2)[1] != 0 && matches!(sysinfo(2)[3], 0 | 16);
     let sessions = crate::login::sessions_slot();
     if !interactive || sessions == 0 {
         return;
     }
     println!("[console] the window service logs the user in");
-    metallium_desktop_boot::metallium_desktop_login(1, 4, 2, FB_VA, crate::login::SL_STORE, sessions, wait_session);
+    metallium_desktop_boot::metallium_desktop_login(1, 4, 2, FB_VA, crate::login::SL_STORE, sessions, wait_session, resumed);
     println!("[console] no login here (no session service)");
 }
 #[cfg(not(desktop))]
-pub fn desktop_login() {}
+pub fn desktop_login(_resumed: bool) {}
 
 /// For the window service, once somebody logged in at its login screen: wait for the conductor to hand this console the session (`INFO_CONSOLE`, as `info_task` does), and
 /// give the desktop what it needs: `[display endpoint, program manager, power right, control endpoint]`.

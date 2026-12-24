@@ -120,6 +120,16 @@ pub mod phys {
         unsafe { core::slice::from_raw_parts_mut(va(pa) as *mut u8, len) }
     }
 
+    /// A read-only view of `len` bytes of RAM at `pa`, for an image that lives in frames allocated to the kernel and kept (`task::set_role_image`): in one piece in the kernel's
+    /// address space (wholly in the identity window or wholly in the direct map), else `None`. The caller keeps the frames, and does not write them, while the slice is in use.
+    pub fn image(pa: usize, len: usize) -> Option<&'static [u8]> {
+        if !in_ram(pa, len, 1) || (pa < ID_END && pa + len > ID_END) {
+            return None;
+        }
+        // SAFETY: `pa..pa+len` is in RAM (checked) and reached through one linear mapping (checked); the caller keeps the frames and never writes them while the slice lives.
+        Some(unsafe { core::slice::from_raw_parts(va(pa) as *const u8, len) })
+    }
+
     /// Is `pa` the start of a whole, aligned frame of RAM?
     pub fn is_ram_page(pa: usize) -> bool {
         in_ram(pa, PAGE, PAGE)

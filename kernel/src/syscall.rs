@@ -130,6 +130,9 @@ pub const MEM_ASSIGN: u64 = 56;
 /// FREEZE(admin slot, task, on) -> how many tasks (threads) were held back (`on` = 1) or released (0), or (`on` = 2, only for a frozen program) how many of its pages went to the compressed store (and from there to the pager); only a program the caller started: while a program is frozen none of its threads is scheduled (its sleeps and replies still
 /// complete underneath, and it goes on from where it was at release). Needs an `Admin` capability with `R_FREEZE`; only programs started at run time can be named, never the caller's own.
 pub const FREEZE: u64 = 57;
+/// ROLE_IMAGE(admin slot, role, address, length): a debugging build (`platform::DEV_ROLE_IMAGES`) takes `length` bytes at `address` (a position-independent boot image, as `user.elf`)
+/// as the code of the console role (13) from now on: it is used when that task is built again (`KILL_ROLE` restarts it). Needs an `Admin` capability with `R_KILL`. `E_NOSYS` elsewhere.
+pub const ROLE_IMAGE: u64 = 58;
 pub const SC_RT_SET: u64 = 1;
 pub const SC_RT_WAIT: u64 = 2;
 pub const SC_RT_CLEAR: u64 = 3;
@@ -211,6 +214,7 @@ fn run(cur: usize) -> (u64, Out) {
         NCPUS => Out::Ret(crate::smp::online_mask().count_ones() as i64),
         SYSINFO => sysinfo(cur, a1, a2),
         KILL_ROLE => kill_role(cur, a1, a2),
+        ROLE_IMAGE => role_image(cur, a1, a2, a3, a4),
         REVOKE_OF => revoke_of(cur, a1, a2, a3),
         FREEZE => freeze_call(cur, a1, a2, a3),
         RESTORE_OF => restore_of(cur, a1, a2, a3),
@@ -1122,10 +1126,18 @@ fn kill_role(cur: usize, slot: u64, role: u64) -> Out {
     if let Err(e) = lookup(cur, slot, Kind::Admin, R_KILL) {
         return Out::Ret(e);
     }
-    if !matches!(role, 4 | 5 | 6 | 7 | 12 | 14 | 18 | 19) {
+    if !matches!(role, 4 | 5 | 6 | 7 | 12 | 14 | 18 | 19) && !(role == task::DEV_IMAGE_ROLE as u64 && crate::platform::DEV_ROLE_IMAGES) {
         return Out::Ret(E_INVAL);
     }
     Out::Ret(task::condemn_role(role as u8, sched::Doom::Killed) as i64)
+}
+
+/// Replace the code the console role is built from (see `ROLE_IMAGE`).
+fn role_image(cur: usize, slot: u64, role: u64, va: u64, len: u64) -> Out {
+    if let Err(e) = lookup(cur, slot, Kind::Admin, R_KILL) {
+        return Out::Ret(e);
+    }
+    Out::Ret(task::set_role_image(cur, role, va as usize, len as usize))
 }
 
 /// Whether the capability `c` in `slot` of program `t` is one that revoking would destroy something with: the creator's capability of an endpoint or of

@@ -109,6 +109,64 @@ const STABLE_TICKS: u64 = 300;
 
 static USER_IMG: &[u8] = include_bytes!("../../user/build/user.elf");
 
+/// The one role whose code a debugging build may replace while the machine runs (the console: the window service).
+pub const DEV_IMAGE_ROLE: u8 = 13;
+/// The replacement images: two places, the newest (`DEV_CUR`: its place + 1, 0 for none) and the one before it, which a restart may still be reading: the next push frees the older.
+static DEV_PA: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static DEV_LEN: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static DEV_CUR: AtomicUsize = AtomicUsize::new(0);
+
+/// The image a task of `role` is built from: the one in the boot image, or (the console of a debugging build) the one pushed last.
+fn image_for(role: u8) -> &'static [u8] {
+    let c = DEV_CUR.load(Ordering::Acquire);
+    if role == DEV_IMAGE_ROLE && c != 0 {
+        if let Some(img) = crate::frame::phys::image(DEV_PA[c - 1].load(Ordering::Relaxed), DEV_LEN[c - 1].load(Ordering::Relaxed)) {
+            return img;
+        }
+    }
+    USER_IMG
+}
+
+/// `ROLE_IMAGE`: take `len` bytes at `va` of the caller's memory as the console's code from the next time it is built. Checked as a boot image is (a position-independent ELF the loader accepts).
+pub fn set_role_image(cur: usize, role: u64, va: usize, len: usize) -> i64 {
+    use crate::syscall::{E_INVAL, E_NOMEM, E_NOSYS};
+    if !crate::platform::DEV_ROLE_IMAGES {
+        return E_NOSYS;
+    }
+    if role != DEV_IMAGE_ROLE as u64 || len < 32 || len > metallium_loader::MAX_FILE {
+        return E_INVAL;
+    }
+    let pages = len.div_ceil(PAGE);
+    // the place the older image had goes first (the newest stays: a restart may be reading it)
+    let cur_slot = DEV_CUR.load(Ordering::Acquire).wrapping_sub(1);
+    let s = if cur_slot == 0 { 1 } else { 0 };
+    let (old_pa, old_len) = (DEV_PA[s].swap(0, Ordering::AcqRel), DEV_LEN[s].swap(0, Ordering::AcqRel));
+    for i in 0..old_len.div_ceil(PAGE) {
+        mem::free(old_pa + i * PAGE);
+    }
+    let Some(pa) = mem::alloc_contig(pages, mem::OWNER_KERNEL) else { return E_NOMEM };
+    let give_back = |pa: usize| (0..pages).for_each(|i| mem::free(pa + i * PAGE));
+    let mut buf = [0u8; PAGE];
+    for i in 0..pages {
+        let n = (len - i * PAGE).min(PAGE);
+        if !crate::spawn::copy_from_user(cur, va + i * PAGE, &mut buf[..n]) {
+            give_back(pa);
+            return E_INVAL;
+        }
+        crate::frame::phys::copy_to(pa + i * PAGE, &buf[..n]);
+    }
+    let ok = crate::frame::phys::image(pa, len).and_then(|img| metallium_loader::plan(img).ok()).is_some_and(|p| p.is_pie());
+    if !ok {
+        give_back(pa);
+        return E_INVAL;
+    }
+    DEV_PA[s].store(pa, Ordering::Relaxed);
+    DEV_LEN[s].store(len, Ordering::Relaxed);
+    DEV_CUR.store(s + 1, Ordering::Release);
+    kprintln!("[kernel] the console is built from a pushed image of {len} bytes from now on");
+    0
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
     Free,
@@ -381,7 +439,7 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
                 install(t, tid, 26, Kind::Spawn, 0, R_SPAWN | R_SPAWN_FS | R_SPAWN_NET | R_SPAWN_CAMERA | R_GRANT);
                 install(t, tid, 12, Kind::Factory, 0, R_EP_CREATE | R_GRANT);
                 install(t, tid, 27, Kind::Endpoint, ipc::EP_DRIVER, R_SEND | R_GRANT);
-                install(t, tid, 28, Kind::Admin, 0, R_REVOKE | R_GRANT | R_POWER | R_FREEZE); // (the console session hands a copy to the program manager for the task manager, and one with only `R_POWER` to the console)
+                install(t, tid, 28, Kind::Admin, 0, R_REVOKE | R_GRANT | R_POWER | R_FREEZE | if crate::platform::DEV_ROLE_IMAGES { R_KILL } else { 0 }); // (R_KILL: only a debugging build, for `ROLE_IMAGE`; the copies handed on never carry it) (the console session hands a copy to the program manager for the task manager, and one with only `R_POWER` to the console)
             }
             if crate::platform::chaos_seed() != 0 {
                 // chaos mode: the conductor drives a workload against every service and starts the monkey
@@ -569,14 +627,15 @@ fn build(t: &mut Task, tid: usize) -> Result<(), &'static str> {
     let own = owner(tid);
     // The boot-time programs are one position-independent ELF file, read by the same loader that user programs go through
     // and put at a fresh random base each time a task is built (a restarted service moves).
-    let mut plan = metallium_loader::plan(USER_IMG).map_err(|_| "bad user image")?;
+    let img = image_for(info(tid).role);
+    let mut plan = metallium_loader::plan(img).map_err(|_| "bad user image")?;
     if !plan.is_pie() {
         return Err("user image not position-independent");
     }
     let base = random_pie_base();
     plan.rebase(base);
     let l1 = mmu::new_space(own).ok_or("out of memory")?;
-    for (va, page, flags) in plan.pages(USER_IMG) {
+    for (va, page, flags) in plan.pages(img) {
         let pa = mem::alloc_movable(own, tid, va).ok_or("out of memory")?;
         crate::frame::phys::copy_to(pa, &page[..PAGE]);
         let perm = if flags & metallium_loader::X != 0 {

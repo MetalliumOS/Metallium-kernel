@@ -475,7 +475,7 @@ pub fn console_session() -> ! {
         // copy to the programs that ask for a display) as slot 3, the endpoint factory and the spawn capability as 5 and 6 (with the right to
         // hand them on: a program with `permission = spawn` gets a narrowed copy of each, never with that right), file access, and a budget of
         // pages for the programs it starts
-        let mut rq = Req::new().fs().heap(4096).budget(24000).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0xFFFF & !0x800); // (the revoke authority: the manager hands it to the task manager)
+        let mut rq = Req::new().fs().heap(4096).budget(24000).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0xFFFF & !0x800 & !0x200); // (the revoke authority, without the right to switch the machine off or to end a service: the manager hands it to the task manager)
         if ctl >= 0 && !with_sessions {
             rq = rq.give_masked(0, ctl as u8, 0b111); // (the right to give copies: shell clients get one)
         }
@@ -552,6 +552,9 @@ pub fn console_session() -> ! {
     let (mut held, mut held0) = (alloc::vec![0u64; tty_consoles.len()], 0u64);
     // packages the host pushes in a debugging build (see `dev_push`): the manager of tty 0's session restarts them
     let mut push = DevPush::attach();
+    // how many times the kernel has built tty 0's console again (it crashed, or a debugging build pushed a new window service): the new one is handed the session as after a login
+    let mut console_restarts = desk.map_or(0, |d| sysinfo_at(3, d)[4]);
+    let mut reconnect = false;
     let mut push_mgr = if with_sessions { first_slot } else { 0 };
     loop {
         if let Some(p) = push.as_mut() {
@@ -561,6 +564,15 @@ pub fn console_session() -> ! {
             let (st, r) = call(29, [6, d, 0]);
             let live = st == 0 && r[0] & 0xFF == 0;
             let (id, m, slot) = ((r[0] >> 8) & 0xFFFF, (r[0] >> 24) & 0xFFFF, (r[0] >> 40) & 0xFF);
+            let restarts = sysinfo_at(3, d)[4];
+            if restarts != console_restarts {
+                console_restarts = restarts;
+                if started0 && live {
+                    println!("[client] tty 0: the console was built again; it is handed the session again");
+                    started0 = false;
+                    reconnect = true;
+                }
+            }
             if started0 && !live {
                 started0 = false;
                 push_mgr = 0;
@@ -574,9 +586,22 @@ pub fn console_session() -> ! {
                 let w2 = (disp_slot.max(0) as u64 & 0xFF) | m << 8 | (power_slot.max(0) as u64 & 0xFF) << 16 | 1 << 24;
                 let (st, _) = call(23, [crate::info::INFO_CONSOLE, ctl.max(0) as u64, w2]);
                 println!("[client] tty 0: session {id}'s program manager is task {m}, control endpoint in the console's slot {ctl}; its console started (status {st})");
-                started0 = true;
+                // (not taken: the console was not there to hear it, as when it is being built again: the next turn of the loop tries again)
+                started0 = st == 0;
                 held0 = slot;
                 push_mgr = slot;
+                if st == 0 && reconnect {
+                    // the programs of the session hold the old window service's display endpoint (dead now): the shell programs are started again with the new one (the
+                    // console has given the manager a copy), and the apps that were open end (the manager starts a program from its own copy of the endpoint)
+                    reconnect = false;
+                    sleep(100);
+                    for (id, again) in [("systemui", true), ("start", true), ("calculator", false), ("notepad", false), ("terminal", false), ("toolkit", false), ("settings", false), ("camera", false), ("gallery", false), ("picker", false), ("soundtest", false), ("music", false)] {
+                        let (stop, started) = restart_program(slot, id, again);
+                        if stop == 0 || started.is_some() {
+                            println!("[client] tty 0: {id}: stopped (status {stop}){}", match started { Some(0) => alloc::string::String::from(", started again"), Some(e) => alloc::format!(", start status {e}"), None => alloc::string::String::new() });
+                        }
+                    }
+                }
             }
         }
         for (i, &c) in tty_consoles.iter().enumerate() {
@@ -659,6 +684,21 @@ impl DevPush {
             return;
         }
         let n = u32::from_le_bytes([data[24], data[25], data[26], data[27]]) as usize;
+        if &data[..4] == b"MIMG" {
+            // the code of the console (the window service) in a new boot image: the kernel keeps it for the next time the console is built, and the console is ended so it is built now
+            if data[4..8] != 1u32.to_le_bytes() || n != len - 28 || !data[8..24].starts_with(b"console\0") {
+                println!("[push] refused: not an image push (version 1, for the console)");
+                return;
+            }
+            let r = svc(58, ADMIN_SLOT, 13, DEV_PUSH_VA as u64 + 4096 + 28, n as u64, 0)[0] as i64;
+            if r != 0 {
+                println!("[push] console: the kernel refused the image ({r})");
+                return;
+            }
+            let k = svc(22, ADMIN_SLOT, 13, 0, 0, 0)[0] as i64;
+            println!("[push] console: {n} bytes installed; the console was ended ({k} task), the kernel builds it again from the new image");
+            return;
+        }
         let raw_id = &data[8..24];
         let id_len = raw_id.iter().position(|&b| b == 0).unwrap_or(16);
         let id = core::str::from_utf8(&raw_id[..id_len]).unwrap_or("");
@@ -709,6 +749,27 @@ impl DevPush {
         }
         println!("[push] {id}: {} bytes installed; stopped (status {}), started again ({})", pkg.len(), if stop.0 == 0 { stop.1[0] as i64 } else { stop.0 }, match started { Some(0) => alloc::format!("ok"), Some(e) => alloc::format!("status {e}"), None => alloc::format!("it did not stop in time") });
     }
+}
+
+/// Stop the program `id` through its session's manager (`mgr`: the conductor's slot holding the manager's control endpoint) and, with `again`, start it again once it has gone: (the manager's answer to
+/// the stop, the start's status: none when it was not asked or the program was not running).
+fn restart_program(mgr: u64, id: &str, again: bool) -> (i64, Option<u64>) {
+    let mut b = [0u8; 16];
+    b[..id.len()].copy_from_slice(id.as_bytes());
+    let (w1, w2) = (u64::from_le_bytes(b[..8].try_into().unwrap()), u64::from_le_bytes(b[8..].try_into().unwrap()));
+    let stop = call(mgr, [4, w1, w2]);
+    let status = if stop.0 == 0 { stop.1[0] as i64 } else { stop.0 };
+    if !again || status != 0 {
+        return (status, None);
+    }
+    for _ in 0..100 {
+        let r = call(mgr, [3, w1, w2]);
+        if r.0 == 0 && r.1[0] != 3 {
+            return (status, Some(r.1[0]));
+        }
+        sleep(5);
+    }
+    (status, None)
 }
 
 /// The consoles of ttys 1..3 (role 22), in tty order: each is given its tty's input and buffer, and asked to run the login screen there. `second_user` (the test mode `only=16`): the conductor makes the
