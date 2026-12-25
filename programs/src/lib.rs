@@ -58,6 +58,7 @@ pub mod random;
 pub mod resources;
 pub mod rt;
 pub mod services;
+pub mod shared;
 pub mod sync;
 pub mod tasks;
 pub mod thread;

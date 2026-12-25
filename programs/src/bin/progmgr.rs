@@ -301,6 +301,8 @@ struct Mgr {
     services: Vec<Svc>,
     /// Messages being built (`msg.rs`): the calling task, and what its parts have put together so far.
     drafts: Vec<(u64, Draft)>,
+    /// The clipboard and the contacts (`metallium_programs::shared`).
+    shared: shared::Shared,
     /// Desktop-role programs the compositor has not accepted yet: their task, and when to ask again.
     role_wait: Vec<(u32, u64, u64)>,
     /// The notifications, the page the shade reads them from (and the slot to give it away from), how many were ever posted, and the programs the user has switched off.
@@ -567,6 +569,10 @@ impl Mgr {
     fn uninstall(&mut self, id: &str) -> u64 {
         if self.program(id).is_none() {
             return E_NOAPP;
+        }
+        // (the system's own programs are not the user's to remove: without the shell, Settings or the picker there would be no way back)
+        if self.program(id).is_some_and(|m| m.shell || m.settings || m.picker || m.admin) {
+            return E_REFUSED;
         }
         if self.insts.iter().any(|i| i.program == id && self.running(i)) {
             return E_REFUSED;
@@ -1737,6 +1743,12 @@ impl Mgr {
             OP_SVC_REGISTER => return self.svc_register(sender, w),
             OP_SVC_CONNECT => return self.svc_connect(sender, w),
             OP_MSG_BEGIN | OP_MSG_PART | OP_INTENT_SEND => return self.msg_call(sender, false, w),
+            shared::OP_PUT | shared::OP_GET | shared::OP_INFO | shared::OP_DELETE => {
+                let Some(ix) = self.sender_inst(sender) else { return [E_NOAPP, 0, 0] };
+                let id = self.insts[ix].program.clone();
+                let who = shared::Caller { sender, front: self.front.as_ref().is_some_and(|f| f.0 == id), contacts: self.may(&id, 6) };
+                return self.shared.call(&who, w);
+            }
             OP_NOTIFY_POST => return self.notify_post(sender, w),
             OP_NOTIFY_CANCEL => return self.notify_cancel(sender, w),
             OP_TASK_SCHEDULE => return self.task_schedule(sender, w),
@@ -2402,7 +2414,7 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), front: None, recent: Vec::new(), prompts: Vec::new(), pick: None, picked: Vec::new(), keys, policy };
+    let mut m = Mgr { board_slot: board_slot as u64, shared: shared::Shared::default(), board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), front: None, recent: Vec::new(), prompts: Vec::new(), pick: None, picked: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // a package pushed from a debugging host (`<id>.dev` beside its copy: user/src/programs.rs, `DevPush`) lasts until the manager starts again: then the installed one is back
     if let Ok(list) = fs::read_dir("/data/programs") {

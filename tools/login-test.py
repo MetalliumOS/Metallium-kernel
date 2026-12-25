@@ -17,7 +17,7 @@ cmd = sys.argv[1]
 DISK = "build-login.img"
 SOCK = "build-login.sock"
 RAM_MIB = 256  # (the window service and the session's desktop)
-LFS_BASE = 13312 * 512
+LFS_BASE = 17408 * 512
 HEADER = 4096  # (metallium_crypt::HEADER_LEN: the volume's header, before its store)
 NAME, PASS = "root", "correct-horse-1"
 VOLUME_PHRASE = "hunter2-correct horse"  # (what `opt/metallium/only=11` sets: user/src/vfs.rs)

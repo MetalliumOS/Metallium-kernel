@@ -7,7 +7,7 @@ import testdisk
 
 cmd = sys.argv[1]
 DISK = "build-volume.img"
-LFS_BASE = 13312 * 512  # (the data partition's first byte: user/src/storage.rs)
+LFS_BASE = 17408 * 512  # (the data partition's first byte: user/src/storage.rs)
 MARKER = b"TOP-SECRET-PAYLOAD-0123456789-metallium"
 S1, S2 = bytes(range(32)), bytes(range(32, 64))
 for n, s in (("1", S1), ("2", S2)):

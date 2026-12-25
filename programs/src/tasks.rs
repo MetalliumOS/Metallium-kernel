@@ -85,6 +85,15 @@ impl Schedule {
     pub fn once(id: u8, ability: &str, after: u32) -> Schedule {
         Schedule { id, ability: ability.into(), after, every: 0 }
     }
+    /// Run `ability` once at a wall-clock time (`unix_secs`: seconds since 1970; an alarm). `Invalid` when the clock is not set yet (no network time) or the time has passed, or is
+    /// more than `MAX_SECONDS` away. A schedule survives a restart by its wall-clock time: one that came due meanwhile runs soon after the manager starts.
+    pub fn at(id: u8, ability: &str, unix_secs: u64) -> Result<Schedule, TaskError> {
+        let now = crate::time::SystemTime::now().ok_or(TaskError::Invalid)?.unix_secs();
+        match unix_secs.checked_sub(now) {
+            Some(after) if after <= MAX_SECONDS as u64 => Ok(Schedule::once(id, ability, after as u32)),
+            _ => Err(TaskError::Invalid),
+        }
+    }
     /// Run `ability` every `every` seconds, the first time after one interval.
     pub fn every(id: u8, ability: &str, every: u32) -> Schedule {
         Schedule { id, ability: ability.into(), after: every, every }

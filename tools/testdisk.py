@@ -5,7 +5,7 @@ leaves an encrypted volume whose machine secret it then deletes, so a later boot
 fresh /data boots its own copy instead."""
 import os, re, shutil
 
-DATA_BASE = 13312 * 512  # (the data partition's first byte: user/src/storage.rs, tools/mkdisk.py)
+DATA_BASE = 17408 * 512  # (the data partition's first byte: user/src/storage.rs, tools/mkdisk.py)
 
 
 def source_of(cmd):

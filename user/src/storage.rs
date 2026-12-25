@@ -15,8 +15,8 @@ use metallium_driver_rt::blkring::{BlkRing, Req};
 
 // disk layout (must match tools/mkdisk.py)
 const ROFS_BASE: u64 = 1024;
-const ROFS_SECTORS: u64 = 12288;
-const LFS_BASE: u64 = 13312;
+const ROFS_SECTORS: u64 = 16384;
+const LFS_BASE: u64 = 17408;
 const LFS_SECTORS: u64 = 11264; // (what the data store gets when the block driver cannot say how big the disk is: the small test disk)
 
 // protocols

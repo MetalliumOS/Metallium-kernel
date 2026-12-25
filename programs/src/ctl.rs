@@ -48,6 +48,14 @@ pub fn start(id: &str) -> bool {
     ask([OP_START, a, b]).is_some()
 }
 
+const OP_UNINSTALL: u64 = 2;
+
+/// Uninstall a program for good: the manager removes it and its data (a program that runs, or one of the system's own, it refuses). Returns whether it did.
+pub fn uninstall(id: &str) -> bool {
+    let (a, b) = pack(id);
+    ask([OP_UNINSTALL, a, b]).is_some()
+}
+
 const OP_HOME: u64 = 50;
 
 /// Home (the gesture bar's swipe up): the app in front goes to the background and the home screen shows. Returns whether the manager did (also when no app was in front).

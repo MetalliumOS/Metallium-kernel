@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Create the 12 MiB raw test disk.
+"""Create the 14 MiB raw test disk.
 
   sector 0            magic string
   sectors 100..107    scratch (raw block-driver test writes here)
-  sectors 1024..13311 system partition: read-only EROFS image (6 MiB)
-  sectors 13312..24575 data partition: log-structured store (formatted by its server)
-(Layout 4: the system partition grew from 4 to 6 MiB for the JavaScript engine (Kataan, about 1.3 MB compressed), and the disk from 10 to 12 MiB so the data
+  sectors 1024..17407 system partition: read-only EROFS image (8 MiB)
+  sectors 17408..28671 data partition: log-structured store (formatted by its server)
+(Layout 5: the system partition grew from 6 to 8 MiB (the phone's image was full: TLS, the camera, the Net test app), the disk from 12 to 14 MiB. On the phone the system partition is the boot image's RAM disk and the data partition is on the flash, addressed from LFS_BASE on, so moving the line changes nothing in the user's data there. Layout 4: the system partition grew from 4 to 6 MiB for the JavaScript engine (Kataan, about 1.3 MB compressed), and the disk from 10 to 12 MiB so the data
 partition kept its size. Layout 3: the system partition grew from 2 to 4 MiB when TLS and the root certificates outgrew it, and the disk from 8 to 10 MiB so the
-data partition kept its size. Layout 2 had grown it from 1.5 to 2 MiB. Byte 40 of sector 0 says "layout=4"; an older disk is not kept.)
+data partition kept its size. Layout 2 had grown it from 1.5 to 2 MiB. Byte 40 of sector 0 says "layout=5"; an older disk is not kept.)
 """
 import os
 import sys
@@ -15,9 +15,9 @@ import sys
 sys.path.insert(0, os.path.dirname(__file__))
 import mkerofs
 
-ROFS_BASE, ROFS_SECTORS = 1024, 12288
-DATA_BASE = 13312  # the data partition starts right after the system partition
-LAYOUT = b"layout=4"
+ROFS_BASE, ROFS_SECTORS = 1024, 16384
+DATA_BASE = 17408  # the data partition starts right after the system partition
+LAYOUT = b"layout=5"
 # The data partition is the rest of the disk, and the guest uses all of it (the storage server asks the block driver how big the disk is). The test
 # disks keep the small default (5.5 MiB: the cleaner test of the QEMU suite writes far past the end of it); a disk for real use asks for more, and the
 # file is sparse, so 32 GiB costs nothing until it is written: DATA_MIB=32768 python3 tools/mkdisk.py disk.img
