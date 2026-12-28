@@ -53,6 +53,8 @@ pub mod picker;
 pub mod net;
 #[path = "../../../Metallium-networking/client/tls.rs"]
 pub mod tls;
+#[path = "../../../Metallium-networking/client/http.rs"]
+pub mod http;
 pub mod process;
 pub mod random;
 pub mod resources;

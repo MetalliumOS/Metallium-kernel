@@ -608,6 +608,14 @@ pub fn for_each_swapped(l1: usize, mut f: impl FnMut(u32, bool)) {
     }
 }
 
+/// The raw descriptor of the page at `va` (0 if the table has none; a diagnostic for the fault report).
+pub fn raw_pte(l1: usize, va: usize) -> u64 {
+    if !in_user(va & !(mem::PAGE - 1)) {
+        return 0;
+    }
+    leaf(l1, va & !(mem::PAGE - 1), None).map_or(0, |p| *p)
+}
+
 pub fn is_mapped(l1: usize, va: usize) -> bool {
     in_user(va & !(mem::PAGE - 1)) && leaf(l1, va & !(mem::PAGE - 1), None).map_or(false, |p| *p & 1 != 0)
 }

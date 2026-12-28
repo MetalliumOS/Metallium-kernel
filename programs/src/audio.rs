@@ -7,6 +7,9 @@
 //! (a linear resampler, a mono sample on both sides), so a program does not need to know the speaker's format.
 //!
 //! Playing needs no permission (the volume is the user's). A stream ends when it is dropped, or when the program does.
+//!
+//! Recording ([`Recorder`]) is the phone's microphone: 48 kHz, mono, 16 bit. It needs the microphone permission (declared in the manifest, allowed by the user: ask with
+//! `permissions::request(Permission::Microphone)` from the main task). One program records at a time, and playback waits while it does.
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
@@ -19,6 +22,11 @@ const OP_CLOSE: u64 = 3;
 const OP_VOLUME: u64 = 4;
 const OP_MASTER: u64 = 5;
 const OP_MASTER_GET: u64 = 6;
+const OP_REC_OPEN: u64 = 7;
+const OP_REC_CLOSE: u64 = 8;
+const OP_REC_STATE: u64 = 9;
+/// The recording ring (the service's `REC_PAGES`): 32768 samples, 0.68 s.
+const REC_SAMPLES: u32 = 16 * 2048;
 /// The ring's size in frames (the service's `STREAM_PAGES` data pages): 0.68 s.
 pub const RING_FRAMES: u32 = 32 * 4096 / 4;
 const DATA_OFF: usize = 4096;
@@ -223,4 +231,98 @@ pub fn master_volume() -> Option<u32> {
 pub fn set_master_volume(percent: u32) -> bool {
     let (st, r) = crate::call(CTL_SLOT, [OP_MASTER, percent.min(100) as u64, 0]);
     st >= 0 && r[0] == 0
+}
+
+/// What recording can fail on.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum RecordError {
+    /// The user has not allowed the microphone (or the program did not declare it). `request` it first.
+    Denied,
+    /// The user is being asked right now: try again in a moment.
+    Asking,
+    /// The phone has no microphone that works, or the service is not running.
+    NoMic,
+    /// Another program records, or something is playing.
+    Busy,
+    Failed,
+}
+
+/// The microphone, open: 48 kHz mono 16-bit samples, read without waiting. Ended when dropped (or when the program ends). SystemUI shows an indicator while one is open.
+pub struct Recorder {
+    ring: usize,
+    /// How far this reader has read (samples, never reduced).
+    at: u32,
+}
+
+impl Recorder {
+    /// Open the microphone. Starting it takes a moment the first time (the codec comes up).
+    pub fn open() -> Result<Recorder, RecordError> {
+        match crate::permissions::check(crate::permissions::Permission::Microphone) {
+            crate::permissions::Answer::Allowed => {}
+            crate::permissions::Answer::Asking => return Err(RecordError::Asking),
+            crate::permissions::Answer::Refused => return Err(RecordError::Denied),
+        }
+        let (st, r) = crate::call(EP_SLOT, [OP_REC_OPEN, 0, 0]);
+        if st < 0 {
+            return Err(RecordError::NoMic);
+        }
+        match r[0] {
+            0 => {}
+            1 => return Err(RecordError::Busy),
+            4 => return Err(RecordError::NoMic),
+            _ => return Err(RecordError::Failed),
+        }
+        let ring = crate::map_anywhere(r[1], true);
+        if ring < 0 {
+            let _ = crate::call(EP_SLOT, [OP_REC_CLOSE, 0, 0]);
+            return Err(RecordError::Failed);
+        }
+        // (one value only: a temporary Recorder would be dropped, and its drop closes the recording)
+        let at = {
+            // SAFETY: the control block of the ring just mapped (the service made it a page and more); aligned.
+            unsafe { read_volatile(ctl(ring as usize, 0)) }
+        };
+        Ok(Recorder { ring: ring as usize, at })
+    }
+
+    fn word(&self, i: usize) -> u32 {
+        // SAFETY: the control block of the ring mapped in `open`; aligned, volatile because the service writes it.
+        unsafe { read_volatile(ctl(self.ring, i)) }
+    }
+
+    /// Whether the microphone still runs (the service stops it when it cannot go on).
+    pub fn running(&self) -> bool {
+        self.word(1) != 0
+    }
+
+    /// Take the samples that arrived since the last call, up to `out.len()`, without waiting; returns how many. If the program fell more than the ring behind, the oldest are lost.
+    pub fn read(&mut self, out: &mut [i16]) -> usize {
+        fence(Ordering::SeqCst);
+        let w = self.word(0);
+        let mut behind = w.wrapping_sub(self.at);
+        if behind > REC_SAMPLES {
+            self.at = w.wrapping_sub(REC_SAMPLES / 2);
+            behind = REC_SAMPLES / 2;
+        }
+        let n = (behind as usize).min(out.len());
+        for o in out.iter_mut().take(n) {
+            let p = self.ring + DATA_OFF + (self.at % REC_SAMPLES) as usize * 2;
+            // SAFETY: the index is reduced modulo the ring's samples: inside its data pages.
+            *o = unsafe { read_volatile(p as *const i16) };
+            self.at = self.at.wrapping_add(1);
+        }
+        n
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        let _ = crate::call(EP_SLOT, [OP_REC_CLOSE, 0, 0]);
+    }
+}
+
+/// Whether some program is recording (the indicator asks).
+pub fn recording() -> bool {
+    let (st, r) = crate::call(EP_SLOT, [OP_REC_STATE, 0, 0]);
+    st >= 0 && r[0] == 0 && r[1] != 0
 }

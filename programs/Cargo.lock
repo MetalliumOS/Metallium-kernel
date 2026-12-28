@@ -439,6 +439,10 @@ name = "metallium-ed25519"
 version = "0.1.0"
 
 [[package]]
+name = "metallium-http"
+version = "0.1.0"
+
+[[package]]
 name = "metallium-loader"
 version = "0.1.0"
 
@@ -454,6 +458,7 @@ name = "metallium-programs"
 version = "0.1.0"
 dependencies = [
  "metallium-crypt",
+ "metallium-http",
  "metallium-loader",
  "metallium-map",
  "metallium-tls",

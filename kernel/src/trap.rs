@@ -85,6 +85,10 @@ extern "C" fn lower_sync(tf: &mut TrapFrame) {
         false
     } else {
         let why = alloc_free_fmt(ec, esr, far(), tf.elr, tf.x[30], tf.sp);
+        if (esr & 0x3C) == 0x04 {
+            // a translation fault: say what the table holds there (0 = never mapped or cleared, else a bad descriptor or a swap marker)
+            crate::kprintln!("[kernel] fault: the descriptor at {:#x} is {:#x}", far(), mmu::raw_pte(task::lock(task::aspace(cur)).l1, far() as usize));
+        }
         task::die(cur, why.as_str());
         true
     };

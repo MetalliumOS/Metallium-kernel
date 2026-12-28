@@ -13,6 +13,7 @@ metallium-map = { path = "../libs/metallium-map" }
 metallium-crypt = { path = "../libs/metallium-crypt" }
 # TLS for HTTPS (stacks live in their own repositories)
 metallium-tls = { path = "../../Metallium-networking/crates/metallium-tls" }
+metallium-http = { path = "../../Metallium-networking/crates/metallium-http" }
 
 # The network programs (tests and tools for the network service) are in the networking repository, checked out next to this one.
 [[bin]]
