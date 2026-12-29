@@ -282,6 +282,8 @@ struct Inst {
     task: Option<(u8, u64)>,
     /// Started again as soon as it has stopped (an asked-for permission it gets only at its start changed).
     relaunch: bool,
+    /// The relaunch is for an app that was not in front: it starts again in the background (Settings stays on the screen).
+    relaunch_bg: bool,
     /// The run was stopped because its time was up.
     timed_out: bool,
 }
@@ -771,7 +773,7 @@ impl Mgr {
                         e
                     }
                 };
-                self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, frozen: false, reclaimed: false, inbox: Vec::new(), mail_busy: false, mail_at: 0, mail_n: 0, off: 0, task: None, timed_out: false, relaunch: false });
+                self.insts.push(Inst { program: id.into(), ability: ab, entry, child: None, state: ST_STOPPED, restarts: 0, crashes: Vec::new(), last_exit: u64::MAX, kill_at: 0, restart_at: None, saved: None, frozen: false, reclaimed: false, inbox: Vec::new(), mail_busy: false, mail_at: 0, mail_n: 0, off: 0, task: None, timed_out: false, relaunch: false, relaunch_bg: false });
                 self.insts.len() - 1
             }
         };
@@ -986,6 +988,7 @@ impl Mgr {
         if let Some(ix) = self.inst(id, ab).filter(|&ix| self.insts[ix].child.is_some()) {
             println!("[progmgr] {id}: started again for a permission it gets at its start");
             self.insts[ix].relaunch = true;
+            self.insts[ix].relaunch_bg = !self.front.as_ref().is_some_and(|f| f.0 == id && f.1 == ab);
             let _ = self.stop(id, ab, ticks());
         }
     }
@@ -2362,6 +2365,9 @@ impl Mgr {
             self.insts[ix].state = ST_STOPPED;
             self.set_state(entry, ST_STOPPED);
             if core::mem::take(&mut self.insts[ix].relaunch) {
+                if core::mem::take(&mut self.insts[ix].relaunch_bg) {
+                    self.insts[ix].state = ST_BACKGROUND; // (`launch` starts a background instance in the background)
+                }
                 self.insts[ix].restart_at = Some(now + 1);
             }
         } else {
