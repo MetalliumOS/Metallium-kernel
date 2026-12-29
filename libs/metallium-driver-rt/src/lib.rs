@@ -254,15 +254,17 @@ pub struct Msg {
     pub is_call: bool,
     /// Sent through a control endpoint (the audio service's `EP_AUDIO_CTL`).
     pub ctl: bool,
+    /// Sent through the microphone endpoint (`EP_AUDIO_MIC`): the sender may record.
+    pub mic: bool,
 }
 pub fn recv(slot: u64) -> Msg {
     let r = svc(IPC_RECV, slot, 0, 0, 0, 0);
-    Msg { sender: r[1], w: [r[2], r[3], r[4]], is_call: r[5] & 1 != 0, ctl: r[5] & 2 != 0 }
+    Msg { sender: r[1], w: [r[2], r[3], r[4]], is_call: r[5] & 1 != 0, ctl: r[5] & 2 != 0, mic: r[5] & 4 != 0 }
 }
 /// Like `recv`, but returns `None` at once if nothing is queued (`IPC_RECV` with its second argument set).
 pub fn try_recv(slot: u64) -> Option<Msg> {
     let r = svc(IPC_RECV, slot, 1, 0, 0, 0);
-    (r[0] as i64 == 0).then(|| Msg { sender: r[1], w: [r[2], r[3], r[4]], is_call: r[5] & 1 != 0, ctl: r[5] & 2 != 0 })
+    (r[0] as i64 == 0).then(|| Msg { sender: r[1], w: [r[2], r[3], r[4]], is_call: r[5] & 1 != 0, ctl: r[5] & 2 != 0, mic: r[5] & 4 != 0 })
 }
 pub fn reply(w: [u64; 3]) -> i64 {
     svc(IPC_REPLY, w[0], w[1], w[2], 0, 0)[0] as i64

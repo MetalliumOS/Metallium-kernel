@@ -125,8 +125,8 @@ const ASK_NONE: u8 = 0;
 const ASK_ALLOWED: u8 = 1;
 const ASK_DENIED_ONCE: u8 = 2;
 const ASK_DENIED: u8 = 3;
-/// The asked-for permissions a program gets only when it starts (camera, photos, network): a change to one restarts a running app.
-const ASK_AT_START: u8 = 0b1011;
+/// The asked-for permissions a program gets only when it starts (camera, photos, network, microphone): a change to one restarts a running app.
+const ASK_AT_START: u8 = 0b10_1011;
 
 /// Where a program's answers are kept: one byte per asked-for permission (`ASK_*`), in `metallium_map::ASKED`'s order.
 fn ask_path(id: &str) -> String {
@@ -680,7 +680,7 @@ impl Mgr {
         if let Some((tid, _)) = self.insts[ix].task {
             cmd.arg(&format!("{tid}"));
         }
-        cmd.image(elf).numeric_arg(entry as u64).heap_pages(m.heap_pages).class(class.number()).threads(m.threads).files(files || allfiles).network(network).camera(m.camera && !camera_off_of(&id) && asked_ok(0)).audio(true).audio_ctl(m.desktop || m.settings);
+        cmd.image(elf).numeric_arg(entry as u64).heap_pages(m.heap_pages).class(class.number()).threads(m.threads).files(files || allfiles).network(network).camera(m.camera && !camera_off_of(&id) && asked_ok(0)).audio(true).audio_ctl(m.desktop || m.settings).audio_mic(m.microphone && answers[5] == ASK_ALLOWED);
         if spawn {
             // a program that starts programs (a terminal): an endpoint factory for its children's consoles, and a spawn capability that never
             // gives a child more than the program has. File access for children only with `allfiles`: a child's file session is a new one, not

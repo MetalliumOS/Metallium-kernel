@@ -482,7 +482,7 @@ fn ipc_send(cur: usize, slot: u64, w: [u64; 3], call: bool) -> Out {
         Ok(c) => c,
         Err(e) => return Out::Ret(e),
     };
-    match ipc::send(cur, c.obj, Msg { sender: cur as u16, call, tag: 0, w, ctl: false }) {
+    match ipc::send(cur, c.obj, Msg { sender: cur as u16, call, tag: 0, w, ctl: false, mic: false }) {
         Err(ipc::SendErr::Full) => Out::Ret(E_FULL),
         Ok(()) if call => Out::Block, // `send` left the caller blocked in CallWait
         Ok(()) => Out::Ret(0),
@@ -626,6 +626,7 @@ fn ep_name(e: u16) -> &'static str {
         ipc::EP_BENCH_GO..=15 => "benchmark go",
         ipc::EP_AUDIO => "audio service",
         ipc::EP_AUDIO_CTL => "audio control",
+        ipc::EP_AUDIO_MIC => "audio microphone",
         ipc::EP_GPU => "display driver",
         ipc::EP_INFO => "info",
         ipc::EP_KBD => "input driver",

@@ -60,6 +60,7 @@ pub struct Command {
     net: bool,
     camera: bool,
     audio_ctl: bool,
+    audio_mic: bool,
     audio: bool,
     /// (my slot, child slot, rights mask)
     give: Vec<(u8, u8, u16)>,
@@ -97,6 +98,7 @@ impl Command {
             net: false,
             camera: false,
             audio_ctl: false,
+            audio_mic: false,
             audio: false,
             give: Vec::new(),
             inherit_stdio: true,
@@ -176,6 +178,12 @@ impl Command {
     }
 
     /// Whether the child may change the system volume (default no; only the program manager can hand it out): the audio service's control endpoint in the child's slot 16.
+    /// Give the program the audio service's microphone endpoint (slot 17): it may record. Only the program manager may (see `FLAG_AUDIO_MIC`).
+    pub fn audio_mic(&mut self, yes: bool) -> &mut Command {
+        self.audio_mic = yes;
+        self
+    }
+
     pub fn audio_ctl(&mut self, yes: bool) -> &mut Command {
         self.audio_ctl = yes;
         self
@@ -238,7 +246,7 @@ impl Command {
 
     fn request(&self, console: Option<u64>, fs: bool, net: bool, camera: bool) -> [u8; 96] {
         let mut b = [0u8; 96];
-        b[4..8].copy_from_slice(&((fs as u32) | (net as u32) << 1 | (camera as u32) << 4 | (self.audio as u32) << 5 | (self.audio_ctl as u32) << 6 | 4 /* the kernel places the child's mappings */ | (self.threads as u32) << 8).to_le_bytes());
+        b[4..8].copy_from_slice(&((fs as u32) | (net as u32) << 1 | (camera as u32) << 4 | (self.audio as u32) << 5 | (self.audio_ctl as u32) << 6 | (self.audio_mic as u32) << 7 | 4 /* the kernel places the child's mappings */ | (self.threads as u32) << 8).to_le_bytes());
         b[8..12].copy_from_slice(&self.budget_pages.to_le_bytes());
         b[24..28].copy_from_slice(&self.class.to_le_bytes());
         b[28..32].copy_from_slice(&self.heap_pages.to_le_bytes());

@@ -9,7 +9,8 @@
 //! Playing needs no permission (the volume is the user's). A stream ends when it is dropped, or when the program does.
 //!
 //! Recording ([`Recorder`]) is the phone's microphone: 48 kHz, mono, 16 bit. It needs the microphone permission (declared in the manifest, allowed by the user: ask with
-//! `permissions::request(Permission::Microphone)` from the main task). One program records at a time, and playback waits while it does.
+//! `permissions::request(Permission::Microphone)` from the main task). The service starts a recording only for a program the user has allowed the microphone: the program manager gives those (and only those) the
+//! microphone endpoint when it starts them, and starts the program again when the answer changes. One program records at a time; playback and recording can run together.
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
@@ -22,6 +23,8 @@ const OP_CLOSE: u64 = 3;
 const OP_VOLUME: u64 = 4;
 const OP_MASTER: u64 = 5;
 const OP_MASTER_GET: u64 = 6;
+/// The microphone endpoint (kernel `EP_AUDIO_MIC`, child slot 17): only programs the user has allowed the microphone have it.
+const MIC_SLOT: u64 = 17;
 const OP_REC_OPEN: u64 = 7;
 const OP_REC_CLOSE: u64 = 8;
 const OP_REC_STATE: u64 = 9;
@@ -262,13 +265,15 @@ impl Recorder {
             crate::permissions::Answer::Asking => return Err(RecordError::Asking),
             crate::permissions::Answer::Refused => return Err(RecordError::Denied),
         }
-        let (st, r) = crate::call(EP_SLOT, [OP_REC_OPEN, 0, 0]);
+        let (st, r) = crate::call(MIC_SLOT, [OP_REC_OPEN, 0, 0]);
         if st < 0 {
-            return Err(RecordError::NoMic);
+            // (no microphone endpoint: the program was not started with the user's permission, or the phone has no audio)
+            return Err(RecordError::Denied);
         }
         match r[0] {
             0 => {}
             1 => return Err(RecordError::Busy),
+            3 => return Err(RecordError::Denied),
             4 => return Err(RecordError::NoMic),
             _ => return Err(RecordError::Failed),
         }

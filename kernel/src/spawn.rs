@@ -311,6 +311,9 @@ pub const FLAG_AUDIO: u32 = 32;
 /// Flags bit 6: the audio service's control endpoint (`EP_AUDIO_CTL`, send only) in child slot 16 (`AUDIO_CTL_SLOT`): the right to change the system volume. Only a spawner that may hand out
 /// the camera (the program manager) can give it; for anyone else it is dropped, as on a machine without audio.
 pub const FLAG_AUDIO_CTL: u32 = 64;
+/// Flags bit 7: the audio service's microphone endpoint (`EP_AUDIO_MIC`, send only) in child slot 17 (`AUDIO_MIC_SLOT`): the right to record. Given by the program manager only to programs the user
+/// has allowed the microphone (same spawn right as the control endpoint); dropped for anyone else and on a machine without audio.
+pub const FLAG_AUDIO_MIC: u32 = 128;
 /// Where each embryo's image area starts (`USER_BASE` unless it was spawned with `FLAG_PIE`).
 static IMG_BASE: crate::table::Table<AtomicUsize> = crate::table::Table::new();
 /// How many pages an image at `base` may have.
@@ -348,6 +351,7 @@ pub const CAMERA_POOL_SLOT: usize = 13;
 /// Child slot of the audio service's endpoint.
 pub const AUDIO_EP_SLOT: usize = 14;
 pub const AUDIO_CTL_SLOT: usize = 16;
+pub const AUDIO_MIC_SLOT: usize = 17;
 /// Flags bits 8..11: how many threads (besides itself) the program may have at once.
 const THREADS_SHIFT: u32 = 8;
 pub const MAX_THREADS: usize = 8;
@@ -498,7 +502,7 @@ pub fn spawn(parent: usize, spawn_rights: Rights, req_va: usize) -> Result<usize
     }
     let (arg, args_va, args_len) = (u64_at(32), u64_at(40) as usize, u64_at(48) as usize);
     let threads = ((flags >> THREADS_SHIFT) & 0xF) as usize;
-    if flags & !(FLAG_FS | FLAG_NET | FLAG_CAMERA | FLAG_AUDIO | FLAG_AUDIO_CTL | FLAG_NO_FIXED_MAPS | FLAG_PIE | 0xF << THREADS_SHIFT) != 0 || args_len > MAX_ARGS || threads > MAX_THREADS {
+    if flags & !(FLAG_FS | FLAG_NET | FLAG_CAMERA | FLAG_AUDIO | FLAG_AUDIO_CTL | FLAG_AUDIO_MIC | FLAG_NO_FIXED_MAPS | FLAG_PIE | 0xF << THREADS_SHIFT) != 0 || args_len > MAX_ARGS || threads > MAX_THREADS {
         return Err(E_INVAL);
     }
     if flags & FLAG_FS != 0 && spawn_rights & R_SPAWN_FS == 0 {
@@ -512,8 +516,8 @@ pub fn spawn(parent: usize, spawn_rights: Rights, req_va: usize) -> Result<usize
     }
     // (camera on a machine without one: the program starts without it; its calls to the service fail as with the service gone)
     let flags = if crate::obj::camera_present() { flags } else { flags & !FLAG_CAMERA };
-    let flags = if crate::obj::audio_present() { flags } else { flags & !(FLAG_AUDIO | FLAG_AUDIO_CTL) };
-    let flags = if spawn_rights & crate::cap::R_SPAWN_CAMERA != 0 { flags } else { flags & !FLAG_AUDIO_CTL };
+    let flags = if crate::obj::audio_present() { flags } else { flags & !(FLAG_AUDIO | FLAG_AUDIO_CTL | FLAG_AUDIO_MIC) };
+    let flags = if spawn_rights & crate::cap::R_SPAWN_CAMERA != 0 { flags } else { flags & !(FLAG_AUDIO_CTL | FLAG_AUDIO_MIC) };
     // (network on a machine without a network service: the program starts without a session, and its network calls fail as they would with the
     // service gone; a phone without its Wi-Fi still opens Settings)
     let flags = if crate::obj::net_present() { flags } else { flags & !FLAG_NET };
@@ -720,6 +724,10 @@ pub fn spawn(parent: usize, spawn_rights: Rights, req_va: usize) -> Result<usize
         if flags & FLAG_AUDIO != 0 {
             let n1 = crate::cap::mint_for(pa, None).ok_or(E_NOMEM)?;
             t.caps[AUDIO_EP_SLOT] = Cap::new(Kind::Endpoint, crate::ipc::EP_AUDIO, R_SEND, n1);
+        }
+        if flags & FLAG_AUDIO_MIC != 0 {
+            let n1 = crate::cap::mint_for(pa, None).ok_or(E_NOMEM)?;
+            t.caps[AUDIO_MIC_SLOT] = Cap::new(Kind::Endpoint, crate::ipc::EP_AUDIO_MIC, R_SEND, n1);
         }
         if flags & FLAG_AUDIO_CTL != 0 {
             let n1 = crate::cap::mint_for(pa, None).ok_or(E_NOMEM)?;
