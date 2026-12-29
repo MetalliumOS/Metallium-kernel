@@ -104,7 +104,7 @@ An input driver reports a finger as `TOUCH` words (kind 6, `proto::input::ev::TO
 
 ## Updating a driver on a running machine (debugging builds)
 
-The same push replaces a driver's code: `ROLE_IMAGE` takes the console (13), GPU (12), touch (14), Wi-Fi network (18), netd (19), audio (20), power (24), modem (25) and camera (28) roles, never storage. The driver's task is ended and built again from the pushed `user.elf`; a task of that role uses the pushed code until the next boot, and goes back to the booted code if the pushed one keeps failing. The driver starts again over hardware the old one left running: whether a driver copes with that has to be seen driver by driver. The kernel itself cannot be replaced this way.
+The same push replaces a driver's code: `ROLE_IMAGE` takes the console (13), GPU (12), touch (14), Wi-Fi network (18), netd (19), audio (20), power (24), modem (25) and camera (28) roles, never storage. The driver's task is ended and built again from the pushed `user.elf`; a task of that role uses the pushed code until the next boot, and goes back to the booted code if the pushed one keeps failing. The driver starts again over hardware the old one left running and without what it was told at boot: each driver has to cope with that (the phone's cases are in Metallium-fajita's `HARDWARE-NOTES.md`, *Restarting a driver*). The kernel itself cannot be replaced this way.
 
 ## Updating the window service on a running machine (debugging builds)
 

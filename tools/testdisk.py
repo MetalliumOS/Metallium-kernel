@@ -5,7 +5,13 @@ leaves an encrypted volume whose machine secret it then deletes, so a later boot
 fresh /data boots its own copy instead."""
 import os, re, shutil
 
-DATA_BASE = 17408 * 512  # (the data partition's first byte: user/src/storage.rs, tools/mkdisk.py)
+
+
+def data_base(path):
+    """The data partition's first byte, as the disk's first sector says (tools/mkdisk.py)."""
+    with open(path, "rb") as f:
+        f.seek(48)
+        return int.from_bytes(f.read(8), "little") * 512
 
 
 def source_of(cmd):
@@ -21,7 +27,7 @@ def blank_copy(path, cmd=None, src="disk.img"):
     shutil.copy(src, path)
     size = os.path.getsize(path)
     with open(path, "r+b") as f:
-        f.truncate(DATA_BASE)
+        f.truncate(data_base(src))
         f.truncate(size)
 
 

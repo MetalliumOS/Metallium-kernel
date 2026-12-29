@@ -7,7 +7,6 @@ import testdisk
 
 cmd = sys.argv[1]
 DISK = "build-volume.img"
-LFS_BASE = 17408 * 512  # (the data partition's first byte: user/src/storage.rs)
 MARKER = b"TOP-SECRET-PAYLOAD-0123456789-metallium"
 S1, S2 = bytes(range(32)), bytes(range(32, 64))
 for n, s in (("1", S1), ("2", S2)):
@@ -54,6 +53,7 @@ a = boot("1", "a")
 check("a blank disk on a machine with a secret gets an encrypted volume", "made an encrypted volume" in a and "[vol] state 2 flags 2" in a)
 check("files can be written to it", "marker written: OK" in a)
 check("a passphrase can be added to the open volume", "set passphrase: 0" in a)
+LFS_BASE = testdisk.data_base(DISK)
 disk = open(DISK, "rb").read()
 check("the volume header is on the disk", disk[LFS_BASE:LFS_BASE + 8] == b"MTLMVOL1")
 check("the marker file's contents are NOT on the disk in the clear", MARKER not in disk and b"TOP-SECRET" not in disk)

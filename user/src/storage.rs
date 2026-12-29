@@ -15,8 +15,8 @@ use metallium_driver_rt::blkring::{BlkRing, Req};
 
 // disk layout (must match tools/mkdisk.py)
 const ROFS_BASE: u64 = 1024;
-const ROFS_SECTORS: u64 = 16384;
-const LFS_BASE: u64 = 17408;
+/// Where the data partition starts on a disk that does not say (one from before `tools/mkdisk.py` wrote it).
+const DEFAULT_LFS_BASE: u64 = 17408;
 const LFS_SECTORS: u64 = 11264; // (what the data store gets when the block driver cannot say how big the disk is: the small test disk)
 
 // protocols
@@ -520,12 +520,27 @@ fn map_server_memory(buf_slot: u64) {
     }
 }
 
+/// The data partition's first sector, which is where the system partition ends: byte 48 of sector 0 (`tools/mkdisk.py`, which makes the system partition as big as its image).
+fn lfs_base() -> u64 {
+    let dev = BlkDev { buf: va(SERVER_BUF_VA), base: 0, blocks: 1, ring: blk_ring(), win: blk_window() };
+    let mut head = Box::new([0u8; 4096]);
+    if dev.xfer(BLK_READ, 0).is_err() {
+        return DEFAULT_LFS_BASE;
+    }
+    // SAFETY: the transfer put the block at the start of the server's buffer, which is mapped.
+    unsafe { core::ptr::copy_nonoverlapping(dev.buf as *const u8, head.as_mut_ptr(), head.len()) };
+    match u64::from_le_bytes(head[48..56].try_into().unwrap_or_default()) {
+        b @ DEFAULT_LFS_BASE..=0xFFFF_FFFF if (b - ROFS_BASE) % 8 == 0 => b,
+        _ => DEFAULT_LFS_BASE,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // role 5: EROFS system-partition server (read-only)
 // ---------------------------------------------------------------------------
 pub fn rofs_server() -> ! {
     map_server_memory(2);
-    let dev = BlkDev { buf: va(SERVER_BUF_VA), base: ROFS_BASE, blocks: ROFS_SECTORS / 8, ring: blk_ring(), win: blk_window() };
+    let dev = BlkDev { buf: va(SERVER_BUF_VA), base: ROFS_BASE, blocks: (lfs_base() - ROFS_BASE) / 8, ring: blk_ring(), win: blk_window() };
     let src = BlkSource::new(dev);
     let fs = match metallium_erofs::Erofs::new(src) {
         Ok(fs) => fs,
@@ -598,11 +613,12 @@ pub fn rofs_server() -> ! {
 pub fn lfs_server() -> ! {
     map_server_memory(2);
     // the data partition is the rest of the disk, whatever its size (tools/mkdisk.py leaves it to us)
+    let base = lfs_base();
     let sectors = match call(1, [BLK_INFO, 0, 0]) {
-        (0, r) if r[0] >= LFS_BASE + 4096 => r[0] - LFS_BASE,
+        (0, r) if r[0] >= base + 4096 => r[0] - base,
         _ => LFS_SECTORS,
     };
-    let raw = BlkDev { buf: va(SERVER_BUF_VA), base: LFS_BASE, blocks: sectors / 8, ring: blk_ring(), win: blk_window() };
+    let raw = BlkDev { buf: va(SERVER_BUF_VA), base, blocks: sectors / 8, ring: blk_ring(), win: blk_window() };
     println!("[lfs] data partition: {} KiB", sectors / 2);
     let secret = device_secret();
     let mut header0 = Box::new([0u8; metallium_crypt::HEADER_LEN]);

@@ -53,6 +53,7 @@ task (`CAP_GRANT`) or to a program it starts (the spawn request).
 | 52 | FENCE_WAIT | fence slot (`R_RECV`), target, timeout in ticks (0 = none) → 0 when the value is at least `target` (at once if it already is), `-9` timed out, `-4` the fence was destroyed meanwhile |
 | 56 | MEM_ASSIGN | memory capability slot (`R_MAP` and `R_WRITE`), offset, length, ids → 0: hand that range (page aligned, inside the object, device or reserved memory, never a task's own RAM) from one execution environment of the machine's secure side to another, or back; ids = one byte each: first source, second source (0 = none), first destination, its permissions, second destination (0 = none), its permissions. The platform allows only the ids it knows (`E_PERM`); `E_INVAL` for a bad range; `E_FULL` when the secure monitor refuses; `E_NOSYS` where there is no secure side |
 | 57 | FREEZE | admin slot, task, on → how many threads were held back (on = 1) or released (0): while a program is frozen none of its threads is scheduled; sleeps and replies still complete underneath, and the program goes on where it was. `on` = 2 (only for a frozen program) moves its pages into the compressed store and returns how many went. Only a program the caller started can be named. A frozen program reads as state 11 in `SYSINFO`'s task page; a kill releases it first. Needs an `Admin` capability with `R_FREEZE` (bit 12); only programs started at run time, never the caller's own |
+| 58 | ROLE_IMAGE | admin slot (`R_KILL`), role, address, length → 0: the task of that driver role (or the console, 13) is built from this image from now on, until the next boot (`KILL_ROLE` then replaces the running one); never a storage role; only on a platform with `DEV_ROLE_IMAGES` (debugging builds), see `DESKTOP-INTERFACE.md` |
 | 54 | COPROC_START | id → 0 once coprocessor `id` runs (1 = the audio DSP of a phone, 2 = the GPU's zap shader); the audio service (role 20) and the display driver (role 12) may ask, the platform decides which id for whom: it loads the firmware it holds and has the secure monitor release it. `E_NOSYS` where the machine has none |
 | 53 | FENCE_POLL | fence slot (`R_RECV`) → the value |
 | 48 | IPC_REPLY_TO | token, w0..w2: answer a caller parked by `IPC_DEFER` (`E_NOREPLY` if it is gone or was not parked by this task) |
@@ -200,7 +201,7 @@ derived from the original, so revoking the original takes it back) plus the cons
 at most 1 MiB, rounded up to pages; more gives `-5`). It sits at a random page in the stack region, apart from the
 main stack and the other thread stacks, with an unmapped guard page below and above it, so an overflow faults instead of
 running into other memory. Its pages count against the program's heap limit (`-8` when they do not fit) and are freed
-when the thread ends (`THREAD_EXIT`, fault or kill); `QUOTA` shows them in the pages held. `programs::thread::Builder` uses
+when the thread ends (`THREAD_EXIT`, fault or kill). What a thread maps with `MEM_MAP` belongs to the program: the mapping stays when the thread ends; `QUOTA` shows them in the pages held. `programs::thread::Builder` uses
 this for every thread. A stack the program provides itself (stack top not 0) works as before, without guard pages.
 
 Errors: `-1` = no allowance left, `-3` = no free task slot.

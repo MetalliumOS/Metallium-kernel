@@ -17,7 +17,6 @@ cmd = sys.argv[1]
 DISK = "build-login.img"
 SOCK = "build-login.sock"
 RAM_MIB = 256  # (the window service and the session's desktop)
-LFS_BASE = 17408 * 512
 HEADER = 4096  # (metallium_crypt::HEADER_LEN: the volume's header, before its store)
 NAME, PASS = "root", "correct-horse-1"
 VOLUME_PHRASE = "hunter2-correct horse"  # (what `opt/metallium/only=11` sets: user/src/vfs.rs)
@@ -176,6 +175,7 @@ b.stop()
 testdisk.blank_copy(DISK, cmd)
 check("the conductor makes a volume", conductor_boot("vol2", "1"))
 size = os.path.getsize(DISK)
+LFS_BASE = testdisk.data_base(DISK)
 with open(DISK, "r+b") as f:
     f.seek(LFS_BASE + HEADER)
     f.write(bytes(size - LFS_BASE - HEADER))
