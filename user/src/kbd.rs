@@ -186,7 +186,16 @@ impl Kbd {
     }
 
     fn tty_of(&self, task: u64) -> usize {
-        self.assigned.iter().find(|a| a.0 as u64 == task && a.0 != u16::MAX).map_or(0, |a| a.1 as usize)
+        if let Some(a) = self.assigned.iter().find(|a| a.0 as u64 == task && a.0 != u16::MAX) {
+            return a.1 as usize;
+        }
+        // (a driver that was restarted has forgotten what it was told at boot: the consoles of ttys 1 to 3 are the tasks of role 22, in that order, and must not take
+        // the input of the screen in front)
+        let console = |t: u64| {
+            let r = sysinfo_at(3, t);
+            r[0] == 0 && r[3] != 0 && r[5] == 22
+        };
+        if console(task) { 1 + (0..task).filter(|&t| console(t)).count() } else { 0 }
     }
 
     /// Whatever is pending belongs to the tty that was in front: drop it, and tell the one coming to the front (so a desktop repaints).
