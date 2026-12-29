@@ -147,6 +147,16 @@ extern "C" fn reader(_: u64) -> ! {
     thread::exit(&DONE[3])
 }
 
+extern "C" fn mapper(slot: u64) -> ! {
+    let va = map_anywhere(slot, true);
+    if va > 0 {
+        // SAFETY: a page of shared memory just mapped writable.
+        unsafe { core::ptr::write_volatile(va as *mut u32, 0xABCD) };
+        RESULT.store(va as u32, SeqCst);
+    }
+    thread::exit(&DONE[4])
+}
+
 program!("threads", |c| {
     match c.arg {
         // four threads and the main task increment a shared counter under the lock
@@ -355,6 +365,30 @@ program!("threads", |c| {
             // SAFETY: same address as `before`.
             let after = unsafe { core::ptr::read_volatile(word as *const u32) };
             if before == after { 0 } else { 2 }
+        }
+        // what a thread mapped is the program's: it stays when the thread ends, and goes when the program lets the capability go
+        12 => {
+            let slot = shm_create(1);
+            if slot < 0 {
+                return 1;
+            }
+            CAPS.store(1 << slot, SeqCst);
+            if start(mapper, slot as u64) < 0 {
+                return 2;
+            }
+            thread::join(&DONE[4]);
+            let va = RESULT.load(SeqCst) as u64;
+            // (the word is not 0: "it changed" says the page is there, any other refusal that it is not)
+            let there = || svc(thread::WAIT_WORD, va, 0, 0, 0, 0)[0] as i64;
+            if there() != thread::E_AGAIN as i64 {
+                return 3;
+            }
+            // SAFETY: the page is mapped (checked just above) and only this task is left.
+            if unsafe { core::ptr::read_volatile(va as *const u32) } != 0xABCD {
+                return 4;
+            }
+            svc(6, slot as u64, 1, 0, 0, 0); // CAP_REVOKE, the capability itself
+            if there() == thread::E_AGAIN as i64 { 5 } else { 0 }
         }
         _ => 99,
     }

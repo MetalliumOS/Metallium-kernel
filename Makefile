@@ -415,6 +415,7 @@ qemu-test: kernel disk
 	 grep -q "TEST an allowance above the limit is refused.*PASS" build.log && \
 	 grep -q "TEST a thread reads a file through its program.*PASS" build.log && \
 	 grep -q "TEST 150 threads one after another.*PASS" build.log && \
+	 grep -q "TEST what a thread mapped stays when it ends.*PASS" build.log && \
 	 grep -q "TEST threads grow their program's heap.*PASS" build.log && \
 	 grep -q "TEST killing a program stops its spinning threads.*PASS" build.log && \
 	 grep -q "TEST every frame and capability node the threads used is back.*PASS" build.log && \

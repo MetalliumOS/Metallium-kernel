@@ -685,18 +685,22 @@ impl DevPush {
         }
         let n = u32::from_le_bytes([data[24], data[25], data[26], data[27]]) as usize;
         if &data[..4] == b"MIMG" {
-            // the code of the console (the window service) in a new boot image: the kernel keeps it for the next time the console is built, and the console is ended so it is built now
-            if data[4..8] != 1u32.to_le_bytes() || n != len - 28 || !data[8..24].starts_with(b"console\0") {
-                println!("[push] refused: not an image push (version 1, for the console)");
+            // new code for the console (the window service) or a driver, in a new boot image: the kernel keeps it for the next time the role is built, and the task is ended so it is built now
+            const ROLES: [(&str, u64); 9] = [("console", 13), ("gpu", 12), ("touch", 14), ("wlannet", 18), ("netd", 19), ("audio", 20), ("power", 24), ("modem", 25), ("camera", 28)];
+            let name = &data[8..24];
+            let name = core::str::from_utf8(&name[..name.iter().position(|&b| b == 0).unwrap_or(16)]).unwrap_or("");
+            let role = ROLES.iter().find(|r| r.0 == name);
+            let Some(&(name, role)) = role.filter(|_| data[4..8] == 1u32.to_le_bytes() && n == len - 28) else {
+                println!("[push] refused: not an image push (version 1, for the console or a driver)");
                 return;
-            }
-            let r = svc(58, ADMIN_SLOT, 13, DEV_PUSH_VA as u64 + 4096 + 28, n as u64, 0)[0] as i64;
+            };
+            let r = svc(58, ADMIN_SLOT, role, DEV_PUSH_VA as u64 + 4096 + 28, n as u64, 0)[0] as i64;
             if r != 0 {
-                println!("[push] console: the kernel refused the image ({r})");
+                println!("[push] {name}: the kernel refused the image ({r})");
                 return;
             }
-            let k = svc(22, ADMIN_SLOT, 13, 0, 0, 0)[0] as i64;
-            println!("[push] console: {n} bytes installed; the console was ended ({k} task), the kernel builds it again from the new image");
+            let k = svc(22, ADMIN_SLOT, role, 0, 0, 0)[0] as i64;
+            println!("[push] {name}: {n} bytes installed; the task was ended ({k}), the kernel builds it again from the new image");
             return;
         }
         let raw_id = &data[8..24];
@@ -1628,6 +1632,8 @@ pub fn tests() {
         println!("[client] TEST threads grow their program's heap and see each other's pages (code {c}): {}", verdict(c == 0));
         let c = run(11, 1, false);
         println!("[client] TEST a thread that ends naming the program's read-only code as its exit word leaves the code untouched (code {c}): {}", verdict(c == 0));
+        let c = run(12, 1, false);
+        println!("[client] TEST what a thread mapped stays when it ends, until the program lets the capability go (code {c:#x}): {}", verdict(c == 0));
         let t = Req::new().arg(8).threads(4).go(&threads);
         sleep(15);
         let busy_slots = (FIRST_DYNAMIC as i64..64).filter(|&x| state_of(x) != 0).count();

@@ -1127,13 +1127,13 @@ fn kill_role(cur: usize, slot: u64, role: u64) -> Out {
     if let Err(e) = lookup(cur, slot, Kind::Admin, R_KILL) {
         return Out::Ret(e);
     }
-    if !matches!(role, 4 | 5 | 6 | 7 | 12 | 14 | 18 | 19) && !(role == task::DEV_IMAGE_ROLE as u64 && crate::platform::DEV_ROLE_IMAGES) {
+    if !matches!(role, 4 | 5 | 6 | 7 | 12 | 14 | 18 | 19) && !(crate::platform::DEV_ROLE_IMAGES && task::dev_role(role)) {
         return Out::Ret(E_INVAL);
     }
     Out::Ret(task::condemn_role(role as u8, sched::Doom::Killed) as i64)
 }
 
-/// Replace the code the console role is built from (see `ROLE_IMAGE`).
+/// Replace the code a role is built from (see `ROLE_IMAGE`).
 fn role_image(cur: usize, slot: u64, role: u64, va: u64, len: u64) -> Out {
     if let Err(e) = lookup(cur, slot, Kind::Admin, R_KILL) {
         return Out::Ret(e);

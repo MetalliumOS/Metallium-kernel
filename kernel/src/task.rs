@@ -111,15 +111,21 @@ static USER_IMG: &[u8] = include_bytes!("../../user/build/user.elf");
 
 /// The one role whose code a debugging build may replace while the machine runs (the console: the window service).
 pub const DEV_IMAGE_ROLE: u8 = 13;
+/// The roles whose code a debugging build may replace: the console and the drivers. Never storage (the block driver, the file system servers, the VFS): a bad one loses data.
+pub fn dev_role(role: u64) -> bool {
+    matches!(role, 12 | 13 | 14 | 18 | 19 | 20 | 24 | 25 | 28)
+}
+/// The roles that are built from the pushed image from now on, one bit per role.
+static DEV_ROLES: AtomicUsize = AtomicUsize::new(0);
 /// The replacement images: two places, the newest (`DEV_CUR`: its place + 1, 0 for none) and the one before it, which a restart may still be reading: the next push frees the older.
 static DEV_PA: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static DEV_LEN: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static DEV_CUR: AtomicUsize = AtomicUsize::new(0);
 
-/// The image a task of `role` is built from: the one in the boot image, or (the console of a debugging build) the one pushed last.
+/// The image a task of `role` is built from: the one in the boot image, or (a role of a debugging build that something was pushed for) the one pushed last.
 fn image_for(role: u8) -> &'static [u8] {
     let c = DEV_CUR.load(Ordering::Acquire);
-    if role == DEV_IMAGE_ROLE && c != 0 {
+    if DEV_ROLES.load(Ordering::Acquire) >> role & 1 != 0 && c != 0 {
         if let Some(img) = crate::frame::phys::image(DEV_PA[c - 1].load(Ordering::Relaxed), DEV_LEN[c - 1].load(Ordering::Relaxed)) {
             return img;
         }
@@ -127,13 +133,13 @@ fn image_for(role: u8) -> &'static [u8] {
     USER_IMG
 }
 
-/// `ROLE_IMAGE`: take `len` bytes at `va` of the caller's memory as the console's code from the next time it is built. Checked as a boot image is (a position-independent ELF the loader accepts).
+/// `ROLE_IMAGE`: take `len` bytes at `va` of the caller's memory as `role`'s code from the next time it is built. Checked as a boot image is (a position-independent ELF the loader accepts).
 pub fn set_role_image(cur: usize, role: u64, va: usize, len: usize) -> i64 {
     use crate::syscall::{E_INVAL, E_NOMEM, E_NOSYS};
     if !crate::platform::DEV_ROLE_IMAGES {
         return E_NOSYS;
     }
-    if role != DEV_IMAGE_ROLE as u64 || len < 32 || len > metallium_loader::MAX_FILE {
+    if !dev_role(role) || len < 32 || len > metallium_loader::MAX_FILE {
         return E_INVAL;
     }
     let pages = len.div_ceil(PAGE);
@@ -163,7 +169,12 @@ pub fn set_role_image(cur: usize, role: u64, va: usize, len: usize) -> i64 {
     DEV_PA[s].store(pa, Ordering::Relaxed);
     DEV_LEN[s].store(len, Ordering::Relaxed);
     DEV_CUR.store(s + 1, Ordering::Release);
-    kprintln!("[kernel] the console is built from a pushed image of {len} bytes from now on");
+    DEV_ROLES.fetch_or(1 << role, Ordering::AcqRel);
+    // (a new image starts with a clean record: the restarts of the one before do not count against it)
+    for tid in (0..limit()).filter(|&t| info(t).role as u64 == role) {
+        STREAK[tid].store(0, Ordering::Relaxed);
+    }
+    kprintln!("[kernel] role {role} is built from a pushed image of {len} bytes from now on");
     0
 }
 
@@ -880,6 +891,29 @@ impl World {
         }
     }
 
+    /// A thread of `leader` is ending: what it mapped stays (mappings are the program's, not the thread's). Each was recorded
+    /// under the thread's own copy of a capability, which is about to be revoked; where the capability that copy was made
+    /// from is still held in the program, the record moves to it, and so still goes when *that* one is revoked. A mapping made
+    /// through a capability only the thread held goes with the thread, as before: nothing left could revoke it.
+    fn keep_maps(&mut self, tid: usize, leader: usize) {
+        let caps = lock(tid).caps;
+        for c in caps.iter().filter(|c| c.kind == Kind::Memory && c.alive()) {
+            let Some((parent, _)) = crate::cap::parent_of(c.node) else { continue };
+            let held = members(leader)
+                .filter(|&m| m != tid)
+                .any(|m| lock(m).caps.iter().any(|h| h.node == parent && h.kind == Kind::Memory && h.obj == c.obj && h.alive()));
+            if !held {
+                continue;
+            }
+            // (the copy and whatever was made from it, such as the copies of threads this one started)
+            let mut dies = NodeSet::EMPTY;
+            mark_subtree(c.node, true, &mut dies);
+            for m in lock(leader).maps.iter_mut().filter(|m| m.used && dies.has(m.node as usize)) {
+                m.node = parent;
+            }
+        }
+    }
+
     /// Tear a task down: kill its capability subtrees and every link to it. (Its memory is `reclaim_space`, once
     /// nothing runs in the address space any more.)
     ///
@@ -923,6 +957,9 @@ impl World {
             if t.reply_to.map_or(false, |(who, _)| who == tid as u16) {
                 t.reply_to = None;
             }
+        }
+        if aspace(tid) != tid {
+            self.keep_maps(tid, aspace(tid));
         }
         // Its capabilities, all revoked in one sweep of the tasks. Memory objects that need their own bookkeeping get it as their
         // capability comes up; what must wait for the sweep (freeing an object nobody holds) is done after it.
@@ -1067,6 +1104,11 @@ fn die_as(tid: usize, why: &str, program_dies: bool, exit_word: Option<(usize, u
     if crate::spawn::is_program(tid) || leader != tid {
         // (no restarts: a program is its parent's business)
     } else if info(tid).restartable && STREAK[tid].load(Ordering::Relaxed) < MAX_RESTARTS {
+        // pushed code that keeps failing is given up: the code the machine booted with is known to start
+        let role = info(tid).role;
+        if STREAK[tid].load(Ordering::Relaxed) >= 2 && DEV_ROLES.fetch_and(!(1 << role), Ordering::AcqRel) >> role & 1 != 0 {
+            kprintln!("[kernel] the pushed code of '{}' keeps failing: back to the booted code", info(tid).name);
+        }
         match build(&mut lock(tid), tid) {
             Ok(()) => {
                 STREAK[tid].fetch_add(1, Ordering::Relaxed);
