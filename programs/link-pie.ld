@@ -4,6 +4,9 @@ ENTRY(_start)
 SECTIONS
 {
     . = 0;
+    /* a toolkit image's table comes first (on pages of its own: it holds addresses); in a program the section is empty, and only marks the image's start */
+    .uikit : { __image_base = .; KEEP(*(.uikit)) }
+    . = ALIGN(4096);
     .dynsym : { *(.dynsym) }
     .dynstr : { *(.dynstr) }
     .gnu.hash : { *(.gnu.hash) }

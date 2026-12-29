@@ -388,6 +388,10 @@ fn link_path(id: &str) -> String {
 }
 
 /// The package of an installed program: the copy in /data/programs, or the system image's own when the program was installed by a link.
+/// The package of the toolkit image, and where it goes in a program's image window (`metallium_window::paint::OFFSET`: the two must agree).
+const UIKIT: &str = "uikit";
+const UIKIT_OFFSET: usize = 7 << 20;
+
 fn read_package(id: &str) -> Result<Vec<u8>, u64> {
     match fs::read(&pkg_path(id)) {
         Ok(b) => Ok(b),
@@ -607,6 +611,15 @@ impl Mgr {
         OK
     }
 
+    /// The toolkit image out of its package (checked as any program's is), if it is installed.
+    fn toolkit_image(&self) -> Option<Vec<u8>> {
+        let bytes = read_package(UIKIT).ok()?;
+        let pkg = Package::parse(&bytes).ok()?;
+        metallium_map::check(&pkg, &self.keys, &self.policy).ok()?;
+        let entry = &pkg.manifest.abilities.first()?.entry;
+        pkg.file(entry).map(|f| f.to_vec())
+    }
+
     /// Start the instance's child with the rights its manifest asks for and nothing else.
     fn launch(&mut self, ix: usize) -> Result<(), u64> {
         let (id, ab) = (self.insts[ix].program.clone(), self.insts[ix].ability);
@@ -681,6 +694,12 @@ impl Mgr {
         let class = if a.kind == Kind::Task { Class::Background } else { m.class };
         if let Some((tid, _)) = self.insts[ix].task {
             cmd.arg(&format!("{tid}"));
+        }
+        // (a program with windows gets the toolkit image, when there is one: it draws the controls, so a new look needs no program built again)
+        if display && id != UIKIT {
+            if let Some(kit) = self.toolkit_image() {
+                cmd.library(kit, UIKIT_OFFSET).env("UIKIT", "1");
+            }
         }
         cmd.image(elf).numeric_arg(entry as u64).heap_pages(m.heap_pages).class(class.number()).threads(m.threads).files(files || allfiles).network(network).camera(m.camera && !camera_off_of(&id) && asked_ok(0)).audio(true).audio_ctl(m.desktop || m.settings).audio_mic(m.microphone && answers[5] == ASK_ALLOWED);
         if spawn {

@@ -67,6 +67,8 @@ pub struct Command {
     inherit_stdio: bool,
     /// The program's code when the caller already has it (a file inside a package), instead of a path to read.
     image: Option<alloc::sync::Arc<Vec<u8>>>,
+    /// Code loaded beside the program, and where ([`library`](Command::library)).
+    library: Option<(alloc::sync::Arc<Vec<u8>>, usize)>,
     /// Confine the child's file access to this directory (see `scope`).
     scope: Option<String>,
     /// The entry quota of that directory (0: the default).
@@ -103,6 +105,7 @@ impl Command {
             give: Vec::new(),
             inherit_stdio: true,
             image: None,
+            library: None,
             scope: None,
             quota: 0,
         }
@@ -201,6 +204,12 @@ impl Command {
     /// (`InvalidInput`). See docs/ABI.md, "Capability slots of a program".
     pub fn give(&mut self, mine: u8, theirs: u8, mask: u16) -> &mut Command {
         self.give.push((mine, theirs, mask));
+        self
+    }
+
+    /// Load this position-independent image into the child too, `offset` bytes from the start of its image ([`metallium_loader::spawn_with_library`]).
+    pub fn library(&mut self, bytes: Vec<u8>, offset: usize) -> &mut Command {
+        self.library = Some((alloc::sync::Arc::new(bytes), offset));
         self
     }
 
@@ -331,7 +340,7 @@ impl Command {
                 }
                 0
             };
-            let id = metallium_loader::spawn_with(|i, a1, a2, a3, a4| crate::svc(i, a1, a2, a3, a4, 0)[0], slot, &mut rq, &image, &mut hook);
+            let id = metallium_loader::spawn_with_library(|i, a1, a2, a3, a4| crate::svc(i, a1, a2, a3, a4, 0)[0], slot, &mut rq, &image, self.library.as_ref().map(|(b, at)| (&b[..], *at)), &mut hook);
             if let Some(e) = grant_err {
                 return Err(Error::from_kernel(e)); // (not a missing right to hand out files or network: trying with less would not help)
             }

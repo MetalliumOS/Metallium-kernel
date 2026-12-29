@@ -327,7 +327,21 @@ pub fn spawn(sys: Syscall, spawn_slot: u64, request: &mut [u8; REQ_SIZE], image:
 /// with no window in which the program runs unprepared. A negative result cancels the start: the embryo is condemned and
 /// collected and `spawn_with` returns that error.
 pub fn spawn_with(sys: Syscall, spawn_slot: u64, request: &mut [u8; REQ_SIZE], image: &[u8], before_start: &mut dyn FnMut(u64) -> i64) -> i64 {
+    spawn_with_library(sys, spawn_slot, request, image, None, before_start)
+}
+
+/// Like `spawn_with`, and with `library` (a position-independent image, its offset) also loaded into the program, that many bytes from the start of the program's
+/// image window: code the system gives every such program (the toolkit image), which the program calls through a table it knows. Both images must be
+/// position-independent, the program must end below the offset and the library inside the window; anything else is `E_INVAL`.
+pub fn spawn_with_library(sys: Syscall, spawn_slot: u64, request: &mut [u8; REQ_SIZE], image: &[u8], library: Option<(&[u8], usize)>, before_start: &mut dyn FnMut(u64) -> i64) -> i64 {
     let Ok(mut plan) = plan(image) else { return E_INVAL };
+    let mut lib = match library {
+        Some((bytes, offset)) => match plan_library(&plan, bytes, offset) {
+            Some(p) => Some((p, bytes, offset)),
+            None => return E_INVAL,
+        },
+        None => None,
+    };
     if plan.is_pie() {
         request[4] |= FLAG_PIE as u8;
     }
@@ -352,8 +366,12 @@ pub fn spawn_with(sys: Syscall, spawn_slot: u64, request: &mut [u8; REQ_SIZE], i
             return fail(E_INVAL);
         }
         plan.rebase(base as usize);
+        if let Some((p, _, offset)) = lib.as_mut() {
+            p.rebase(base as usize + *offset);
+        }
     }
-    for (va, page, flags) in plan.pages(image) {
+    let library_pages = lib.iter().flat_map(|(p, bytes, _)| p.pages(bytes));
+    for (va, page, flags) in plan.pages(image).chain(library_pages) {
         let perm = if flags & X != 0 {
             0
         } else if flags & W != 0 {
@@ -380,6 +398,13 @@ pub fn spawn_with(sys: Syscall, spawn_slot: u64, request: &mut [u8; REQ_SIZE], i
         return fail(r);
     }
     tid
+}
+
+/// The library's plan, if it may go `offset` bytes into `program`'s window.
+fn plan_library(program: &Plan, bytes: &[u8], offset: usize) -> Option<Plan> {
+    let lib = plan(bytes).ok()?;
+    let used = |p: &Plan| p.pages.iter().rposition(|&f| f != 0).map_or(0, |i| (i + 1) * PAGE);
+    (program.is_pie() && lib.is_pie() && offset % PAGE == 0 && used(program) <= offset && offset.checked_add(used(&lib))? <= MAX_PIE_IMAGE).then_some(lib)
 }
 
 #[cfg(test)]
