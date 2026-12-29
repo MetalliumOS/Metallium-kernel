@@ -114,6 +114,11 @@ desktop-programs:
 	  (cd $(STD_DIR)/apps && bash ../scripts/cargo-metallium.sh build --release) || exit 1; \
 	  for a in $(STD_APPS); do cp $(STD_DIR)/apps/target/aarch64-unknown-metallium/release/$$a $(DESKTOP_PKG)/bin/$$a.pie; cp $(STD_DIR)/apps/packages/$$a.manifest $(DESKTOP_PKG)/packages/; echo $$a >> $(DESKTOP_PKG)/defaults; done; \
 	else echo "desktop-programs: no std apps (needs ../Metallium-std and its metallium toolchain)"; fi
+	# Indigo, the browser (the Indigo-browser repository): a std app with the TLS code, so it takes the random source's backend flag
+	if [ -d $(INDIGO_DIR)/app ] && rustup toolchain list | grep -q '^metallium'; then \
+	  (cd $(INDIGO_DIR)/app && RUSTFLAGS='--cfg getrandom_backend="custom"' bash $(abspath $(STD_DIR))/scripts/cargo-metallium.sh build --release) || exit 1; \
+	  cp $(INDIGO_DIR)/app/target/aarch64-unknown-metallium/release/indigo $(DESKTOP_PKG)/bin/indigo.pie; cp $(INDIGO_DIR)/app/packages/indigo.manifest $(DESKTOP_PKG)/packages/; echo indigo >> $(DESKTOP_PKG)/defaults; \
+	else echo "desktop-programs: no browser (needs ../Indigo-browser)"; fi
 disk: desktop-programs
 endif
 
@@ -158,6 +163,7 @@ STD_PROGRAMS := stdcheck stdnet stdchild
 C_PROGRAMS := ccheck cnet
 # (applications, in Metallium-std's apps/: a program and a package manifest each)
 STD_APPS := stdapp
+INDIGO_DIR ?= ../Indigo-browser
 # the desktop's programs (bin names in its `os/` workspace) built for hardware floating point; the others stay soft-float
 FP_DESKTOP_PROGRAMS ?=
 PIE_FLAGS := -C relocation-model=pic -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=-znorelro --cfg getrandom_backend=\"custom\"
