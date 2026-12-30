@@ -139,3 +139,9 @@ dynamic endpoint is 36. No syscall changed.
 
 ## 2026-12-30: changes since the camera service (a board overlay must follow)
 (1) Audio: `EP_AUDIO_CTL` = 37 (system volume) and `EP_AUDIO_MIC` = 38 (recording) are names whose messages arrive on the audio endpoint, marked in x5; `EP_FIRST_DYNAMIC` is 39. Spawn flags `FLAG_AUDIO` (32), `FLAG_AUDIO_CTL` (64), `FLAG_AUDIO_MIC` (128) put the endpoints in child slots 14, 16 and 17. (2) Capability slots per task are 64 (`cap::NCAPS`; were 32). (3) Display protocol op `GPU_SNAPSHOT` (50). (4) `ROLE_IMAGE` (syscall 58, debugging builds, `platform::DEV_ROLE_IMAGES`) replaces the code of the console and of driver roles. (5) The system partition has no fixed size: `tools/mkdisk.py` measures the image (at least 8 MiB) and writes the data partition's first sector to byte 48 of sector 0 (`layout=5`); a board's block driver and storage read it from there.
+
+## 2026-12-30: the "USB control" switch (`POWER` op 3, new platform hook `usb_control`)
+
+Every board's `platform.rs` needs `pub fn usb_control(arg: u64) -> i64` (0 off, 1 on, 2 ask; returns 0 or 1, `E_NOSYS` where no computer on a cable is to be shut out, as `qemu_virt`). The session
+service now gets `R_POWER` with its admin capability and turns a remembered "on" back when it starts (`/data/usb-control`); window operation `USB_CONTROL` (47) is the Settings app's alone.
+The ROCK 3C overlay has no hook yet (parked).

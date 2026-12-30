@@ -40,7 +40,7 @@ task (`CAP_GRANT`) or to a program it starts (the spawn request).
 | 19 | HEAP_RELEASE | first page, count |
 | 13 | IRQ_WAIT | slot of an interrupt-line capability, timeout in ticks (0 = none): wait for the interrupt (`-9` timed out); drivers |
 | 22 | KILL_ROLE | `Admin` capability slot (`R_KILL`), role: kill a restartable service task, which the kernel then starts again |
-| 42 | POWER | `Admin` capability slot (`R_POWER`), op: 0 switch off, 1 restart, 2 restart into the boot loader |
+| 42 | POWER | `Admin` capability slot (`R_POWER`), op: 0 switch off, 1 restart, 2 restart into the boot loader, 3 the "USB control" switch (`x2`: 0 off, 1 on, 2 ask; returns 0/1, `E_NOSYS` without one) |
 | 44 | SLEEP_US | microseconds (at most 1 000 000): sleep to an exact deadline, not rounded to a tick |
 | 45 | SETTIME | Unix time in nanoseconds (2024..2100): set the wall clock; the network service (role 19), or a task that passes an `Admin` capability with `R_POWER` in `x2` |
 | 55 | IOMMU_SETUP | device, op → 0: the privileged half of the set-up of a device behind a platform IOMMU; only the display driver (role 12); `-7` where there is none |

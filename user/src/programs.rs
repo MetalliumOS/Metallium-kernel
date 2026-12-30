@@ -485,7 +485,7 @@ pub fn console_session() -> ! {
         if with_sessions {
             // the session service (programs/src/bin/sessiond.rs): the login screen in the screen task logs users in through the conductor's static endpoint (slot 29); it gets the display
             // endpoint to give to each session's manager, and the screen task's id (a login hands the console a way to reach that session's manager)
-            let rq = Req::new().fs().heap(4096).budget(SESSIOND_BUDGET).arg(desk.unwrap_or(0)).give_masked(0, 29, 0b111).give_masked(3, disp as u8, 0b101).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(4, 7, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0x1004 /* R_FREEZE, R_GRANT: sessiond hands each session's manager the right to suspend its own programs */);
+            let rq = Req::new().fs().heap(4096).budget(SESSIOND_BUDGET).arg(desk.unwrap_or(0)).give_masked(0, 29, 0b111).give_masked(3, disp as u8, 0b101).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(4, 7, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0x1804 /* R_FREEZE, R_GRANT: sessiond hands each session's manager the right to suspend its own programs; R_POWER: it turns a remembered "USB control" on */);
             mgr = if disp >= 0 { rq.go(&sessiond) } else { disp };
             println!("[client] interactive session: session service task {mgr} (a program manager per session)");
         } else {
@@ -1866,7 +1866,7 @@ pub fn session_test() {
     let v = Vfs::new(9, 0x8034_0000);
     let img = (0..20).find_map(|_| v.read_file("/system/bin/sessiond").ok().filter(|b| b.len() > 32).or_else(|| { sleep(20); None })).unwrap_or_default();
     let ctl = 29i64; // the static session-service endpoint (the conductor's slot 29), the one the login screen calls
-    let rq = Req::new().fs().heap(4096).budget(8000).give_masked(0, ctl as u8, 0b111).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(4, 7, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0x1004 /* R_FREEZE, R_GRANT: sessiond hands each session's manager the right to suspend its own programs */); // (its slot 4: the data store, for the account domains; slot 7 is a program's standard output)
+    let rq = Req::new().fs().heap(4096).budget(8000).give_masked(0, ctl as u8, 0b111).give_masked(5, FACTORY_SLOT as u8, 0xFFFF).give_masked(6, SPAWN_SLOT as u8, 0xFFFF).give_masked(4, 7, 0xFFFF).give_masked(7, ADMIN_SLOT as u8, 0x1804 /* R_FREEZE, R_GRANT: sessiond hands each session's manager the right to suspend its own programs; R_POWER: it turns a remembered "USB control" on */); // (its slot 4: the data store, for the account domains; slot 7 is a program's standard output)
     let tid = if img.is_empty() || ctl < 0 { -1 } else { rq.go(&img) };
     println!("[session] sessiond started: task {tid}");
     if tid < 0 {

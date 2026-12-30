@@ -374,6 +374,11 @@ pub mod cpu {
         crate::platform::reboot_bootloader();
     }
 
+    /// The "USB control" switch (`POWER` op 3): see there.
+    pub fn usb_control(arg: u64) -> i64 {
+        crate::platform::usb_control(arg)
+    }
+
     /// Start coprocessor `id` (`COPROC_START`): 0 when it runs, `E_NOSYS` where the machine has none.
     pub fn coproc_start(role: u8, id: u64) -> i64 {
         crate::platform::coproc_start(role, id)

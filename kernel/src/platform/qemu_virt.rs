@@ -495,6 +495,11 @@ pub fn psci_power(reset: bool) {
 }
 
 /// Restart into the boot loader's own menu (fastboot). QEMU has no boot loader: this is a plain restart.
+/// No computer on a cable to shut out here.
+pub fn usb_control(_arg: u64) -> i64 {
+    crate::syscall::E_NOSYS
+}
+
 pub fn reboot_bootloader() {
     psci_power(true);
 }

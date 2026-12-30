@@ -67,6 +67,16 @@ const OP_USERS: u64 = 13;
 /// look is kept once the second half is in), `THEME_GET` with the half asked for. Colours are no secret: anyone who can call the service may read and set them.
 const OP_THEME_SET: u64 = 14;
 const OP_THEME_GET: u64 = 15;
+/// The machine's "USB control" switch (`POWER` op 3), remembered over restarts: `w0` = 16 | on << 8. Off until somebody turns it on. Only the screen task (the window
+/// service, which takes the request from the Settings app alone) may set it; this service turns it on again when it starts.
+const OP_USB_SET: u64 = 16;
+/// The console's role: the screen task.
+const CONSOLE_ROLE: u64 = 13;
+/// The admin capability's slot here (`R_FREEZE` to hand on, `R_POWER` for the switch).
+const ADMIN: u64 = 7;
+const SYS_POWER: u64 = 42;
+/// There when the switch is on (the root of `/data`, which no program reaches).
+const USB_FILE: &str = "/data/usb-control";
 const NETD_ROLE: u64 = 19;
 const ACT_CREATE: u64 = 1;
 const ACT_LOGIN: u64 = 2;
@@ -239,6 +249,22 @@ impl Svc {
         let t = fs::read_to_string("/data/login-theme").ok()?;
         let w: Vec<u64> = t.split_whitespace().filter_map(|x| u64::from_str_radix(x, 16).ok()).collect();
         (w.len() == 4).then(|| [w[0], w[1], w[2], w[3]])
+    }
+
+    /// Turn the switch on again if it was left on.
+    fn restore_usb() {
+        if fs::read_to_string(USB_FILE).is_ok_and(|t| t.trim() == "1") {
+            svc(SYS_POWER, ADMIN, 3, 1, 0, 0);
+            println!("[sessiond] USB control was left on");
+        }
+    }
+
+    fn set_usb(&mut self, sender: u64, on: bool) -> [u64; 3] {
+        if svc(SYSINFO, 3, sender, 0, 0, 0)[5] != CONSOLE_ROLE {
+            return [E_BAD, 0, 0];
+        }
+        let ok = if on { fs::write(USB_FILE, b"1\n").is_ok() } else { fs::read_to_string(USB_FILE).is_err() || fs::remove_file(USB_FILE).is_ok() };
+        [if ok && fs::sync().is_ok() { OK } else { E_BAD }, 0, 0]
     }
 
     fn load_last() -> String {
@@ -546,6 +572,7 @@ impl Svc {
                 (Some(t), 1) => [OK, t[2], t[3]],
                 _ => [E_BAD, 0, 0],
             },
+            OP_USB_SET => self.set_usb(sender, (w[0] >> 8) & 1 != 0),
             OP_LOOK_OF => {
                 let mut raw = [0u8; 16];
                 raw[..8].copy_from_slice(&w[1].to_le_bytes());
@@ -563,6 +590,7 @@ program!("sessiond", |_c| {
     process::set_capabilities(SPAWN as u64, FACTORY as u64);
     let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last(), looks: Svc::load_looks(), theme: Svc::load_theme(), theme_half: None, netconf: Svc::load_netconf() };
     println!("[sessiond] up: {} account(s)", svc.accounts.len());
+    Svc::restore_usb();
     let ctl = Endpoint(0);
     loop {
         match ctl.recv() {
