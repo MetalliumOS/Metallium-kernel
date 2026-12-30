@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 /// A shell program's slot for the control endpoint.
 pub const SHELL_CTL_SLOT: u64 = 3;
 const OP_START: u64 = 3;
+const OP_STATE: u64 = 5;
 const OP_LIST: u64 = 8;
 const OP_NAME: u64 = 12;
 
@@ -28,6 +29,22 @@ fn unpack(a: u64, b: u64) -> String {
 fn ask(w: [u64; 3]) -> Option<[u64; 3]> {
     let (st, r) = crate::call(SHELL_CTL_SLOT, w);
     (st == 0 && r[0] == 0).then_some(r)
+}
+
+/// How a program's first ability is doing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct State {
+    pub running: bool,
+    /// How many times the manager has started it again after it ended.
+    pub restarts: u16,
+    /// Its task's number (0 while it does not run).
+    pub task: u32,
+}
+
+pub fn state(id: &str) -> Option<State> {
+    let (a, b) = pack(id);
+    let r = ask([OP_STATE, a, b])?;
+    Some(State { running: r[1] >> 24 & 1 != 0, restarts: (r[1] >> 8) as u16, task: (r[1] >> 32) as u32 })
 }
 
 /// The installed programs: (id, name).
