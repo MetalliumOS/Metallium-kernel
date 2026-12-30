@@ -100,10 +100,15 @@ pub(crate) struct Extent {
     data: Vec<u8>,
 }
 
-/// One-entry caches: the last decoded pack and the last decompressed extent.
+/// How many decompressed extents are kept, and how many bytes of them (the newest is kept whatever its size).
+const KEPT_EXTENTS: usize = 8;
+const KEPT_BYTES: usize = 4 << 20;
+
+/// The last decoded pack (one entry) and the last decompressed extents, the most recently used last. Several, so that programs that load files at the
+/// same time do not throw each other's out: with one, two files read in turns were decompressed again for almost every read.
 #[derive(Default)]
 pub(crate) struct Cache {
-    extent: Option<Extent>,
+    extents: Vec<Extent>,
     pack: Option<(u64, [Lc; 16])>,
 }
 
@@ -348,13 +353,24 @@ impl<S: Source> Erofs<S> {
         let ix = self.index_of(ino)?;
         let (mut pos, mut done) = (off, 0usize);
         while done < buf.len() && pos < ino.size {
-            let cached = self.z.borrow().extent.as_ref().map_or(false, |e| e.nid == ino.nid && e.start <= pos && pos < e.start + e.data.len() as u64);
-            if !cached {
-                let e = self.decode_extent(ino, &ix, pos)?;
-                self.z.borrow_mut().extent = Some(e);
+            let found = self.z.borrow().extents.iter().position(|e| e.nid == ino.nid && e.start <= pos && pos < e.start + e.data.len() as u64);
+            match found {
+                Some(i) => {
+                    let mut cache = self.z.borrow_mut();
+                    let e = cache.extents.remove(i);
+                    cache.extents.push(e);
+                }
+                None => {
+                    let e = self.decode_extent(ino, &ix, pos)?;
+                    let mut cache = self.z.borrow_mut();
+                    while !cache.extents.is_empty() && (cache.extents.len() >= KEPT_EXTENTS || cache.extents.iter().map(|x| x.data.len()).sum::<usize>() + e.data.len() > KEPT_BYTES) {
+                        cache.extents.remove(0);
+                    }
+                    cache.extents.push(e);
+                }
             }
             let cache = self.z.borrow();
-            let e = cache.extent.as_ref().unwrap();
+            let e = cache.extents.last().unwrap();
             let rel = (pos - e.start) as usize;
             let n = (buf.len() - done).min(e.data.len() - rel);
             buf[done..done + n].copy_from_slice(&e.data[rel..rel + n]);

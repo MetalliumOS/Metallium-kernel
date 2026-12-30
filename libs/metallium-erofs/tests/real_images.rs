@@ -246,3 +246,50 @@ fn zstd_small_blocks() {
 fn second_algorithm_slot_head2_synthetic() {
     run_mode_with("head2", &["-zzstd", "-E", "legacy-compress"], true, Some(move_zstd_to_head2));
 }
+
+/// Two files read in turns, a piece at a time (two programs loading at once): each compressed block must still be fetched about once,
+/// not again every time the other file was read in between.
+#[test]
+fn two_readers_do_not_undo_each_other() {
+    if !tool("mkfs.erofs") {
+        eprintln!("mkfs.erofs not installed: skipping");
+        return;
+    }
+    struct Counting<'a>(&'a [u8], std::cell::Cell<u64>);
+    impl metallium_erofs::Source for &Counting<'_> {
+        fn read_at(&self, off: u64, buf: &mut [u8]) -> Result<(), metallium_erofs::Error> {
+            self.1.set(self.1.get() + buf.len() as u64);
+            self.0.read_at(off, buf)
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("erofs-turns-{}", std::process::id()));
+    let tree = dir.join("tree");
+    std::fs::create_dir_all(&tree).unwrap();
+    let words = |seed: u32| (0..200_000u32).flat_map(|i| format!("{} {} ", seed, i % 977).into_bytes()).take(900_000).collect::<Vec<u8>>();
+    std::fs::write(tree.join("a"), words(1)).unwrap();
+    std::fs::write(tree.join("b"), words(2)).unwrap();
+    let img = dir.join("img");
+    let out = Command::new("mkfs.erofs").args(["-zzstd,level=19", "-C16384"]).arg(&img).arg(&tree).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let bytes = std::fs::read(&img).unwrap();
+    let fetched = |turns: bool| {
+        let src = Counting(&bytes, Default::default());
+        let fs = Erofs::new(&src).unwrap();
+        let files = [fs.lookup("a").unwrap(), fs.lookup("b").unwrap()];
+        let mut data = [vec![0u8; 900_000], vec![0u8; 900_000]];
+        let order: Vec<(usize, usize)> = if turns {
+            (0..900_000).step_by(4096).flat_map(|o| [(0, o), (1, o)]).collect()
+        } else {
+            (0..2).flat_map(|f| (0..900_000).step_by(4096).map(move |o| (f, o))).collect()
+        };
+        for (f, o) in order {
+            let end = (o + 4096).min(900_000);
+            assert_eq!(fs.read(&files[f], o as u64, &mut data[f][o..end]).unwrap(), end - o);
+        }
+        assert!(data[0] == words(1) && data[1] == words(2));
+        src.1.get()
+    };
+    let (alone, together) = (fetched(false), fetched(true));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(together <= alone + alone / 4, "read in turns: {together} bytes fetched, one after the other: {alone}");
+}
