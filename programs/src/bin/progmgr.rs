@@ -2512,6 +2512,10 @@ program!("progmgr", |_c| {
         }
     }
     let (mut retry_at, retry_until) = (ticks() + 100, ticks() + 12_000);
+    // (a caller that asks for many things one after another, as a list of the programs is read, sends the next request just after its answer: listened for without
+    // sleeping until the next tick has passed, or each request would cost a tick)
+    let mut listen_until = 0;
+    let mut tended = u64::MAX;
     loop {
         let now = ticks();
         if !pending.is_empty() && now >= retry_at {
@@ -2529,6 +2533,7 @@ program!("progmgr", |_c| {
         loop {
             match CTL.try_recv() {
                 Ok(Some(r)) => {
+                    listen_until = now + 2;
                     let rep = if matches!(r.words[0] & 0xFF, OP_MSG_BEGIN | OP_MSG_PART | OP_INTENT_SEND | OP_NOTIF_DISMISS | OP_NOTIF_TAP | OP_NOTIF_BLOCK | OP_LOCALE_SET) { m.shell_call(r.sender, r.words) } else { m.control(r.words, now) };
                     if r.is_call {
                         let _ = ipc::reply(rep);
@@ -2539,15 +2544,24 @@ program!("progmgr", |_c| {
             }
         }
         while let Ok(Some(r)) = m.program_ep.try_recv() {
+            listen_until = now + 2;
             let rep = m.program_call(r.sender, r.words);
             if r.is_call {
                 let _ = ipc::reply(rep);
             }
         }
-        m.supervise(now);
-        if now % 50 == 0 {
-            m.relieve();
+        // (the rounds of looking after the programs are once a tick, however often the requests are looked for)
+        if now != tended {
+            tended = now;
+            m.supervise(now);
+            if now % 50 == 0 {
+                m.relieve();
+            }
         }
-        sleep(1);
+        if now < listen_until {
+            metallium_programs::yield_now();
+        } else {
+            sleep(1);
+        }
     }
 });
