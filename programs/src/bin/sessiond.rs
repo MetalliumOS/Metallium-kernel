@@ -42,7 +42,7 @@ use metallium_programs::*;
 //          kept in /data/netconf; static 0 when it comes from DHCP. The network service asks once, when the first program uses it
 //   NETCONF_SET w0 = 12, w1 w2 as above (both 0: DHCP) -> [OK, 0, 0]; only the network service (role 19) may, and only after it has checked an administrator asked
 //   USERS  w0 = 13 | index << 8 -> [OK | uid << 8 | flags << 16, w1 w2 = the name (16 bytes, NUL padded)] of the account at `index` (0, 1, ... in the order they were made), or
-//          [E_BAD, 0, 0] past the last; flags: bit 0 an administrator, bit 1 the user has a session now, bit 2 that session is the sender's (it logged it in): the Settings
+//          [E_BAD, 0, 0] past the last; flags: bit 0 an administrator, bit 1 the user has a session now, bit 2 that session is the sender's (it logged it in), bit 3 a child: the Settings
 //          app's list of users, through the compositor. Names and roles only: nothing about a credential.
 // Actions: VERIFY (the screen task of a session: the secret is a passphrase; OK when it is the session's user's, E_LOGIN when not; changes nothing: the lock screen), CREATE (secret: the passphrase; reply w0 = status | uid << 8, w1 w2 = the recovery key: show it once), LOGIN (the passphrase; reply w1 = the session id),
 // RESET (the 16 recovery-key bytes: opens the account's domain for a following SETPASS), SETPASS (the new passphrase: after a RESET, or by the user's own session `acting`),
@@ -89,6 +89,9 @@ const ACT_VERIFY: u64 = 6;
 /// its encryption domain (the key), its name in the accounts and what the login screen kept of it go, and the machine restarts (with no account left, into the
 /// setup screen). What is to go is written down first (`REMOVE_FILE`), so that a deletion cut short is finished at the next start.
 const ACT_REMOVE: u64 = 7;
+/// An account's role, in `/data/accounts` and in CREATE's role byte: a child adds and deletes no accounts, and cannot delete its own.
+const ROLE_ADMIN: u8 = 1;
+const ROLE_CHILD: u8 = 2;
 const REMOVE_FILE: &str = "/data/accounts-remove";
 
 const OK: u64 = 0;
@@ -131,6 +134,7 @@ struct Account {
     uid: u32,
     name: String,
     admin: bool,
+    child: bool,
 }
 
 struct Session {
@@ -179,7 +183,7 @@ struct Svc {
     sessions: Vec<Session>,
     next_session: u64,
     /// The request being assembled: (sender, action, role, acting session, name, secret so far). One sender at a time: a BEGIN from another task replaces it.
-    pending: Option<(u64, u64, bool, u64, String, Vec<u8>)>,
+    pending: Option<(u64, u64, u8, u64, String, Vec<u8>)>,
     /// The account whose domain a recovery key has just opened (a SETPASS must follow).
     resetting: Option<u32>,
     /// Who logged in last (a login screen may offer the name again).
@@ -206,7 +210,7 @@ impl Svc {
             }
             if let (Ok(uid), Ok(role)) = (f[0].parse::<u32>(), f[2].parse::<u8>()) {
                 // (the first account made is the administrator for good)
-                v.push(Account { uid, name: String::from(f[1]), admin: role == 1 || uid == 1 });
+                v.push(Account { uid, name: String::from(f[1]), admin: role == ROLE_ADMIN || uid == 1, child: role == ROLE_CHILD && uid != 1 });
             }
         }
         v
@@ -284,12 +288,13 @@ impl Svc {
     fn save(&self) -> bool {
         let mut t = String::new();
         for a in &self.accounts {
-            t.push_str(&format!("{}:{}:{}\n", a.uid, a.name, a.admin as u8));
+            let role = if a.admin { ROLE_ADMIN } else if a.child { ROLE_CHILD } else { 0 };
+            t.push_str(&format!("{}:{}:{role}\n", a.uid, a.name));
         }
         fs::write("/data/accounts", t.as_bytes()).is_ok() && fs::sync().is_ok()
     }
 
-    fn create(&mut self, name: &str, want_admin: bool, acting: u64, pass: &[u8]) -> [u64; 3] {
+    fn create(&mut self, name: &str, role: u8, acting: u64, pass: &[u8]) -> [u64; 3] {
         if !valid_name(name) || pass.is_empty() {
             return [E_BAD, 0, 0];
         }
@@ -319,7 +324,7 @@ impl Svc {
             let _ = store_call(LFS_DOMAIN_LOCK, uid, 0, &[]);
             return [E_FAILED, 0, 0];
         }
-        self.accounts.push(Account { uid, name: String::from(name), admin: first || want_admin });
+        self.accounts.push(Account { uid, name: String::from(name), admin: first || role == ROLE_ADMIN, child: !first && role == ROLE_CHILD });
         if !self.save() {
             self.accounts.pop();
             return [E_FAILED, 0, 0];
@@ -455,15 +460,23 @@ impl Svc {
     }
 
     /// REMOVE (see `ACT_REMOVE`). The answer is sent before the machine restarts (`restart`, which the main loop looks at after it has replied).
-    fn remove(&mut self, sender: u64, secret: &[u8]) -> [u64; 3] {
-        let Some((uid, name)) = self.sessions.iter().rev().find(|s| s.by == sender).map(|s| (s.uid, s.name.clone())) else { return [E_DENIED, 0, 0] };
+    fn remove(&mut self, sender: u64, target: &str, secret: &[u8]) -> [u64; 3] {
+        let Some(me) = self.sessions.iter().rev().find(|s| s.by == sender).map(|s| s.uid) else { return [E_DENIED, 0, 0] };
+        let Some(my) = self.accounts.iter().find(|a| a.uid == me) else { return [E_DENIED, 0, 0] };
+        // no name (or the user's own): the user's own account, which a child may not delete; another's: an administrator only
+        let own = target.is_empty() || target == my.name;
+        if own && my.child || !own && !my.admin {
+            return [E_DENIED, 0, 0];
+        }
+        let Some((uid, name)) = self.accounts.iter().find(|a| if own { a.uid == me } else { a.name == target }).map(|a| (a.uid, a.name.clone())) else { return [E_BAD, 0, 0] };
         if uid == 1 {
             return [E_DENIED, 0, 0]; // the first account, the administrator's, cannot be deleted
         }
         if secret.is_empty() {
             return [E_BAD, 0, 0];
         }
-        if store_call(LFS_DOMAIN_UNLOCK, uid, 1, secret)[0] != 0 {
+        // the passphrase of whoever asks
+        if store_call(LFS_DOMAIN_UNLOCK, me, 1, secret)[0] != 0 {
             return [E_LOGIN, 0, 0];
         }
         if fs::write(REMOVE_FILE, format!("{uid}:{name}\n").as_bytes()).is_err() || fs::sync().is_err() {
@@ -477,7 +490,7 @@ impl Svc {
         }
         finish_removals();
         self.accounts = Svc::load();
-        self.restart = true;
+        self.restart = own; // (another's account: the one who asked goes on)
         [OK, 0, 0]
     }
 
@@ -528,12 +541,12 @@ impl Svc {
                 if !matches!(action, ACT_CREATE | ACT_LOGIN | ACT_RESET | ACT_SETPASS | ACT_CHANGE | ACT_VERIFY | ACT_REMOVE) {
                     return [E_BAD, 0, 0];
                 }
-                self.pending = Some((sender, action, (w[0] >> 16) & 0xFF == 1, (w[0] >> 32) & 0xFFFF_FFFF, String::from(name), Vec::new()));
+                self.pending = Some((sender, action, ((w[0] >> 16) & 0xFF) as u8, (w[0] >> 32) & 0xFFFF_FFFF, String::from(name), Vec::new()));
                 [OK, 0, 0]
             }
             OP_SECRET => {
                 let (total, offset) = (((w[0] >> 8) & 0xFFFF) as usize, ((w[0] >> 24) & 0xFFFF) as usize);
-                let Some((from, action, admin, acting, name, mut secret)) = self.pending.take() else { return [E_BAD, 0, 0] };
+                let Some((from, action, role, acting, name, mut secret)) = self.pending.take() else { return [E_BAD, 0, 0] };
                 if from != sender {
                     return [E_BAD, 0, 0]; // (another task's request was in the way: that one is dropped, this one must start again)
                 }
@@ -546,19 +559,19 @@ impl Svc {
                 chunk[8..].copy_from_slice(&w[2].to_le_bytes());
                 secret.extend_from_slice(&chunk[..(total - offset).min(16)]);
                 if secret.len() < total {
-                    self.pending = Some((sender, action, admin, acting, name, secret));
+                    self.pending = Some((sender, action, role, acting, name, secret));
                     return [E_MORE, 0, 0];
                 }
                 let r = match action {
                     ACT_CREATE => {
-                        let acting = if acting != 0 { acting } else { self.sessions.iter().find(|s| s.by == sender).map_or(0, |s| s.id) };
-                        self.create(&name, admin, acting, &secret)
+                        let acting = if acting != 0 { acting } else { self.sessions.iter().rev().find(|s| s.by == sender).map_or(0, |s| s.id) };
+                        self.create(&name, role, acting, &secret)
                     }
                     ACT_LOGIN => self.login(sender, &name, &secret),
                     ACT_RESET => self.reset(&name, &secret),
                     ACT_CHANGE => self.change(sender, &secret),
                     ACT_VERIFY => self.verify(sender, &secret),
-                    ACT_REMOVE => self.remove(sender, &secret),
+                    ACT_REMOVE => self.remove(sender, &name, &secret),
                     _ => self.setpass(acting, &secret),
                 };
                 secret.iter_mut().for_each(|b| *b = 0);
@@ -573,7 +586,7 @@ impl Svc {
                 let Some(a) = self.accounts.get(((w[0] >> 8) & 0xFF) as usize) else { return [E_BAD, 0, 0] };
                 let live = self.sessions.iter().any(|s| s.uid == a.uid);
                 let mine = self.sessions.iter().any(|s| s.uid == a.uid && s.by == sender);
-                let flags = a.admin as u64 | (live as u64) << 1 | (mine as u64) << 2;
+                let flags = a.admin as u64 | (live as u64) << 1 | (mine as u64) << 2 | (a.child as u64) << 3;
                 let mut raw = [0u8; 16];
                 let n = a.name.len().min(16);
                 raw[..n].copy_from_slice(&a.name.as_bytes()[..n]);

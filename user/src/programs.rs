@@ -1861,6 +1861,7 @@ pub fn net_tests() {
 /// `make session-test` (`opt/metallium/only=13`): the conductor plays the login screen against the session service (`programs/src/bin/sessiond.rs`): first account, logins, a
 /// second and third account, two sessions at once, each confined to its home. The sessions' own lines (`[homeprobe ...]`) are checked by tools/session-test.py.
 pub fn session_test() {
+    const ACT_CHILD_W0: u64 = 1 << 8 | 2 << 16; // (CREATE, role child)
     sleep(30);
     let _ = mem_map(10, 0x8034_0000, true);
     let v = Vfs::new(9, 0x8034_0000);
@@ -2019,6 +2020,26 @@ pub fn session_test() {
     let after = call(ctl, [4, 0, 0]).1;
     println!("[session] TEST the first account cannot be deleted (reply {}; {} -> {} accounts): {}", refused[0], before[0], after[0],
         verdict(admin_in[0] == 0 && refused[0] == 5 && after[0] == before[0] && after[1] == before[1] && v.list("/data/home").unwrap_or_default().contains("admin")));
+    // a child account: made by the administrator, deletes nothing; the administrator deletes it by name with the administrator's own passphrase
+    let admin_now = admin_in[1];
+    let kid = call(ctl, [1 | ACT_CHILD_W0 | admin_now << 32, u64::from_le_bytes(*b"kid\0\0\0\0\0"), 0]);
+    let made = if kid.0 == 0 && kid.1[0] == 0 { secret(b"kids-passphrase") } else { [90, 0, 0] };
+    let kid_uid = made[0] >> 8;
+    let kid_in = act(2, false, 0, "kid", b"kids-passphrase");
+    let by_kid = act(1, false, kid_in[1], "kid2", b"x-passphrase");
+    let own = act(7, false, 0, "", b"kids-passphrase");
+    let other = act(7, false, 0, "bob", b"kids-passphrase");
+    println!("[session] TEST a child account is made, logs in, and can neither add nor delete accounts (replies {} {} {} {} {}): {}", made[0] & 0xFF, kid_in[0], by_kid[0], own[0], other[0],
+        verdict(made[0] & 0xFF == 0 && kid_in[0] == 0 && by_kid[0] == 5 && own[0] == 5 && other[0] == 5 && v.read_file("/data/accounts").is_ok_and(|t| String::from_utf8_lossy(&t).contains(&alloc::format!("{kid_uid}:kid:2")))));
+    let _ = call(ctl, [3, kid_in[1], 0]);
+    sleep(50);
+    let before = call(ctl, [4, 0, 0]).1;
+    let wrong = act(7, false, 0, "kid", b"kids-passphrase");
+    let right = act(7, false, 0, "kid", b"admin-passphrase-1");
+    sleep(50);
+    let after = call(ctl, [4, 0, 0]).1;
+    println!("[session] TEST the administrator deletes the child's account with the administrator's passphrase (replies {} {}; {} -> {} accounts): {}", wrong[0], right[0], before[0], after[0],
+        verdict(wrong[0] == 7 && right[0] == 0 && after[0] + 1 == before[0] && after[1] == before[1] && !v.list("/data/home").unwrap_or_default().contains("kid")));
     println!("[session] done");
 }
 
