@@ -69,6 +69,10 @@ const OP_TO_BACK: u64 = 51;
 const OP_APP_AT: u64 = 52;
 const OP_APP_LAUNCH: u64 = 53;
 const OP_APP_NAME: u64 = 54;
+/// An app's own icon, 16 bytes a call (the offset in bits 8.. of the first word, the id in the other two); the bytes past its end are zero.
+const OP_APP_ICON: u64 = 72;
+/// The largest icon file kept (`metallium_window::appicon::MAX_BYTES`).
+const MAX_ICON: usize = 1024;
 const OP_FRONT: u64 = 55;
 /// The launcher's and the desktop's (recents): the `w1`-th running app, the one in front last first: `[OK, task, n]` (`n`: its place in `APP_AT`'s order); `E_NOAPP` past the end.
 const OP_RECENT_AT: u64 = 56;
@@ -338,7 +342,10 @@ struct Mgr {
     policy: Policy,
 }
 
+#[derive(Clone)]
 struct Program {
+    /// The package's `res/icon` (the text of the app's own icon, `OP_APP_ICON`), empty if it has none.
+    icon: Vec<u8>,
     m: Manifest,
     /// The name of the trusted key that signed it (None: an unsigned program, allowed in developer mode).
     signer: Option<String>,
@@ -531,7 +538,8 @@ impl Mgr {
             Ok(Trust::Unsigned) => None,
             Err(e) => return Err(trust_status(e)),
         };
-        let a = Program { m: pkg.manifest.clone(), signer };
+        let icon = pkg.file("res/icon").filter(|d| d.len() <= MAX_ICON && !d.contains(&0)).map_or_else(Vec::new, |d| d.to_vec());
+        let a = Program { m: pkg.manifest.clone(), signer, icon };
         match self.programs.iter().position(|x| x.m.id == id) {
             Some(i) => self.programs[i] = a,
             None => self.programs.push(a),
@@ -550,7 +558,7 @@ impl Mgr {
             return E_REFUSED;
         }
         let Ok(bytes) = fs::read(&sys_path(id)) else { return E_NOAPP };
-        let before = self.programs.iter().position(|a| a.m.id == id).map(|i| (self.programs[i].m.clone(), self.programs[i].signer.clone()));
+        let before = self.programs.iter().find(|a| a.m.id == id).cloned();
         if let Err(e) = self.admit(&bytes, id) {
             return e;
         }
@@ -561,8 +569,8 @@ impl Mgr {
         if fs::write(&link_path(id), b"system").is_err() {
             // not stored: forget it again (or put back what was there)
             self.programs.retain(|a| a.m.id != id);
-            if let Some((m, signer)) = before {
-                self.programs.push(Program { m, signer });
+            if let Some(p) = before {
+                self.programs.push(p);
             }
             return E_FAILED;
         }
@@ -1303,7 +1311,7 @@ impl Mgr {
                 None => [E_NOAPP, 0, 0],
             },
             OP_INFO => match self.programs.iter().find(|a| a.m.id == id) {
-                Some(Program { m, signer }) => [OK, m.heap_pages as u64 | (m.threads as u64) << 16 | (m.class.number() as u64) << 20 | ((m.files || m.media) as u64) << 24 | (m.network as u64) << 25 | (signer.is_some() as u64) << 27 | (m.display as u64) << 28 | (m.shell as u64) << 29 | (m.allfiles as u64) << 30 | (m.admin as u64) << 31 | (m.spawn as u64) << 32 | (m.spawn_pages as u64) << 33 | (m.tasks as u64) << 48 | (m.task_seconds as u64) << 49, m.abilities.len() as u64],
+                Some(Program { m, signer, icon: _ }) => [OK, m.heap_pages as u64 | (m.threads as u64) << 16 | (m.class.number() as u64) << 20 | ((m.files || m.media) as u64) << 24 | (m.network as u64) << 25 | (signer.is_some() as u64) << 27 | (m.display as u64) << 28 | (m.shell as u64) << 29 | (m.allfiles as u64) << 30 | (m.admin as u64) << 31 | (m.spawn as u64) << 32 | (m.spawn_pages as u64) << 33 | (m.tasks as u64) << 48 | (m.task_seconds as u64) << 49, m.abilities.len() as u64],
                 None => [E_NOAPP, 0, 0],
             },
             OP_TASK_LIST => match self.scheds.get(w[1] as usize) {
@@ -1855,9 +1863,9 @@ impl Mgr {
                 let (id, ab) = (self.insts[ix].program.clone(), self.insts[ix].ability);
                 return [self.switch(&id, ab, ST_BACKGROUND), 0, 0];
             }
-            OP_APP_AT | OP_APP_NAME | OP_APP_LAUNCH | OP_RECENT_AT | OP_APP_CLOSE => {
+            OP_APP_AT | OP_APP_NAME | OP_APP_ICON | OP_APP_LAUNCH | OP_RECENT_AT | OP_APP_CLOSE => {
                 // the launcher's (and the desktop's): which apps there are, and starting one; Settings may see which apps there are, not start or close them
-                let listing = matches!(w[0] & 0xFF, OP_APP_AT | OP_APP_NAME);
+                let listing = matches!(w[0] & 0xFF, OP_APP_AT | OP_APP_NAME | OP_APP_ICON);
                 let allowed = self.sender_inst(sender).and_then(|ix| self.program(&self.insts[ix].program)).is_some_and(|m| m.launcher || m.desktop || (listing && m.settings));
                 if !allowed {
                     return [E_REFUSED, 0, 0];
@@ -1882,6 +1890,15 @@ impl Mgr {
                 if op == OP_APP_CLOSE {
                     let Some(ab) = self.program(&id).and_then(Self::app_ability) else { return [E_NOAPP, 0, 0] };
                     return [self.stop(&id, ab, ticks()), 0, 0];
+                }
+                if op == OP_APP_ICON {
+                    let Some(p) = self.programs.iter().find(|p| p.m.id == id) else { return [E_NOAPP, 0, 0] };
+                    let mut b = [0u8; 16];
+                    let rest = p.icon.get((w[0] >> 8) as usize..).unwrap_or(&[]);
+                    let n = rest.len().min(16);
+                    b[..n].copy_from_slice(&rest[..n]);
+                    let word = |k: usize| u64::from_le_bytes(core::array::from_fn(|i| b[k + i]));
+                    return [OK, word(0), word(8)];
                 }
                 if op == OP_APP_NAME {
                     return match self.program(&id).filter(|m| Self::app_ability(m).is_some()) {

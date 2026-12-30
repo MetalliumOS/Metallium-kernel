@@ -43,6 +43,12 @@ def check_os():
         die(f"{OS} is not a Metallium-OS checkout (no programs/link-pie.ld): set METALLIUM_OS_DIR")
 
 
+ICON = """# The app's icon: shapes on a 48 by 48 grid, white unless a `color` says otherwise.
+ring 24 24 18 5
+circle 24 24 6
+"""
+
+
 CARGO_TOML = """[package]
 name = "{name}"
 version = "0.1.0"
@@ -157,6 +163,10 @@ def cmd_new(args):
     ty = name.capitalize()
     os.makedirs(f"{name}/src/bin")
     os.makedirs(f"{name}/packages")
+    if not service:
+        # its icon on the home screen (see docs/PROGRAMS.md, "An app's icon")
+        os.makedirs(f"{name}/packages/{name}.res")
+        open(f"{name}/packages/{name}.res/icon", "w").write(ICON)
     open(f"{name}/Cargo.toml", "w").write(CARGO_TOML.format(name=name, os=OS))
     open(f"{name}/build.rs", "w").write(BUILD_RS)
     open(f"{name}/src/bin/{name}.rs", "w").write((SERVICE_SRC if service else UI_SRC).format(name=name, ty=ty))
@@ -201,6 +211,9 @@ def cmd_build(args):
     for i in ids:
         m = open(f"packages/{i}.manifest").read()
         shutil.copy(f"packages/{i}.manifest", f"{out}/pkg/packages/")
+        # its resources (packages/ID.res/: strings, assets, and the app's icon)
+        if os.path.isdir(f"packages/{i}.res"):
+            shutil.copytree(f"packages/{i}.res", f"{out}/pkg/packages/{i}.res")
         for path in entries(m):
             prog = os.path.basename(path)
             src = f"target/{target}/release/{prog}"

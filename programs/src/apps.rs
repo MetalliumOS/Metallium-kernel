@@ -12,6 +12,7 @@ const OP_TO_BACK: u64 = 51;
 const OP_APP_AT: u64 = 52;
 const OP_APP_LAUNCH: u64 = 53;
 const OP_APP_NAME: u64 = 54;
+const OP_APP_ICON: u64 = 72;
 const OP_RECENT_AT: u64 = 56;
 const OP_APP_CLOSE: u64 = 57;
 const E_REFUSED: u64 = 4;
@@ -133,6 +134,22 @@ pub fn list() -> Result<Vec<AppEntry>, AppsError> {
         }
     }
     Ok(v)
+}
+
+/// The text of an installed app's own icon (its package's `res/icon`), if it has one. For the launcher and Settings, as [`list`] is.
+pub fn icon(id: &str) -> Option<String> {
+    let (a, b) = pack(id);
+    let mut bytes = Vec::new();
+    for offset in (0..1024u64).step_by(16) {
+        let r = call([OP_APP_ICON | offset << 8, a, b]).ok()?;
+        let chunk = [r[1].to_le_bytes(), r[2].to_le_bytes()].concat();
+        let n = chunk.iter().position(|&c| c == 0).unwrap_or(16);
+        bytes.extend_from_slice(&chunk[..n]);
+        if n < 16 {
+            break;
+        }
+    }
+    (!bytes.is_empty()).then(|| String::from_utf8(bytes).ok()).flatten()
 }
 
 /// [`Apps::launch`] without an `AppContext`.

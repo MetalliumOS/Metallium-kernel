@@ -107,17 +107,19 @@ desktop-programs:
 	for f in $(DESKTOP_DIR)/os/src/bin/*.rs; do n=$$(basename $$f .rs); cp $(DESKTOP_DIR)/target-metallium-os-programs/$(TARGET)/release/$$n $(DESKTOP_PKG)/bin/$$n.pie; done
 	for n in $(FP_DESKTOP_PROGRAMS); do cp $(DESKTOP_DIR)/target-metallium-os-programs-fp/$(FP_TARGET)/release/$$n $(DESKTOP_PKG)/bin/$$n.pie; done
 	cp $(DESKTOP_DIR)/os/packages/*.manifest $(DESKTOP_PKG)/packages/
+	# (their resources, an app's icon among them: packages/<id>.res/)
+	cp -r $(DESKTOP_DIR)/os/packages/*.res $(DESKTOP_PKG)/packages/ 2>/dev/null || true
 	cp $(DESKTOP_DIR)/os/defaults $(DESKTOP_PKG)/defaults
 	if [ -d $(DESKTOP_DIR)/os/share ]; then cp -r $(DESKTOP_DIR)/os/share $(DESKTOP_PKG)/share; fi
 	# the applications written against Rust's std (the Metallium-std repository, when its toolchain is installed): built there, packaged and installed like the desktop's own
 	if [ -d $(STD_DIR)/apps ] && rustup toolchain list | grep -q '^metallium'; then \
 	  (cd $(STD_DIR)/apps && bash ../scripts/cargo-metallium.sh build --release) || exit 1; \
-	  for a in $(STD_APPS); do cp $(STD_DIR)/apps/target/aarch64-unknown-metallium/release/$$a $(DESKTOP_PKG)/bin/$$a.pie; cp $(STD_DIR)/apps/packages/$$a.manifest $(DESKTOP_PKG)/packages/; echo $$a >> $(DESKTOP_PKG)/defaults; done; \
+	  for a in $(STD_APPS); do cp $(STD_DIR)/apps/target/aarch64-unknown-metallium/release/$$a $(DESKTOP_PKG)/bin/$$a.pie; cp $(STD_DIR)/apps/packages/$$a.manifest $(DESKTOP_PKG)/packages/; if [ -d $(STD_DIR)/apps/packages/$$a.res ]; then cp -r $(STD_DIR)/apps/packages/$$a.res $(DESKTOP_PKG)/packages/; fi; echo $$a >> $(DESKTOP_PKG)/defaults; done; \
 	else echo "desktop-programs: no std apps (needs ../Metallium-std and its metallium toolchain)"; fi
 	# Indigo, the browser (the Indigo-browser repository): a std app with the TLS code, so it takes the random source's backend flag
 	if [ -d $(INDIGO_DIR)/app ] && rustup toolchain list | grep -q '^metallium'; then \
 	  (cd $(INDIGO_DIR)/app && RUSTFLAGS='--cfg getrandom_backend="custom"' bash $(abspath $(STD_DIR))/scripts/cargo-metallium.sh build --release) || exit 1; \
-	  cp $(INDIGO_DIR)/app/target/aarch64-unknown-metallium/release/indigo $(DESKTOP_PKG)/bin/indigo.pie; cp $(INDIGO_DIR)/app/packages/indigo.manifest $(DESKTOP_PKG)/packages/; echo indigo >> $(DESKTOP_PKG)/defaults; \
+	  cp $(INDIGO_DIR)/app/target/aarch64-unknown-metallium/release/indigo $(DESKTOP_PKG)/bin/indigo.pie; cp $(INDIGO_DIR)/app/packages/indigo.manifest $(DESKTOP_PKG)/packages/; if [ -d $(INDIGO_DIR)/app/packages/indigo.res ]; then cp -r $(INDIGO_DIR)/app/packages/indigo.res $(DESKTOP_PKG)/packages/; fi; echo indigo >> $(DESKTOP_PKG)/defaults; \
 	else echo "desktop-programs: no browser (needs ../Indigo-browser)"; fi
 disk: desktop-programs
 endif

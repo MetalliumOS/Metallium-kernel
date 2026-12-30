@@ -244,3 +244,19 @@ An app never sees another's files, nor the shared media folder without the photo
 - `picker::pick_photo()` (program endpoint `PICK`, 63) starts the picker app (`role = picker`, not in the launcher or recents), which shows the user's photos. The one chosen is **copied** by the manager into the app's own folder and the app comes back to the front; `picker::picked()` (`PICKED`, 64) names the file (a plain name in its `/data`), or says nothing was chosen.
 - `picker::share(name)` (`PICK` with bit 8) offers a file of the app's folder. The picker lists the apps whose manifest says `handles = share <ability>`; the file is copied into the chosen app's folder, and it gets a `share` intent whose data is the file's name.
 - Only the picker may say what was chosen (`PICK_WHAT` 65, `PICK_DONE` 66, `SHARE_AT` 67). Names are plain file names (no `/`), at most 16 bytes.
+
+## An app's icon
+
+An app shows its own icon on its Start tile and in the app list when its package holds `res/icon` (in the sources: `packages/<id>.res/icon`); without one it shows the
+first letter of its name. The file is text, one shape a line on a 48 by 48 grid (whole numbers), drawn in order; `#` starts a comment:
+
+```text
+color RRGGBB                  # the shapes after it (before any: white, the tile's ink); `color ink` goes back
+rect x y width height [radius]
+circle cx cy r
+ring cx cy r thickness        # r is the outer radius
+line x0 y0 x1 y1 thickness    # with round ends
+poly x0 y0 x1 y1 x2 y2 ...    # a filled outline, up to 24 corners
+```
+
+At most 1024 bytes and 32 shapes. A file with anything else in it is ignored. The format is read by `metallium_window::appicon`.
