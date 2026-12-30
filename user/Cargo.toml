@@ -24,6 +24,7 @@ metallium-edit = { path = "../libs/metallium-edit" }
 metallium-compact = { path = "../libs/metallium-compact" }
 metallium-driver-rt = { path = "../libs/metallium-driver-rt" }
 metallium-usb = { path = "../libs/metallium-usb" }
+metallium-mtp = { path = "../libs/metallium-mtp" }
 
 [profile.release]
 panic = "abort"

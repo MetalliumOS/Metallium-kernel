@@ -31,6 +31,7 @@ ported from Linux and U-Boot, is a separate GPL-2.0-only repository: [MetalliumO
 | `tools/` | host tools: EROFS image builder (fallback), disk assembler (uses `mkfs.erofs` when present), package builder, post-run disk checker |
 | `libs/metallium-crypt`, `metallium-aead`, `metallium-rand` | the encrypted volume's format, ChaCha20-Poly1305, the kernel's random generator |
 | `libs/metallium-loader`, `metallium-edit` | the ELF / flat image loader, the terminal's text editor |
+| `libs/metallium-mtp` | the device's side of MTP (a computer on the USB cable browses, copies and deletes files of one folder), host tested; used by `user/src/mtpd.rs` where a platform has the USB pipes for it (role 29) |
 | `libs/metallium-lz4` | LZ4 block compress/decompress (interop-checked against the `lz4` CLI) |
 | `libs/metallium-zram` | compressed page store with compaction; LZ4 or Zstandard pages; used by the kernel at boot |
 | `libs/metallium-zstd` | Zstandard (RFC 8878), from the spec: a frame decoder (bounds-checked, verifies the XXH64 checksum), an allocation-free *compressor*, and an allocation-free decoder for the compressor's output (the kernel has no heap) |

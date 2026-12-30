@@ -1668,6 +1668,22 @@ impl Vfs {
     pub fn mkdir(&self, path: &str) -> VResult<()> {
         self.with_path(path, V_MKDIR, 0).map(|_| ())
     }
+    /// Move a file, or a folder with everything in it.
+    pub fn rename(&self, from: &str, to: &str) -> VResult<()> {
+        if from.len() + to.len() + 2 > DATA {
+            return Err(EINVAL as i64);
+        }
+        let pg = self.pg();
+        pg.put(0, from.as_bytes());
+        pg.put(from.len(), &[0]);
+        pg.put(from.len() + 1, to.as_bytes());
+        pg.put(from.len() + 1 + to.len(), &[0]);
+        self.rpc(V_RENAME, 0, 0).map(|_| ())
+    }
+    /// (free, total) bytes of the data partition.
+    pub fn space(&self) -> VResult<(u64, u64)> {
+        self.rpc(V_SPACE, 0, 0)
+    }
     pub fn crash(&self) -> i64 {
         call(self.ep, [V_CRASH, 0, 0]).0
     }

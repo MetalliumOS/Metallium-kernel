@@ -71,6 +71,11 @@ const OP_THEME_GET: u64 = 15;
 /// The machine's "USB control" switch (`POWER` op 3), remembered over restarts: `w0` = 16 | on << 8. Off until somebody turns it on. Only the screen task (the window
 /// service, which takes the request from the Settings app alone) may set it; this service turns it on again when it starts.
 const OP_USB_SET: u64 = 16;
+/// "Internal storage access" (a computer on the cable may see the user's files), remembered per account: `w0` = 17 | action << 8 (0 off, 1 on, 2 asks) -> `[OK, on, 0]` for the
+/// account of the session the sender logged in. Only the screen task.
+const OP_FILES: u64 = 17;
+/// The names of the accounts that left the switch on, one a line.
+const FILES_FILE: &str = "/data/usb-files";
 /// The console's role: the screen task.
 const CONSOLE_ROLE: u64 = 13;
 /// The admin capability's slot here (`R_FREEZE` to hand on, `R_POWER` for the switch).
@@ -279,6 +284,30 @@ impl Svc {
         }
         let ok = if on { fs::write(USB_FILE, b"1\n").is_ok() } else { fs::read_to_string(USB_FILE).is_err() || fs::remove_file(USB_FILE).is_ok() };
         [if ok && fs::sync().is_ok() { OK } else { E_BAD }, 0, 0]
+    }
+
+    fn usb_files(&mut self, sender: u64, action: u64) -> [u64; 3] {
+        if svc(SYSINFO, 3, sender, 0, 0, 0)[5] != CONSOLE_ROLE {
+            return [E_BAD, 0, 0];
+        }
+        let Some(name) = self.sessions.iter().rev().find(|s| s.by == sender).map(|s| s.name.clone()) else { return [E_BAD, 0, 0] };
+        let text = fs::read_to_string(FILES_FILE).unwrap_or_default();
+        let was = text.lines().any(|l| l == name);
+        if action >= 2 || (action == 1) == was {
+            return [OK, was as u64, 0];
+        }
+        let ok = Self::keep_files(&text, &name, action == 1);
+        [if ok { OK } else { E_BAD }, action, 0]
+    }
+
+    /// Write `FILES_FILE` (its text now is `text`) with `name` in it or not.
+    fn keep_files(text: &str, name: &str, on: bool) -> bool {
+        let mut t: String = text.lines().filter(|l| *l != name).map(|l| format!("{l}\n")).collect();
+        if on {
+            t.push_str(name);
+            t.push('\n');
+        }
+        fs::write(FILES_FILE, t.as_bytes()).is_ok() && fs::sync().is_ok()
     }
 
     fn load_last() -> String {
@@ -627,6 +656,7 @@ impl Svc {
                 _ => [E_BAD, 0, 0],
             },
             OP_USB_SET => self.set_usb(sender, (w[0] >> 8) & 1 != 0),
+            OP_FILES => self.usb_files(sender, (w[0] >> 8) & 0xFF),
             OP_LOOK_OF => {
                 let mut raw = [0u8; 16];
                 raw[..8].copy_from_slice(&w[1].to_le_bytes());
@@ -697,6 +727,10 @@ fn finish_removals() {
         let r = store_call(LFS_DOMAIN_REMOVE, uid, 0, &[]);
         accounts.retain(|a| a.uid != uid);
         looks.retain(|(n, _)| n != name);
+        // (an account made again under this name starts with the switch off)
+        if let Ok(t) = fs::read_to_string(FILES_FILE) {
+            Svc::keep_files(&t, name, false);
+        }
         if Svc::load_last() == name {
             let _ = fs::remove_file("/data/lastuser");
         }

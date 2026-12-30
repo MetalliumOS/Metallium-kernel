@@ -9,7 +9,7 @@ built with the `programs` crate.
 ## The package (`libs/metallium-map`, `tools/mkmap.py`)
 Header (32 bytes: magic `METALMAP`, version 1, manifest length, file count, table length, CRC-32 of the rest), manifest,
 file table, data. `Package::parse` checks sizes, the checksum, the manifest, that every path is a plain relative path
-inside the package, and that every ability's entry is an ELF file. A signed package is at most 12 MiB, an unsigned one 4 MiB, with at most 64 files. It never panics (unit-tested, including every
+inside the package, and that every ability's entry is an ELF file. A signed package is at most 12 MiB, an unsigned one 4 MiB, with at most 64 files. (In a session the manager reads a whole package into its 8 MiB heap, `MANAGER_HEAP_PAGES` in `sessiond`: a package of more than a few MiB needs that raised, together with the session service's budget, which pays for the manager's heap and the session's pages.) It never panics (unit-tested, including every
 single-byte corruption and every truncation of a package). `tools/mkmap.py` builds the packages in
 `programs/packages/<id>.manifest`; `make map-check` has the Rust parser check what the Python tool built.
 
@@ -164,7 +164,7 @@ Not done yet: dates and times, right-to-left layout, the system's own strings (S
 
 Tests (`progctl`, with a stand-in for the window service on the display endpoint that records what the manager tells it): an app that starts is in front and the window service is told its task; a second one goes in front and the first goes to the background; bringing the first back; `HOME`; an intent with `foreground` and an app that leaves by itself; the launcher's list (apps only, not itself or headless programs) and launch; recents' order and tasks, and closing an app; an app may not list apps; the app in front ending. Samples: `wina`, `winb` (`winapp`), `lnch`; the window service's own sample is its Calculator.
 
-SystemUI's recents (the navigation bar's button, or a swipe up from the bar) shows the running apps as a row of cards: sideways moves between them, a tap on a card brings its app back, a card pushed up closes its app.
+SystemUI's recents (the navigation bar's button, or a swipe up from the bar; nothing happens with no app open) shows the running apps as a row of cards: sideways moves between them, a tap on a card brings its app back, a card pushed up closes its app.
 
 Not done yet: more than one window an app, and split screen.
 

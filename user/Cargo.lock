@@ -53,6 +53,10 @@ name = "metallium-gfx"
 version = "0.1.0"
 
 [[package]]
+name = "metallium-http"
+version = "0.1.0"
+
+[[package]]
 name = "metallium-input"
 version = "0.1.0"
 
@@ -69,6 +73,10 @@ name = "metallium-lz4"
 version = "0.1.0"
 
 [[package]]
+name = "metallium-mtp"
+version = "0.1.0"
+
+[[package]]
 name = "metallium-net"
 version = "0.1.0"
 
@@ -81,6 +89,7 @@ name = "metallium-net-services"
 version = "0.1.0"
 dependencies = [
  "metallium-driver-rt",
+ "metallium-http",
  "metallium-net",
  "metallium-net-ring",
 ]
@@ -119,6 +128,7 @@ dependencies = [
  "metallium-lfs",
  "metallium-loader",
  "metallium-lz4",
+ "metallium-mtp",
  "metallium-net-services",
  "metallium-surface",
  "metallium-usb",

@@ -1,0 +1,9 @@
+[package]
+name = "metallium-mtp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "An MTP (Media Transfer Protocol) responder: a computer on the cable browses, copies and deletes files of one folder; no_std, the link and the files are traits"
+
+[lints]
+workspace = true

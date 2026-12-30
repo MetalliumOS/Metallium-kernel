@@ -552,6 +552,13 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
                 install(t, tid, k, Kind::Endpoint, ipc::EP_TTY + k as u16 - 1, R_SEND);
             }
         }
+        29 => {
+            // the file-transfer service (MTP over USB, where the platform has one): the file system, with a page of the session pool; the platform adds the USB buffers
+            install(t, tid, 5, Kind::Endpoint, ipc::EP_VFS, R_SEND);
+            if let Some(p) = crate::spawn::boot_fs_page(tid) {
+                install(t, tid, 6, Kind::Memory, obj::OBJ_SHM_VFS_PROG0 + p as u16, R_MAP | R_WRITE);
+            }
+        }
         22 => {
             // the console of tty `k` (1..11): what the screen task has, but its own buffer, endpoint and file page. It waits for the conductor to say a session has its tty
             let k = (0..tid).filter(|&i| INFO.read(i).role == 22).count(); // (0 for tty 1: its endpoint is `EP_TTY + k`, its buffer `fb_obj(k + 1)`)
