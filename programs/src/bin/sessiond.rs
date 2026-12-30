@@ -46,6 +46,7 @@ use metallium_programs::*;
 //          app's list of users, through the compositor. Names and roles only: nothing about a credential.
 // Actions: VERIFY (the screen task of a session: the secret is a passphrase; OK when it is the session's user's, E_LOGIN when not; changes nothing: the lock screen), CREATE (secret: the passphrase; reply w0 = status | uid << 8, w1 w2 = the recovery key: show it once), LOGIN (the passphrase; reply w1 = the session id),
 // RESET (the 16 recovery-key bytes: opens the account's domain for a following SETPASS), SETPASS (the new passphrase: after a RESET, or by the user's own session `acting`),
+// REMOVE (the user's own screen task, with the passphrase: the account is deleted for good and the machine restarts; see `ACT_REMOVE`),
 // CHANGE (the user's own screen task, the task that logged the session in: the secret is the length of the current passphrase in one byte, the current passphrase, then the new one; the
 // current one is checked against the domain's key slot first, so a session that is left open cannot have its passphrase taken over; the user name in BEGIN is not used).
 /// The session's program manager's heap, in pages.
@@ -84,6 +85,11 @@ const ACT_RESET: u64 = 3;
 const ACT_SETPASS: u64 = 4;
 const ACT_CHANGE: u64 = 5;
 const ACT_VERIFY: u64 = 6;
+/// REMOVE: the account of the session the sender logged in is deleted for good, if the secret is its passphrase: its sessions end, its home and everything in it,
+/// its encryption domain (the key), its name in the accounts and what the login screen kept of it go, and the machine restarts (with no account left, into the
+/// setup screen). What is to go is written down first (`REMOVE_FILE`), so that a deletion cut short is finished at the next start.
+const ACT_REMOVE: u64 = 7;
+const REMOVE_FILE: &str = "/data/accounts-remove";
 
 const OK: u64 = 0;
 const E_BAD: u64 = 1; // malformed request, or a name that is not allowed
@@ -117,6 +123,7 @@ const LFS_DOMAIN_CREATE: u64 = 123;
 const LFS_DOMAIN_UNLOCK: u64 = 124;
 const LFS_DOMAIN_LOCK: u64 = 125;
 const LFS_DOMAIN_SET_PASSPHRASE: u64 = 127;
+const LFS_DOMAIN_REMOVE: u64 = 128;
 /// Accounts are numbered 1..=63: the number is the encryption domain.
 const MAX_UID: u32 = 63;
 
@@ -184,6 +191,8 @@ struct Svc {
     theme_half: Option<[u64; 2]>,
     /// The address set by hand (two words: address and mask, gateway and name server), if any.
     netconf: Option<(u64, u64)>,
+    /// An account was deleted: the machine restarts once the answer is sent.
+    restart: bool,
 }
 
 impl Svc {
@@ -196,7 +205,8 @@ impl Svc {
                 continue;
             }
             if let (Ok(uid), Ok(role)) = (f[0].parse::<u32>(), f[2].parse::<u8>()) {
-                v.push(Account { uid, name: String::from(f[1]), admin: role == 1 });
+                // (the first account made is the administrator for good)
+                v.push(Account { uid, name: String::from(f[1]), admin: role == 1 || uid == 1 });
             }
         }
         v
@@ -444,6 +454,33 @@ impl Svc {
         [if store_call(LFS_DOMAIN_UNLOCK, uid, 1, secret)[0] == 0 { OK } else { E_LOGIN }, 0, 0]
     }
 
+    /// REMOVE (see `ACT_REMOVE`). The answer is sent before the machine restarts (`restart`, which the main loop looks at after it has replied).
+    fn remove(&mut self, sender: u64, secret: &[u8]) -> [u64; 3] {
+        let Some((uid, name)) = self.sessions.iter().rev().find(|s| s.by == sender).map(|s| (s.uid, s.name.clone())) else { return [E_DENIED, 0, 0] };
+        if uid == 1 {
+            return [E_DENIED, 0, 0]; // the first account, the administrator's, cannot be deleted
+        }
+        if secret.is_empty() {
+            return [E_BAD, 0, 0];
+        }
+        if store_call(LFS_DOMAIN_UNLOCK, uid, 1, secret)[0] != 0 {
+            return [E_LOGIN, 0, 0];
+        }
+        if fs::write(REMOVE_FILE, format!("{uid}:{name}\n").as_bytes()).is_err() || fs::sync().is_err() {
+            return [E_FAILED, 0, 0];
+        }
+        println!("[sessiond] account {name} (uid {uid}) is being deleted");
+        // its programs end (they hold its files open), then everything of it goes
+        let ids: Vec<u64> = self.sessions.iter().filter(|s| s.uid == uid).map(|s| s.id).collect();
+        for id in ids {
+            let _ = self.logout(id);
+        }
+        finish_removals();
+        self.accounts = Svc::load();
+        self.restart = true;
+        [OK, 0, 0]
+    }
+
     fn change(&mut self, sender: u64, secret: &[u8]) -> [u64; 3] {
         let Some(uid) = self.sessions.iter().rev().find(|s| s.by == sender).map(|s| s.uid) else { return [E_DENIED, 0, 0] };
         let old_len = secret.first().copied().unwrap_or(0) as usize;
@@ -488,7 +525,7 @@ impl Svc {
                 let n = raw.iter().position(|&c| c == 0).unwrap_or(16);
                 let Ok(name) = core::str::from_utf8(&raw[..n]) else { return [E_BAD, 0, 0] };
                 let action = (w[0] >> 8) & 0xFF;
-                if !matches!(action, ACT_CREATE | ACT_LOGIN | ACT_RESET | ACT_SETPASS | ACT_CHANGE | ACT_VERIFY) {
+                if !matches!(action, ACT_CREATE | ACT_LOGIN | ACT_RESET | ACT_SETPASS | ACT_CHANGE | ACT_VERIFY | ACT_REMOVE) {
                     return [E_BAD, 0, 0];
                 }
                 self.pending = Some((sender, action, (w[0] >> 16) & 0xFF == 1, (w[0] >> 32) & 0xFFFF_FFFF, String::from(name), Vec::new()));
@@ -521,6 +558,7 @@ impl Svc {
                     ACT_RESET => self.reset(&name, &secret),
                     ACT_CHANGE => self.change(sender, &secret),
                     ACT_VERIFY => self.verify(sender, &secret),
+                    ACT_REMOVE => self.remove(sender, &secret),
                     _ => self.setpass(acting, &secret),
                 };
                 secret.iter_mut().for_each(|b| *b = 0);
@@ -586,9 +624,88 @@ impl Svc {
     }
 }
 
+/// Delete `dir` and everything under it. The file system lists a directory a page at a time, so a long one is listed again until nothing is left; a name the
+/// page's end may have cut (the last, when the page is full) is left for the next round, and a name that is not text is still deleted by its bytes' text.
+fn remove_tree(dir: &str) {
+    let Ok(files) = fs::Fs::open() else { return };
+    let mut buf = alloc::vec![0u8; 4096];
+    for _ in 0..100_000 {
+        let Ok(n) = files.list(dir, &mut buf) else { break };
+        let full = n >= 3800; // (the page holds a little under 4096 bytes of names)
+        let mut names: Vec<String> = buf[..n].split(|&c| c == b'\n').filter(|s| !s.is_empty()).filter_map(|s| core::str::from_utf8(s).ok()).map(String::from).collect();
+        if full && !buf[..n].ends_with(b"\n") {
+            names.pop();
+        }
+        if names.is_empty() {
+            break;
+        }
+        let mut gone = 0;
+        for name in &names {
+            let path = format!("{dir}/{}", name.trim_end_matches('/'));
+            if name.ends_with('/') {
+                remove_tree(&path);
+                gone += fs::remove_dir(&path).is_ok() as usize;
+            } else {
+                gone += fs::remove_file(&path).is_ok() as usize;
+            }
+        }
+        if gone == 0 {
+            break; // (nothing could be deleted: do not go round for ever)
+        }
+    }
+}
+
+/// Finish the deletions written down in `REMOVE_FILE` (lines `uid:name`): each account's home, its encryption domain, its line in the accounts, its look and its
+/// name as the last user; the look the login screen kept goes too (it was that user's). Every step can be done again, and the file goes last: cut short anywhere
+/// (the power, a crash), the next start goes through it again.
+fn finish_removals() {
+    let Ok(t) = fs::read_to_string(REMOVE_FILE) else { return };
+    let mut accounts = Svc::load();
+    let mut looks = Svc::load_looks();
+    for line in t.lines() {
+        let Some((uid, name)) = line.split_once(':').and_then(|(u, n)| Some((u.parse::<u32>().ok()?, n))) else { continue };
+        if uid == 0 || uid > MAX_UID || !valid_name(name) {
+            continue;
+        }
+        let home = format!("/data/home/{name}");
+        remove_tree(&home);
+        let _ = fs::remove_dir(&home);
+        if fs::exists(&home) {
+            // (something in it could not be deleted: moved aside, so that an account of this name can be made again; without its key it is noise)
+            for k in 0..100 {
+                if fs::rename(&home, &format!("/data/home/.deleted-{uid}-{k}")).is_ok() {
+                    break;
+                }
+            }
+        }
+        let r = store_call(LFS_DOMAIN_REMOVE, uid, 0, &[]);
+        accounts.retain(|a| a.uid != uid);
+        looks.retain(|(n, _)| n != name);
+        if Svc::load_last() == name {
+            let _ = fs::remove_file("/data/lastuser");
+        }
+        println!("[sessiond] account {name} (uid {uid}) deleted: home {}, key {}", if fs::exists(&home) { "NOT empty" } else { "gone" }, if r[0] == 0 { "gone" } else { "NOT removed" });
+    }
+    let mut a = String::new();
+    for x in &accounts {
+        a.push_str(&format!("{}:{}:{}\n", x.uid, x.name, x.admin as u8));
+    }
+    let mut l = String::new();
+    for (n, w) in &looks {
+        l.push_str(&format!("{n} {w}\n"));
+    }
+    let _ = fs::write("/data/accounts", a.as_bytes());
+    let _ = fs::write("/data/looks", l.as_bytes());
+    let _ = fs::remove_file("/data/login-theme");
+    let _ = fs::sync();
+    let _ = fs::remove_file(REMOVE_FILE);
+    let _ = fs::sync();
+}
+
 program!("sessiond", |_c| {
     process::set_capabilities(SPAWN as u64, FACTORY as u64);
-    let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last(), looks: Svc::load_looks(), theme: Svc::load_theme(), theme_half: None, netconf: Svc::load_netconf() };
+    finish_removals();
+    let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last(), looks: Svc::load_looks(), theme: Svc::load_theme(), theme_half: None, netconf: Svc::load_netconf(), restart: false };
     println!("[sessiond] up: {} account(s)", svc.accounts.len());
     Svc::restore_usb();
     let ctl = Endpoint(0);
@@ -598,6 +715,16 @@ program!("sessiond", |_c| {
                 let rep = svc.request(r.sender, r.words);
                 if r.is_call {
                     let _ = ipc::reply(rep);
+                }
+                // (an account was deleted: nothing of its session is left to go on with. Not in `make session-test`, which has no screen task and goes on)
+                if svc.restart && env::arg() == 0 {
+                    svc.restart = false;
+                }
+                if svc.restart {
+                    let _ = fs::sync();
+                    println!("[sessiond] restarting the machine");
+                    metallium_programs::svc(SYS_POWER, ADMIN, 1, 0, 0, 0);
+                    svc.restart = false;
                 }
             }
             Err(_) => return 0,

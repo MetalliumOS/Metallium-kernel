@@ -44,7 +44,7 @@ const LFS_FAIL_GET: u64 = 46; // test hook: the next LFS_GET reports an I/O erro
 /// they are durable because the successor had nothing to sync.
 const LFS_EPOCH: u64 = 47;
 const LFS_SPACE: u64 = 48; // reply: free blocks, total blocks (4 KiB each)
-use metallium_driver_rt::proto::volume::{state, LFS_DOMAIN_CREATE, LFS_DOMAIN_LOCK, LFS_DOMAIN_SET_PASSPHRASE, LFS_DOMAIN_STATUS, LFS_DOMAIN_UNLOCK, LFS_SET_PASSPHRASE, LFS_STATUS, LFS_UNLOCK, LOCKED, MORE};
+use metallium_driver_rt::proto::volume::{state, LFS_DOMAIN_CREATE, LFS_DOMAIN_LOCK, LFS_DOMAIN_REMOVE, LFS_DOMAIN_SET_PASSPHRASE, LFS_DOMAIN_STATUS, LFS_DOMAIN_UNLOCK, LFS_SET_PASSPHRASE, LFS_STATUS, LFS_UNLOCK, LOCKED, MORE};
 const DATA_OFF: usize = 256;
 
 const SERVER_BUF_VA: usize = 0x8022_0000;
@@ -696,7 +696,7 @@ pub fn lfs_server() -> ! {
             reply(volume_call(&mut vol, raw, op, &m, &mut pass, &mut pass_len));
             continue;
         }
-        if (LFS_DOMAIN_CREATE..=LFS_DOMAIN_SET_PASSPHRASE).contains(&op) {
+        if (LFS_DOMAIN_CREATE..=LFS_DOMAIN_REMOVE).contains(&op) {
             reply(domain_call(&mut vol, &mut domains, op, &m, &mut pass, &mut pass_len));
             continue;
         }
@@ -900,6 +900,18 @@ fn domain_call(vol: &mut Vol, domains: &mut Domains, op: u64, m: &Msg, pass: &mu
         }
         domains.keys[d] = None;
         return [0, 0, 0];
+    }
+    if op == LFS_DOMAIN_REMOVE {
+        // (an account is deleted: the key goes from memory and its header from the store; without the header the domain's blocks are noise for good)
+        if let Some(k) = domains.keys[d].as_mut() {
+            k.fill(0);
+        }
+        domains.keys[d] = None;
+        if !have {
+            return [0, 0, 0];
+        }
+        fs.delete_block(hdr_key);
+        return [if fs.sync().is_ok() { 0 } else { 5 }, 0, 0];
     }
     // the secret, in chunks
     let (total, offset, kind) = (((m.w[0] >> 16) & 0xFFFF) as usize, ((m.w[0] >> 32) & 0xFFFF) as usize, ((m.w[0] >> 48) & 0xF) as u8);

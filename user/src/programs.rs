@@ -1990,6 +1990,35 @@ pub fn session_test() {
     let r2 = call(ctl, [10 | 101 << 8, 0, 0]).1;
     println!("[session] TEST the session service says a task of no session is not an administrator's: {}", verdict(r[0] == 0 && r[1] == 0 && r2[0] == 0 && r2[1] == 0));
     println!("[session] TEST a passphrase is changed only with the current one: {}", verdict(carol[0] & 0xFF == 0 && carol_in[0] == 0 && wrong[0] == 7 && empty[0] == 1 && right[0] == 0 && c_old[0] == 7 && c_took[0] == 7 && c_new[0] == 0));
+    // an account is deleted from its own session, with its passphrase (carol's session is this task's newest; REMOVE is action 7)
+    sleep(100); // (her session's probe has written its first files by now: her home is not empty)
+    let had = v.list("/data/home/carol").unwrap_or_default();
+    let st0 = call(ctl, [4, 0, 0]).1;
+    let wrong = act(7, false, 0, "carol", b"not carols");
+    let st_wrong = call(ctl, [4, 0, 0]).1;
+    let kept = !v.list("/data/home/carol").unwrap_or_default().is_empty();
+    let right = act(7, false, 0, "carol", b"carols-second-passphrase");
+    sleep(50);
+    let st1 = call(ctl, [4, 0, 0]).1;
+    let homes = v.list("/data/home").unwrap_or_default();
+    println!("[session] TEST a wrong passphrase deletes nothing (reply {}; {} accounts, {} sessions stay, {} and {} before): {}", wrong[0], st_wrong[0], st_wrong[1], st0[0], st0[1], verdict(wrong[0] == 7 && st_wrong[0] == st0[0] && st_wrong[1] == st0[1] && kept));
+    println!("[session] TEST the right one deletes the account: its session, its home ({} bytes of names before) and its name are gone, the others stay (reply {}; {} -> {} accounts): {}", had.len(), right[0], st0[0], st1[0],
+        verdict(right[0] == 0 && !had.is_empty() && st1[0] + 1 == st0[0] && st1[1] + 1 == st0[1] && !homes.contains("carol") && homes.contains("alice") && v.read_file("/data/accounts-remove").is_err()));
+    let gone = act(2, false, 0, "carol", b"carols-second-passphrase");
+    let made = act(1, false, admin_session, "carol", b"carols-third-passphrase");
+    let empty = v.list("/data/home/carol").unwrap_or_default();
+    let back = act(2, false, 0, "carol", b"carols-third-passphrase");
+    println!("[session] TEST the deleted account cannot log in; its name and number are free for a new one, which starts with an empty home (replies {} {} {}, uid {}): {}", gone[0], made[0] & 0xFF, back[0], made[0] >> 8,
+        verdict(gone[0] == 7 && made[0] & 0xFF == 0 && made[0] >> 8 == 4 && empty.is_empty() && back[0] == 0));
+    // the first account, the administrator's, cannot be deleted, even with its passphrase
+    let _ = call(ctl, [3, admin_session, 0]);
+    sleep(50);
+    let admin_in = act(2, false, 0, "admin", b"admin-passphrase-1");
+    let before = call(ctl, [4, 0, 0]).1;
+    let refused = act(7, false, 0, "admin", b"admin-passphrase-1");
+    let after = call(ctl, [4, 0, 0]).1;
+    println!("[session] TEST the first account cannot be deleted (reply {}; {} -> {} accounts): {}", refused[0], before[0], after[0],
+        verdict(admin_in[0] == 0 && refused[0] == 5 && after[0] == before[0] && after[1] == before[1] && v.list("/data/home").unwrap_or_default().contains("admin")));
     println!("[session] done");
 }
 

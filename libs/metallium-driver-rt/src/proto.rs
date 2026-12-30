@@ -160,6 +160,9 @@ pub mod volume {
     pub const LFS_DOMAIN_STATUS: u64 = 126;
     /// SET the passphrase of an open domain (the secret: the new passphrase): replaces the passphrase slot, keeps the recovery slot.
     pub const LFS_DOMAIN_SET_PASSPHRASE: u64 = 127;
+    /// REMOVE a domain (no secret): its key is forgotten and its header block deleted, so that nothing sealed under it can ever be read again and the number can be
+    /// given to a new domain. The caller deletes the domain's files (their blocks) itself. Reply `[0]` (also when there was none), `[5]` the store could not write.
+    pub const LFS_DOMAIN_REMOVE: u64 = 128;
     /// Reply of a file call while the volume is locked or damaged.
     pub const LOCKED: u64 = 10;
     pub const MORE: u64 = 4;
