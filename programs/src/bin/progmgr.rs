@@ -2346,7 +2346,13 @@ impl Mgr {
             } else if self.insts[ix].restart_at.is_some_and(|t| now >= t) {
                 self.insts[ix].restart_at = None;
                 if self.launch(ix).is_err() {
-                    self.crashed(ix, now);
+                    if DISPLAY.call([0, 0, 0]).is_err() {
+                        // (the window service was built again and the session has no display yet: not a crash, asked again in half a second. Counted as one,
+                        // the desktop's programs that died with the old service were given up on before the new one was there)
+                        self.insts[ix].restart_at = Some(now + 50);
+                    } else {
+                        self.crashed(ix, now);
+                    }
                 }
             }
         }
