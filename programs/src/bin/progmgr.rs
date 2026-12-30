@@ -78,6 +78,8 @@ const OP_FRONT: u64 = 55;
 const OP_RECENT_AT: u64 = 56;
 /// The launcher's and the desktop's: end the app `w1, w2` (as `STOP`: it hears `on_destroy`).
 const OP_APP_CLOSE: u64 = 57;
+/// The launcher removes an app (or, `w0` bit 8, only asks whether it may).
+const OP_APP_REMOVE: u64 = 73;
 /// Asking the user (`docs/PROGRAMS.md`, "Asking the user"). Program endpoint: ASK (`w0 = 58 | consent index << 8 | bit 16: ask now`) whether the caller may have one of
 /// the asked-for permissions (`metallium_map::ASKED`): `[OK, 1, 0]` yes, `[OK, 0, 0]` the user is being asked (ask again, without bit 16, until it is decided),
 /// `E_REFUSED` no (or not declared). Control endpoint (the shell): PROMPT the question waiting for the user (`w1 = 0`: `[OK, id, id]`; `w1 = 1`: `[OK, index, how many
@@ -580,13 +582,19 @@ impl Mgr {
         OK
     }
 
-    fn uninstall(&mut self, id: &str) -> u64 {
-        if self.program(id).is_none() {
-            return E_NOAPP;
+    /// Whether `id` is the user's to remove. (The system's own programs are not: without the shell, the home screen, Settings or the picker there would be no way back.)
+    fn removable(&self, id: &str) -> u64 {
+        match self.program(id) {
+            None => E_NOAPP,
+            Some(m) if m.shell || m.settings || m.picker || m.admin || m.launcher || m.desktop => E_REFUSED,
+            Some(_) => OK,
         }
-        // (the system's own programs are not the user's to remove: without the shell, Settings or the picker there would be no way back)
-        if self.program(id).is_some_and(|m| m.shell || m.settings || m.picker || m.admin) {
-            return E_REFUSED;
+    }
+
+    fn uninstall(&mut self, id: &str) -> u64 {
+        let st = self.removable(id);
+        if st != OK {
+            return st;
         }
         if self.insts.iter().any(|i| i.program == id && self.running(i)) {
             return E_REFUSED;
@@ -1863,7 +1871,7 @@ impl Mgr {
                 let (id, ab) = (self.insts[ix].program.clone(), self.insts[ix].ability);
                 return [self.switch(&id, ab, ST_BACKGROUND), 0, 0];
             }
-            OP_APP_AT | OP_APP_NAME | OP_APP_ICON | OP_APP_LAUNCH | OP_RECENT_AT | OP_APP_CLOSE => {
+            OP_APP_AT | OP_APP_NAME | OP_APP_ICON | OP_APP_LAUNCH | OP_RECENT_AT | OP_APP_CLOSE | OP_APP_REMOVE => {
                 // the launcher's (and the desktop's): which apps there are, and starting one; Settings may see which apps there are, not start or close them
                 let listing = matches!(w[0] & 0xFF, OP_APP_AT | OP_APP_NAME | OP_APP_ICON);
                 let allowed = self.sender_inst(sender).and_then(|ix| self.program(&self.insts[ix].program)).is_some_and(|m| m.launcher || m.desktop || (listing && m.settings));
@@ -1887,6 +1895,9 @@ impl Mgr {
                     };
                 }
                 let id = id_of(w[1], w[2]);
+                if op == OP_APP_REMOVE {
+                    return [if w[0] >> 8 & 1 == 1 { self.removable(&id) } else { self.uninstall(&id) }, 0, 0];
+                }
                 if op == OP_APP_CLOSE {
                     let Some(ab) = self.program(&id).and_then(Self::app_ability) else { return [E_NOAPP, 0, 0] };
                     return [self.stop(&id, ab, ticks()), 0, 0];

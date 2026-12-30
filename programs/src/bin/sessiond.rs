@@ -50,7 +50,7 @@ use metallium_programs::*;
 // CHANGE (the user's own screen task, the task that logged the session in: the secret is the length of the current passphrase in one byte, the current passphrase, then the new one; the
 // current one is checked against the domain's key slot first, so a session that is left open cannot have its passphrase taken over; the user name in BEGIN is not used).
 /// The session's program manager's heap, in pages.
-const MANAGER_HEAP_PAGES: u32 = 1024;
+const MANAGER_HEAP_PAGES: u32 = 2048;
 const OP_BEGIN: u64 = 1;
 const OP_SECRET: u64 = 2;
 const OP_LOGOUT: u64 = 3;
@@ -358,7 +358,10 @@ impl Svc {
                 let _ = store_call(LFS_DOMAIN_LOCK, uid, 0, &[]);
                 return [E_FAILED, 0, 0];
             };
-            // (a heap of 4 MiB: the manager reads a whole package to check and install it, and an app with the interface's typefaces in it is over 400 KiB)
+            // (a heap of 8 MiB: the manager reads a whole package to check and install it, and the largest, the browser's, is 2.3 MiB. With 4 MiB that one
+            // read needed more than half the heap in one piece, and a few small allocations in the wrong place ended the manager at login, 2026-12-30.
+            // Not more than this without a larger budget for this service: starting the manager costs its heap and `SESSION_PAGES` together, of the 24 000 pages the
+            // service has (`SESSIOND_BUDGET` in user/src/programs.rs); past that the spawn fails, and the login with it, as if the passphrase were wrong)
             cmd.files(true).scope(&home).quota(HOME_QUOTA).budget_pages(SESSION_PAGES).heap_pages(MANAGER_HEAP_PAGES);
             cmd.give(ep.0 as u8, 0, 0b111);
             // (no display endpoint here: the console of the tty the user logged in on makes its own and grants a send copy straight to this manager, slot 3 --

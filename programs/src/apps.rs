@@ -15,6 +15,7 @@ const OP_APP_NAME: u64 = 54;
 const OP_APP_ICON: u64 = 72;
 const OP_RECENT_AT: u64 = 56;
 const OP_APP_CLOSE: u64 = 57;
+const OP_APP_REMOVE: u64 = 73;
 const E_REFUSED: u64 = 4;
 
 fn pack(s: &str) -> (u64, u64) {
@@ -116,6 +117,18 @@ pub fn recent() -> Result<Vec<RunningApp>, AppsError> {
 pub fn close(id: &str) -> Result<(), AppsError> {
     let (a, b) = pack(id);
     call([OP_APP_CLOSE, a, b]).map(|_| ())
+}
+
+/// Whether the app is the user's to remove (the system's own are not). For the launcher and the desktop.
+pub fn removable(id: &str) -> bool {
+    let (a, b) = pack(id);
+    call([OP_APP_REMOVE | 1 << 8, a, b]).is_ok()
+}
+
+/// Remove an app for good, with its data. Refused (`Status`) while it runs: [`close`] it first. For the launcher and the desktop.
+pub fn remove(id: &str) -> Result<(), AppsError> {
+    let (a, b) = pack(id);
+    call([OP_APP_REMOVE, a, b]).map(|_| ())
 }
 
 /// [`Apps::list`] for code that has no `AppContext` at hand (an async task of the launcher).
