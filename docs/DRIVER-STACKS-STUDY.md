@@ -1,6 +1,6 @@
 # Drivers and their stacks in HarmonyOS NEXT (HongMeng), and what fits MetalliumOS (study, 2026-12-09)
 
-Status: **study only**. Nothing here is decided or built.
+Status: **study only**, as written on 2026-12-09. Nothing here is a decision; what was built afterwards is in `docs/DRIVER-PLAN.md`.
 
 Scope: HarmonyOS NEXT, Huawei's Linux-free system on the HongMeng kernel. **OpenHarmony is deliberately left out.** It is a different system: a
 framework that runs on Linux or LiteOS, and nothing in it says how NEXT's kernel handles drivers.

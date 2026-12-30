@@ -1,5 +1,9 @@
 # Multiple users: a plan (2026-11-20; phase 1 partly built, see *Status*)
 
+Now: accounts, `sessiond`, one program manager per session, per-user encryption domains with recovery keys, ttys with switching, and the desktop's lock screen as
+the login and first-boot screen are built. Not built: removing an account, per-user byte quotas, showing the first account's recovery key at first boot. The text
+below is the plan and its dated progress notes.
+
 ## What the OS already gives
 * **Processes are isolated by capabilities**, not by user ids: a task can touch another task, a file or a device only through a capability it was given. So *process*
   separation between users is free: two sessions that share no capabilities cannot see each other.

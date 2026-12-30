@@ -9,9 +9,11 @@ Clone the repositories side by side in one folder, because the Cargo manifests r
 
     Metallium-kernel/                this repository (the build runs from here)
     Metallium-networking/            network service and driver (required)
-    Metallium-entropy/               entropy driver
+    Metallium-entropy/               entropy driver (required)
+    Metallium-graphics/              drawing, used by the console and the desktop (required)
     Metallium-window-service/        the desktop and its lock screen, which is the login screen (optional: DESKTOP=)
-    Metallium-graphics/              drawing, used by the desktop and the console
+    Metallium-std/                   Rust's std for programs (optional: its programs are left out without its toolchain)
+    Indigo-browser/                  the browser (optional: put into a desktop image when present)
 
 You need:
 
@@ -25,7 +27,7 @@ You need:
 ## Build and run
 
     make run                  # boot on the serial console
-    make run SMP=2            # 1 to 4 cores
+    make run SMP=2            # number of cores (default 4; above 8 needs GIC=3)
     make run RAM_MIB=32       # RAM size, passed to the kernel through QEMU fw_cfg
     make run-window           # a QEMU window with the built-in terminal
     make run-window SCREEN=540x1170   # a phone-shaped display (default 1024x768)
@@ -35,7 +37,10 @@ screen (accounts exist only with a desktop: without one the console starts with 
 
     make run-window DESKTOP=../Metallium-window-service
 
-To build just the pieces: `make desktop-programs DESKTOP=...`, `make desktop-lib DESKTOP=...`.
+To build just the pieces: `make programs` (this tree's programs), `make desktop-programs DESKTOP=...`, `make desktop-lib DESKTOP=...`.
+
+`make disk`, `make run` and the tests rewrite `disk.img` with a blank data partition. `KEEP_DATA=1` keeps the data partition (`make run-window` does so
+itself), or use another file with `DISK=`. The system partition is as big as its image (whole MiB, at least 8, `tools/mkdisk.py`).
 
 ## Tests
 
@@ -62,7 +67,7 @@ Library tests also run under Miri. The long ones run reduced there (`cfg!(miri)`
 - **No GPL-derived code.** Everything is written from public specifications, hardware documentation, or measurements. Do not copy from, or derive
   code from, Linux or other copyleft sources, and say where each new component comes from in [PROVENANCE.md](PROVENANCE.md). GPL tools may be used
   as black-box test oracles only (`mkfs.erofs`, `zstd`, QEMU itself).
-- **Say "program", not "app".** Programs are `.map` packages run by the program manager.
+- **A program is a `.map` package** run by the program manager; an **app** is a program with windows.
 - **Board code stays out of this tree.** The board port holds drivers only. Changes to the general tree that the board needs are logged in
   [docs/BOARD-SYNC.md](docs/BOARD-SYNC.md).
 - **Small commits,** each with its tests. The kernel's `unsafe` stays in the framework modules ([docs/KERNEL.md](docs/KERNEL.md)).

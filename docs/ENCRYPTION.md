@@ -1,6 +1,6 @@
 # The encrypted data volume
 
-`/data` (the log-structured store) can be encrypted. `/system` is read-only and signed (integrity, not secrecy) and is not.
+`/data` (the log-structured store) can be encrypted. `/system` is read-only and is not.
 
 **Threat model.** Someone who gets the disk (SD card, eMMC, a copied image) but not the running machine. They learn the volume's size and how much of it is
 used, nothing about names, sizes or contents of files, and a changed block is noticed (authenticated encryption). Not covered: someone who can run code on the
@@ -17,7 +17,7 @@ nonce and tag. The store above (`metallium-lfs`) sees plain 4 KiB blocks and doe
 
 ## Policy
 * A **blank** data partition on a machine that has a device secret becomes an encrypted volume with one slot, the device secret: **encrypted by default, nobody has to
-  type anything**. A machine without a secret (QEMU, and the ROCK 3C until its chip secret is read) makes a plain volume as before.
+  type anything**. A machine without a secret (QEMU without the test file, and the OnePlus 6T and ROCK 3C until their chip secrets are read) makes a plain volume as before.
 * A volume made before this existed stays plain and keeps working (it is not converted; a migration would be a separate, explicit step).
 * An unlocked volume can add or change a **passphrase** slot (`LFS_SET_PASSPHRASE`). With a passphrase slot, a machine whose secret does not match (the disk moved to
   another machine) can still be opened by typing it.

@@ -20,6 +20,8 @@ come through separate board-port repositories.
   (key slots, recovery key), compressed RAM and swap.
 - **Multi-user sessions:** accounts and login (`sessiond`), per-user encrypted files, twelve virtual terminals, and a program manager that installs,
   starts and supervises signed `.map` packages with manifest-granted rights.
+- **Apps (MAR, the Metallium App Runtime):** an application SDK (and Rust `std`, in its own repository), windows drawn with the system's toolkit,
+  permissions the user is asked for, intents, notifications, background tasks, services, a clipboard and contacts, a file picker, updates with rollback.
 - **No GPL code.** Everything is written from specifications and measurements: see [PROVENANCE.md](PROVENANCE.md).
 
 ## Quick start
@@ -29,7 +31,7 @@ The easiest way is the top-level [MetalliumOS](https://github.com/MetalliumOS/Me
     git clone --recursive https://github.com/MetalliumOS/MetalliumOS
     cd MetalliumOS && make run
 
-Or build from this repository alone. 
+Or build from this repository alone, with Metallium-networking, Metallium-entropy and Metallium-graphics checked out next to it.
 You need `qemu-system-aarch64`, a Rust toolchain with the `aarch64-unknown-none-softfloat` target, and `aarch64-linux-gnu-objcopy`
 (more in [DEVELOPMENT.md](DEVELOPMENT.md)).
 
@@ -49,10 +51,11 @@ The kernel and its system programs are in this repository. The rest is separate,
 |---|---|
 | [MetalliumOS](https://github.com/MetalliumOS/MetalliumOS) | Everything pinned together as submodules: clone this one to build the whole system |
 | **Metallium-kernel** (this one) | Kernel, drivers, storage, services, libraries, program manager, tools |
-| [Metallium-window-service](https://github.com/MetalliumOS/Metallium-window-service) | The desktop: window protocol, compositor with blur and glass, client library, home screen, and the lock screen, which is the login screen (first-boot setup, unlocking the data volume) |
+| [Metallium-window-service](https://github.com/MetalliumOS/Metallium-window-service) | The desktop: window protocol, compositor, the apps' UI toolkit, start screen, system UI, apps, and the lock screen, which is the login screen (first-boot setup, unlocking the data volume) |
 | [Metallium-graphics](https://github.com/MetalliumOS/Metallium-graphics) | Drawing: command lists, the software renderer, surfaces and swapchains, glass |
 | [Metallium-networking](https://github.com/MetalliumOS/Metallium-networking) | The IP stack, network service, virtio-net driver, HTTP client and tests |
 | [Metallium-entropy](https://github.com/MetalliumOS/Metallium-entropy) | The virtio-rng driver that feeds the kernel's random generator |
+| [Metallium-std](https://github.com/MetalliumOS/Metallium-std) | Rust's standard library for MetalliumOS programs (optional) |
 
 The board ports ([MetalliumOS-rock3c](https://github.com/MetalliumOS/MetalliumOS-rock3c) for the Radxa ROCK 3C, [Metallium-fajita](https://github.com/MetalliumOS/Metallium-fajita) for the OnePlus 6T) are separate GPL-2.0-only repositories, because their drivers are ported from Linux and U-Boot.
 
@@ -82,8 +85,7 @@ Stated plainly, as the detailed status in [docs/KERNEL.md](docs/KERNEL.md#status
 - The kernel is **unaudited**. It runs on QEMU and on one phone (the OnePlus 6T, [Metallium-fajita](https://github.com/MetalliumOS/Metallium-fajita)); the ROCK 3C port is earlier.
 - There are **no side-channel mitigations** (Spectre-style speculation, cache and TLB timing, rowhammer). Isolation is page tables, capabilities and
   the IOMMU, nothing more.
-- No verified or secure boot. Real mobile hardware drivers are only starting (on the 6T: display, touch, storage, the GPU and the modem's boot; no mobile data, camera, sensors or power management yet).
-- User programs cannot use floating point or SIMD registers yet.
+- No verified or secure boot. Real mobile hardware drivers are young (on the 6T: display, touch, keys, storage, the GPU, Wi-Fi, camera, battery status, experimental audio and the modem's boot; no mobile data or sensors yet).
 - The storage layer has limits: `/data` holds at most 1024 files and directories, with paths under 128 bytes.
 
 ## License

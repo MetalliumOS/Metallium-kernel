@@ -1,6 +1,6 @@
 # Driver packages: swapping a driver without rebuilding the kernel (plan and threat model, 2026-11-16)
 
-Status: **plan only**; nothing here is built yet. Stages 1, 2 and 3a (platform layer, device registry, capability manifest in `kernel/src/devices.rs`) are done.
+Status: **driver packages are not built.** The groundwork is: stages 1, 2 and 3a (platform layer, device registry, capability manifest in `kernel/src/devices.rs`) and 3b-i (the driver runtime crate, see *Progress*) are done.
 
 ## Goal
 Replace or upgrade the driver of a device (display, input, network; later others) by installing a signed package, with no rebuild of the kernel image and

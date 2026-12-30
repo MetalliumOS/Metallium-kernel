@@ -1,6 +1,6 @@
 # Driver and stack plan: rings, buffers, fences (plan, 2026-12-09)
 
-Status: **stage 0 (measure) and the block caches are done, stage 1 (the ring library) and stage 2 (the block driver on rings) stage 3 (batching in the store and the VFS) and stage 4 (a restartable block driver) are built: results below.**
+Status: **stage 0 (measure) and the block caches are done, stage 1 (the ring library) and stage 2 (the block driver on rings) stage 3 (batching in the store and the VFS) and stage 4 (a restartable block driver) are built, as are later stages 5b-5d, 6 (network on the ring library) and 7-7c (fences, asynchronous present, second buffer); composition (stage 5) was not built. Results below.**
 
 Background:
 - `docs/DRIVER-STACKS-STUDY.md` studies how HarmonyOS NEXT / HongMeng handles drivers.

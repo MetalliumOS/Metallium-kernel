@@ -1,5 +1,7 @@
 # Porting MetalliumOS to single-board computers: what is QEMU-specific
 
+Since this audit the OnePlus 6T port ([Metallium-fajita](https://github.com/MetalliumOS/Metallium-fajita)) was made and runs; the text below is kept as the audit found things.
+
 An audit of 2026-11-13 (read-only: nothing was changed or run on a board). Everything here comes from reading the sources; facts about real boards are
 from memory and **must be checked against each board's documentation** before relying on them.
 

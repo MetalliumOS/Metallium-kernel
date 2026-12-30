@@ -29,7 +29,7 @@ The kernel is in better shape than most prototypes: the design is capability-bas
 
 **L7. Device confinement fails open.** If the SMMU is missing or lacks stage 2, the kernel logs a warning and continues (`smmu.rs:214`–`216`), and drivers still get physical addresses through `CAP_INFO`. On such a machine a driver can direct its device to overwrite any memory. Make this an explicit, visible mode. This is the open question already noted in `docs/PORTING.md`.
 
-**L8. `GETRANDOM` serves a generator documented as not for cryptography.** `rand.rs:1` says so; the ABI says callers may use it for cryptography. It is seeded once at boot; RNDR and virtio-rng are not consulted again. Reseed periodically from RNDR where it exists, and settle what the generator is for.
+**L8. `GETRANDOM` serves a generator documented as not for cryptography.** `rand.rs:1` says so; the ABI says callers may use it for cryptography. It is seeded once at boot; RNDR and virtio-rng are not consulted again. Reseed periodically from RNDR where it exists, and settle what the generator is for. (Partly addressed since: the generator is ChaCha20, `GETRANDOM` returns `E_NOSYS` without real entropy, and the entropy driver reseeds it from time to time with `ADD_ENTROPY`; `rand.rs` still says "Not for cryptography".)
 
 **L9. Ambient authority and overloaded bits.** `SETTIME` is granted by role number, not by capability (`syscall.rs:200`–`204`). `R_REVOKE` shares a bit with `R_MEM_SWAP`, and `R_POWER` with `R_RT` (`cap.rs:27`–`39`); the kind check keeps this safe today, but one missed kind check turns it into a privilege bug.
 
@@ -44,8 +44,6 @@ The kernel is in better shape than most prototypes: the design is capability-bas
 - **Semihosting.** The kernel relies on QEMU refusing `hlt #0xf000` from EL0. That is QEMU's default (10.2.1 is installed here) but was not tested.
 - **Debug switches** (`noaslr`, `aslr-seed`, `aslr-log`) come from `fw_cfg` and each prints a warning. Fine for a host-trusted setup.
 - **Documentation drift:**
-  - `docs/ABI.md` says the heap maximum is 4096 pages; the code allows 16 384 (`spawn.rs:40`).
-  - `docs/ABI.md` says there are 254 capability nodes; the code has 1024 (`cap.rs:11`).
   - `spawn.rs:7` says the grant right is not passed to children; the code passes it when the mask includes it.
 
 ## What is done well

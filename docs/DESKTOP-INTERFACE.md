@@ -22,7 +22,7 @@ The desktop's crate `metallium-desktop-boot` exports one function:
 pub fn metallium_desktop_run(display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, manager: u32, power: u64, control: u64, sessions: u64)
 ```
 
-The screen task calls it instead of starting the console. It returns only when the user chose Log out (Eclipse-shell has that button); the screen task then ends the session (`LOGOUT`) and goes back to the login screen. A desktop without a Log out button may never return (declare it `-> !`). A desktop's Switch user button asks the input driver (`INPUT_SWITCH`) for the next tty. The arguments are plain integers, so the OS needs
+The screen task calls it instead of starting the console. It returns only when the user chose Log out; the screen task then ends the session (`LOGOUT`) and goes back to the login screen. A desktop without a Log out button (the window service has none yet) may never return. A desktop's Switch user button asks the input driver (`INPUT_SWITCH`) for the next tty. The arguments are plain integers, so the OS needs
 none of the desktop's types:
 
 | Argument | Meaning |
@@ -34,7 +34,7 @@ none of the desktop's types:
 | `manager` | the program manager's task id, 0 if there is none |
 | `power` | slot of the power right (`R_POWER`), 0 if there is none. `POWER(slot, op, arg)`: 0 off, 1 restart, 2 restart into the boot loader (the backlight is the display driver's: `GPU_BACKLIGHT`, `proto::gpu`) |
 | `control` | slot of a send capability to the program manager's control endpoint (`docs/PROGRAMS.md`: `INSTALL`, `START`, `STATE`, ...), 0 if there is none: how a desktop starts programs |
-| `sessions` | slot of the session service's endpoint (`programs/src/bin/sessiond.rs`), 0 if there is none. A desktop may send it `LOOK` (the user's accent, theme, text size and high contrast in one word, eclipse-proto `setting::pack_look`) when they change, so the login screen can be drawn the way the last user had it; nothing else is expected of it. Added 2026-12-09: a desktop built for the older contract must add the argument (it may ignore it) |
+| `sessions` | slot of the session service's endpoint (`programs/src/bin/sessiond.rs`), 0 if there is none. A desktop may keep the system's look there (`THEME_SET`, `THEME_GET`: the window service does), so the login screen can be drawn with it; the older per-user `LOOK` is still accepted. It is also where a desktop logs users in (below). Added 2026-12-09: a desktop built for the older contract must add the argument (it may ignore it) |
 
 If there is no display endpoint (no program manager) the console runs instead.
 
@@ -81,10 +81,10 @@ Notes for a desktop's author:
 
 ## The desktop's programs
 
-A desktop brings its programs as packages, installed by default (Eclipse-shell brings Settings, Files, Terminal and Welcome):
+A desktop brings its programs as packages, installed by default (the window service brings `systemui`, `start`, Settings, a picker, the `uikit` toolkit image and its apps):
 
 - The desktop repository has an `os/` directory: a Cargo workspace of `no_std` programs (`os/src/bin/<program>.rs`, using the `metallium-programs` crate),
-  `os/packages/<id>.manifest` for each package, and `os/defaults`.
+  `os/packages/<id>.manifest` for each package (with its resources, an app's icon among them, in `os/packages/<id>.res/`), and `os/defaults`.
 - `make disk DESKTOP=<path>` builds them as position-independent programs (`METALLIUM_OS_DIR` names this checkout, for the linker script), and
   `tools/mkmap.py` signs the packages with the dev key and puts them in `/system/usr/programs` (`METALLIUM_EXTRA_PACKAGES`).
 - `os/share/*` (optional) are data files such as wallpapers: they appear as `/system/usr/share/desktop/<name>` in the system image, readable by programs with `permission = files`. (Keep big data out of the program binaries: the program manager reads a whole package into memory to start it.)
@@ -93,9 +93,10 @@ A desktop brings its programs as packages, installed by default (Eclipse-shell b
   (a `.gone` note).
 - A desktop program that starts other programs (a command-line shell, say) declares `permission = spawn` (`docs/PROGRAMS.md`, *Starting programs*). The screen task's own
   capabilities beyond the arguments above (its spawn capability, VFS session, endpoint factory) are the console's and are **not** part of this contract.
-- The manifest key `role = desktop` is optional and not used by Eclipse-shell, whose desktop runs inside the screen task rather than as a program. A package
-  that has it implies `permission = shell`, and the manager tells the compositor (`MGR_SET_ROLE`) once the program has started; the compositor takes requests
+- The manifest key `role = desktop` is optional (the window service's `systemui` has it; `start` has `role = launcher`, Settings `role = settings`, the picker `role = picker`). A package
+  with `role = desktop` implies `permission = shell`, and the manager tells the compositor (`MGR_SET_ROLE`) once the program has started; the compositor takes requests
   for that role only from the manager.
+- `make desktop-programs` also builds and adds, when their repositories and the `metallium` std toolchain are there, the `std` apps of Metallium-std and the Indigo browser.
 
 ## Touch (2026-12-06)
 

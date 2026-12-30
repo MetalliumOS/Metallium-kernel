@@ -15,7 +15,7 @@ or the endpoint ended, `-5` invalid argument, `-6` no reply owed, `-7` no such c
 User programs may use floating-point and SIMD registers (`V0..V31`, `FPCR`, `FPSR`). The first such instruction of a task traps; the kernel then turns the unit on for that task and from then on saves and restores its registers when it leaves and comes to a core (`kernel/src/fp.rs`), so the registers are the task's own, also across cores. A task that never uses them pays nothing. The kernel itself is soft-float. A program built for `aarch64-unknown-none` (FP and NEON on) uses the registers for ordinary `f32`/`f64` code and vectorised loops; `programs/src/bin/fpmath.rs` is one, built by the Makefile's `programs` target (`FP_TARGET`) and checked by `make qemu-test` (two tasks computing exact sums, with preemption and migration; also a SIMD register that must keep its value). On the phone the desktop's `triangle` program is built this way and runs on the hardware (`FP_DESKTOP_PROGRAMS`). What the kernel saves: `V0..V31`, `FPCR`, `FPSR`, every time the task leaves a core (no lazy saving, so there is nothing to leak between tasks: a task's first FP instruction traps and starts from zeroed registers). Not covered by a test: FP use inside signal-like asynchronous entries (there are none) and a task that moves cores while another task of the same program traps for its first use (each task has its own state). Programs built for `aarch64-unknown-none-softfloat` (everything else, and the kernel) emit no FP code; the same source builds for both (`cfg!(target_feature = "neon")` tells which). A program is wholly one or the other: its libraries are rebuilt for the target. The SysV-style rule: `V8..V15` (low 64 bits) are callee-saved, as in the AAPCS64. `TPIDR_EL0` is per task and starts at 0.
 
 ## Capabilities
-Every right to do anything is a capability in one of 32 slots of the task's table (slot 15 is the console). A capability
+Every right to do anything is a capability in one of 64 slots of the task's table (slot 15 is the console). A capability
 has a kind and rights bits: send 1, receive 2, grant 4, map 8, write 16, info 32, memory-stats/compact/alloc/swap, kill,
 real-time, spawn `1<<12`, spawn-with-files `1<<13`, create-endpoints `1<<14`. Capabilities form a derivation tree:
 revoking one revokes everything derived from it. A holder with the grant right can give a copy with fewer rights to a
@@ -38,6 +38,12 @@ task (`CAP_GRANT`) or to a program it starts (the spawn request).
 | 12 | TICKS | → ticks since boot |
 | 15 | HEAP_GROW | pages → base of the new pages (the heap window starts at a random page within 16 MiB of 0x8100_0000 and ends at 0x8F00_0000; the page after the last heap page is unmapped; limited by the task's quota; `SYSINFO` page 9 gives the start) |
 | 19 | HEAP_RELEASE | first page, count |
+| 13 | IRQ_WAIT | slot of an interrupt-line capability, timeout in ticks (0 = none): wait for the interrupt (`-9` timed out); drivers |
+| 22 | KILL_ROLE | `Admin` capability slot (`R_KILL`), role: kill a restartable service task, which the kernel then starts again |
+| 42 | POWER | `Admin` capability slot (`R_POWER`), op: 0 switch off, 1 restart, 2 restart into the boot loader |
+| 44 | SLEEP_US | microseconds (at most 1 000 000): sleep to an exact deadline, not rounded to a tick |
+| 45 | SETTIME | Unix time in nanoseconds (2024..2100): set the wall clock; the network service (role 19), or a task that passes an `Admin` capability with `R_POWER` in `x2` |
+| 55 | IOMMU_SETUP | device, op → 0: the privileged half of the set-up of a device behind a platform IOMMU; only the display driver (role 12); `-7` where there is none |
 | 14 | CAP_INFO | slot → physical address, pages, offset (drivers only) |
 | 16, 17 | RING_SETUP, RING_ENTER | asynchronous submission/completion rings (`kernel/src/ring.rs`); RING_SETUP returns the ring page's address, a random page within 16 MiB of 0x8F00_0000 |
 | 18 | MEMCTL | memory capability slot, op…: statistics, compaction, contiguous allocation, swap; ops 6–10: the pager (below) |
@@ -51,10 +57,10 @@ task (`CAP_GRANT`) or to a program it starts (the spawn request).
 | 50 | FENCE_CREATE | factory capability slot (the one `EP_CREATE` takes), initial value → slot of a new fence capability (signal + wait + grant); at most 8 per program, 64 in the system (`E_FULL`) |
 | 51 | FENCE_SIGNAL | fence slot (`R_SEND`), value → the fence's value afterwards: raised to at least `value` (it never goes down), and every task whose target it reaches is woken |
 | 52 | FENCE_WAIT | fence slot (`R_RECV`), target, timeout in ticks (0 = none) → 0 when the value is at least `target` (at once if it already is), `-9` timed out, `-4` the fence was destroyed meanwhile |
-| 56 | MEM_ASSIGN | memory capability slot (`R_MAP` and `R_WRITE`), offset, length, ids → 0: hand that range (page aligned, inside the object, device or reserved memory, never a task's own RAM) from one execution environment of the machine's secure side to another, or back; ids = one byte each: first source, second source (0 = none), first destination, its permissions, second destination (0 = none), its permissions. The platform allows only the ids it knows (`E_PERM`); `E_INVAL` for a bad range; `E_FULL` when the secure monitor refuses; `E_NOSYS` where there is no secure side |
+| 56 | MEM_ASSIGN | memory capability slot (`R_MAP` and `R_WRITE`), offset, length, ids → 0: hand that range (page aligned, inside the object, device or reserved memory, never a task's own RAM) from one execution environment of the machine's secure side to another, or back; ids = one byte each: first source, second source (0 = none), first destination, its permissions, second destination (0 = none), its permissions, third destination (0 = none), its permissions. The platform allows only the ids it knows (`E_PERM`); `E_INVAL` for a bad range; `E_FULL` when the secure monitor refuses; `E_NOSYS` where there is no secure side |
 | 57 | FREEZE | admin slot, task, on → how many threads were held back (on = 1) or released (0): while a program is frozen none of its threads is scheduled; sleeps and replies still complete underneath, and the program goes on where it was. `on` = 2 (only for a frozen program) moves its pages into the compressed store and returns how many went. Only a program the caller started can be named. A frozen program reads as state 11 in `SYSINFO`'s task page; a kill releases it first. Needs an `Admin` capability with `R_FREEZE` (bit 12); only programs started at run time, never the caller's own |
 | 58 | ROLE_IMAGE | admin slot (`R_KILL`), role, address, length → 0: the task of that driver role (or the console, 13) is built from this image from now on, until the next boot (`KILL_ROLE` then replaces the running one); never a storage role; only on a platform with `DEV_ROLE_IMAGES` (debugging builds), see `DESKTOP-INTERFACE.md` |
-| 54 | COPROC_START | id → 0 once coprocessor `id` runs (1 = the audio DSP of a phone, 2 = the GPU's zap shader); the audio service (role 20) and the display driver (role 12) may ask, the platform decides which id for whom: it loads the firmware it holds and has the secure monitor release it. `E_NOSYS` where the machine has none |
+| 54 | COPROC_START | id → 0 once coprocessor `id` runs (1 = the audio DSP of a phone, 2 = the GPU's zap shader); the audio service (role 20), the display driver (role 12), the modem service (role 25) and the camera service (role 28) may ask, the platform decides which id for whom: it loads the firmware it holds and has the secure monitor release it. `E_NOSYS` where the machine has none |
 | 53 | FENCE_POLL | fence slot (`R_RECV`) → the value |
 | 48 | IPC_REPLY_TO | token, w0..w2: answer a caller parked by `IPC_DEFER` (`E_NOREPLY` if it is gone or was not parked by this task) |
 | 21 | SYSINFO | page, arg → facts (pages 10, 11, 13, 14 and 21, which show what other tasks hold or do, answer `-1` unless the caller holds an `Admin` capability; pages 0..21 (21: traffic through endpoint `arg` since boot: synchronous calls in `x1`, all messages in `x2`, sends refused because the queue was full in `x3`, the number of endpoints in `x4`; 20: why the machine has no IOMMU, up to 32 bytes in `x1`..`x4`; 18: the number of file and network sessions, and of task slots; 19: the display's and the storage's names, 16 bytes each, NUL padded, in `x1`,`x2` and `x3`,`x4`): 0 memory, 1 tasks, 2 harness flags, 3 task table rows (`arg` = slot; `-5` past the last of the machine's task slots, 64 to 1024: one per MiB of RAM, or the fw_cfg file `opt/metallium/max-tasks`), 4 fuzz seed, 5 file sessions (page, generation, program, parent program or 0xFFFF), 6 network sessions, 7 pages held by a task's program, 8 the caller's own task id, 9 the caller's layout: heap start, stack top, whether randomisation is on, whether the CPU has hardware random numbers, 10 one capability slot of a task (`arg` = task \| slot << 16; any task): kind, object, rights, node; 11 who holds a capability to an object (`arg` = kind \| object << 8 \| window << 24, the object in 16 bits): bit masks of the tasks of one window (bit t is task `window * 64 + t`; all holders, may send / write, may receive / map), the creator or 0xFFFF, how many capabilities name it in all windows; 12 what the object is (`arg` as in 11): 16-byte name in `x1`,`x2`, size in pages or interrupt number, class, creator or 0xFFFF; 13 what revoking a capability would take with it (`arg` = task \| slot << 16 \| window << 24): how many other capabilities derive from it, the tasks of that window holding them (bit mask), how many capability nodes hang under it, 1 if it is the root capability of its object (`REVOKE_OF` refuses those); 14 what has been revoked from a task and can be given back (`arg` = task \| n << 16, oldest first): id, slot, kind, object, rights \| 1 << 16 if what it hung under is still there) |
@@ -70,11 +76,11 @@ task (`CAP_GRANT`) or to a program it starts (the spawn request).
 | 33 | WAKE_WORD | address, count → how many sleepers were woken (longest waiting first); `-5` if the address is not in RAM (a device mapping) |
 | 34 | CLOCK | op 0: monotonic nanoseconds since the machine started; op 1: wall-clock nanoseconds since 1970 (`-7` where the platform has no real-time clock: QEMU's PL031 has one) |
 | 35 | IRQ_RAISE | slot of an interrupt-line capability with the send right: wake whoever waits on it with `IRQ_WAIT` (or make its next wait return at once) |
-| 36 | QUOTA | op 0: the caller's program's memory limits → limit (pages it may hold: heap + contiguous), `x1` held, `x2` budget, `x3` budget handed down so far, `x4` programs it has (zombies included). Op 1, child, heap pages (1..=4096), budget pages: change a child's limits (see Memory limits) |
+| 36 | QUOTA | op 0: the caller's program's memory limits → limit (pages it may hold: heap + contiguous), `x1` held, `x2` budget, `x3` budget handed down so far, `x4` programs it has (zombies included). Op 1, child, heap pages (1..=16384), budget pages: change a child's limits (see Memory limits) |
 | 38 | SHM_INFO | memory capability slot (map right) → pages of the shared object it names, plus `1 << 32` if its creator has gone and `1 << 33` if the slot holds the creator's capability and no copy is held any more |
 | 39 | TASK_BASE | embryo's task id → the address its image area starts at: `0x8000_0000`, or a random page in `0x2_0000_0000..0x40_0000_0000` (about 26 bits of choice) if it was spawned with flags bit 3 (position-independent; the loader relocates the image to that base before `TASK_LOAD`) |
 | 37 | SHM_CREATE | pages (1..=16384) → slot of a new memory capability (map, write, grant) for fresh zeroed memory that can be shared with other programs (see Shared memory) |
-| 27 | EP_CREATE | factory capability slot → slot of a new endpoint capability (send+receive+grant); at most 4 per program, 16 in the system |
+| 27 | EP_CREATE | factory capability slot → slot of a new endpoint capability (send+receive+grant); at most 4 per program; the system's table grows with the number of task slots |
 
 ## Programs
 The kernel knows no executable format. `SPAWN` makes an embryo, the parent fills the image area (0x8000_0000 up to the
@@ -83,8 +89,8 @@ refused (`KILL` collects it). The loader (`libs/metallium-loader`, linked into e
 in `programs/src/lib.rs`) reads two image formats, recognised by their first bytes. It is ordinary user code, unit-tested and
 fuzzed on the host, and refuses what it cannot load with `-5`.
 
-**ELF** (`\x7fELF`): a statically linked 64-bit little-endian AArch64 executable (`ET_EXEC`, machine 183), at most
-4 MiB, at most 16 program headers. Every `PT_LOAD` segment must lie between 0x8000_0000 and 0x800F_0000. Segments may share a page (their permissions are united) but no page may be writable and
+**ELF** (`\x7fELF`): a statically linked 64-bit little-endian AArch64 executable (`ET_EXEC`, machine 183), the file at most
+8 MiB, at most 16 program headers. Every `PT_LOAD` segment of a fixed executable must lie between 0x8000_0000 and 0x800F_0000. Segments may share a page (their permissions are united) but no page may be writable and
 executable; `memsz > filesz` is zero-filled. `PT_INTERP` and `PT_DYNAMIC` of a fixed executable are refused. A position-independent executable (`ET_DYN` linked at 0, `-pie`) is also accepted: the loader spawns it with flags bit 3, reads the base from `TASK_BASE` and applies its `R_AARCH64_RELATIVE` relocations (any other relocation, `DT_NEEDED` or a PLT is refused);
 other header types are ignored. The entry point must be 4-byte aligned in executable memory. Anything a normal bare-metal
 toolchain produces with `-Ttext=0x80000000 -z max-page-size=4096` (or a linker script like `programs/link.ld`) qualifies.
@@ -98,11 +104,11 @@ multiples of 4096 — and 8 bytes of name), code from the first byte after it (t
 | offset | field |
 |---|---|
 | 0 | `u32` version = 2 (the loader fills it in) |
-| 4 | `u32` flags: 1 = file access (needs the spawn-with-files right) |
+| 4 | `u32` flags: 1 = file access (needs the spawn-with-files right), 2 = network (needs the network right), 4 = no fixed `MEM_MAP` addresses, 8 = position independent, 16 = camera (needs the camera right), 32 = audio playback, 64 = audio control (system volume), 128 = microphone (64 and 128 only from a spawner with the camera right), bits 8..11 = threads allowed; a device the machine lacks is dropped |
 | 8 | `u32` budget pages: what the program may hand down to programs of its own (0 = nothing, max 2^20) |
 | 12, 16 | reserved, zero (version 1 had the image here; non-zero is refused) |
 | 24 | `u32` class: 0 interactive, 1 background, 2 heavy |
-| 28 | `u32` heap pages (0 = 256, max 4096) |
+| 28 | `u32` heap pages (0 = 256, max 16384) |
 | 32 | `u64` argument → the program's `x1` |
 | 40, 48 | `u64` argument block address, length (≤ 1024) |
 | 56 | 8 bytes name (zero: the loader uses the image's; "elf" for ELF files) |
@@ -113,18 +119,18 @@ multiples of 4096 — and 8 bytes of name), code from the first byte after it (t
 15, delegated capabilities in slots 0–7. With file access: the VFS endpoint in slot 8, the session page (a memory
 capability) in slot 9. Heap: `HEAP_GROW`, window as above, limited by the heap quota in the request.
 
-**Capability slots of a program.** A table has 32 slots. Who fills which:
+**Capability slots of a program.** A table has 64 slots. Who fills which:
 
 | slots | filled by |
 |---|---|
 | 0–6 | the parent, through the request's delegation list. For a program the program manager runs: 0 the ability board, 1 the manager's program endpoint, 2 the display, 3 the control endpoint (shell clients), 4 the revoke capability (`admin`) or the notification board (shell clients), 5 the endpoint factory, 6 the spawn capability |
 | 7 | the console (standard streams), by convention, always: a parent that has one passes it here (`programs::process::Command` does) |
-| 8–11 | the kernel: the file session (endpoint, page) and the network session |
-| 12–14, 16–23 | the program's own new capabilities (`SHM_CREATE`, `EP_CREATE`, grants it receives with `dest` 0 go to the first free slot) |
+| 8–14, 16, 17 | the kernel, as the flags ask: 8–9 the file session (endpoint, page), 10–11 the network session, 12–13 the camera (endpoint, frame pool), 14 audio playback, 16 audio control, 17 the microphone |
 | 15 | the kernel: the console capability |
-| 24–31 | the parent, before the program's first instruction: a `CAP_GRANT` with a named slot into the embryo between `SPAWN` and `TASK_START` (`Command::give` does this for any slot past 7). For a program the program manager runs: 28 the resource bundle (`programs/src/resources.rs`); the others are free for later runtime services |
+| the other free ones | the program's own new capabilities (`SHM_CREATE`, `EP_CREATE`, grants it receives with `dest` 0 go to the first free slot) |
+| 24–31 | also the parent, before the program's first instruction: a `CAP_GRANT` with a named slot into the embryo between `SPAWN` and `TASK_START` (`Command::give` does this for any slot past 7). For a program the program manager runs: 28 the resource bundle (`programs/src/resources.rs`); the others are free for later runtime services |
 
-The request carries only eight delegations, so slots past 7 are filled by granting into the embryo: it never runs before `TASK_START`, so the program finds them in place as surely as the delegated ones, and if a grant fails the parent condemns the embryo instead of starting it (`metallium_loader::spawn_with`'s `before_start`). New capabilities of the program's own fill from the bottom, so they do not reach 24 in practice; a runtime service that needs a fixed slot takes one of 24–31 and is listed here.
+The request carries only eight delegations, so slots past 7 are filled by granting into the embryo: it never runs before `TASK_START`, so the program finds them in place as surely as the delegated ones, and if a grant fails the parent condemns the embryo instead of starting it (`metallium_loader::spawn_with`'s `before_start`). New capabilities of the program's own fill from the bottom; a runtime service that needs a fixed slot takes one of 24–31 and is listed here.
 
 **Argument block.** NUL-terminated strings: the command line (`argv[0]` is the program's name by convention), then an
 empty string, then environment variables `KEY=VALUE`. (So an empty argument cannot be passed.) The shell supplies `PWD`,
@@ -149,8 +155,8 @@ Every task has two limits: a **holding limit** (the heap quota: pages it may hol
 `heap + budget + 24` pages of budget (24 = stack and page tables), and every page loaded into it with `TASK_LOAD` one more;
 the cost is returned when the program dies, once. The kernel refuses a spawn that does not fit (`-8`, no memory), so a tree
 of programs can never hold more than the budget of its root, whatever any of them does. The boot-time tasks have fixed
-budgets (the conductor 30 000 pages, the others 8 192); a program starts with the budget its parent gave it, which is 0 by
-default. A program may have at most 8 programs at a time (64 for the boot-time tasks); zombies and unstarted embryos
+budgets (the conductor 30 000 pages, the others 24 576); a program starts with the budget its parent gave it, which is 0 by
+default. A program may have at most 32 programs at a time (64 for the boot-time tasks); zombies and unstarted embryos
 count, `-3` when it is reached. A parent changes a child's limits with `QUOTA` op 1: the change is charged to or
 refunded to its own budget, and refused (`-5`) below what the child holds or has handed down, or (`-8`) beyond the
 parent's budget. Allocation past a limit returns `-8` to the program that asked; nothing else is affected.
@@ -158,7 +164,7 @@ parent's budget. Allocation past a limit returns `-8` to the program that asked;
 ## Shared memory
 `SHM_CREATE(pages)` makes memory that programs share. It is not a privilege: the pages count against the creator's holding
 limit (like `MC_ALLOC`; `-8` over it) and the capability needs a free slot (`-3` when there is none, or no capability node or
-object-table entry; at most 192 such objects exist in the system, 32 per program). The memory is zeroed and made of single frames, so it never
+object-table entry; the system has 8 such objects per task slot, at least 192, and one program 32). The memory is zeroed and made of single frames, so it never
 needs a contiguous run, and it is pinned: it never moves or swaps, so every holder sees the same physical pages and
 `WAIT_WORD`/`WAKE_WORD` on its words wake across programs.
 
@@ -180,12 +186,12 @@ check what it maps) with bit 32 set when its creator is gone and bit 33 when `sl
 it is held any more: the creator can tell that its partners are gone.
 
 **Capability slots.** A new capability (`SHM_CREATE`, `CAP_GRANT`, `EP_CREATE`) goes to the first free slot of the table,
-except slot 15, which holds the console. There are 1024 capability nodes in the system (a node is one capability and the
+except slot 15, which holds the console. There are 8192 capability nodes in the system (a node is one capability and the
 copies derived from it).
 
 **Per-program limits on shared tables.** A program (its threads together) may hold at most 32 run-time memory objects
 (`SHM_CREATE`, `MC_ALLOC`), at most 192 capability nodes it made for itself (its own memory and endpoints, its threads' copies, what it
-gives the programs it starts), and at most 4 run-time endpoints; with all its threads it may have at most 4 of the 8 messages queued at one endpoint (`IPC_SEND` answers `-3` beyond that) and may hold 5 of the file-system and 5 of the network sessions (a quarter of the task slots each, 8 to 255; SYSINFO 18 gives the number) for the programs it starts (`SPAWN` answers `E_FULL`). Programs also never take the last 16 object-table entries, the last 48
+gives the programs it starts), and at most 4 run-time endpoints; with all its threads it may have at most 4 of the 8 messages queued at one endpoint (`IPC_SEND` answers `-3` beyond that) and may hold 32 of the file-system and 32 of the network sessions (the machine has a quarter of the task slots of each, 8 to 255; SYSINFO 18 gives the number) for the programs it starts (`SPAWN` answers `E_FULL`). Programs also never take the last 16 object-table entries, the last 48
 capability nodes or the last 4 endpoints: those stay for boot-time services. Over a limit the call fails as if the table were full
 (`-3`, `E_FULL` or `E_NOMEM` as before). What a thread creates is its own: it goes when the thread ends, so a program that wants memory or
 endpoints to outlive its threads makes them in the first thread.

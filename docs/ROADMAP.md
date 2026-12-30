@@ -3,7 +3,8 @@
 This is the plan the project started from, kept as it was written (2026-11). Parts of it have since been built, and they live in separate
 repositories: the desktop is [Metallium-window-service](https://github.com/MetalliumOS/Metallium-window-service) (it replaced the earlier Metro shell,
 Eclipse-shell and Eclipse-ui, which are retired), drawing is [Metallium-graphics](https://github.com/MetalliumOS/Metallium-graphics), and the lock/login screen is the window
-service's own (a separate greeter, Metallium-greeter, did it until 2026-12-19, and is gone). The rest is still a plan.
+service's own (a separate greeter, Metallium-greeter, did it until 2026-12-19, and is gone). Since then a start screen with tiles, an app toolkit, a Settings app,
+permission prompts and a phone port (the OnePlus 6T) have been built too; for what exists now see the [README](../README.md).
 
 ## Where this is going
 

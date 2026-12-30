@@ -1,16 +1,16 @@
 # MetalliumOS: kernel and user space in detail
 
 This is the detailed reference that used to be the README: what the kernel and its user space contain, how each part works, and what is tested
-and what is not. It was written as of 2026-11-23, section by section, as the parts were built. For an overview start at the [README](../README.md);
+and what is not. It was written section by section, as the parts were built (the measurements are of their time). For an overview start at the [README](../README.md);
 for how to build and test see [DEVELOPMENT.md](../DEVELOPMENT.md).
 
-A Rust `no_std` AArch64 microkernel that boots on QEMU `virt` (1-4 cores), with userspace tasks, a
+A Rust `no_std` AArch64 microkernel that boots on QEMU `virt` (up to 32 cores) and, through its board port, on the OnePlus 6T, with userspace tasks, a
 capability/IPC syscall ABI with async rings, fault-isolated restartable driver and filesystem
 servers, a VFS, and host-tested storage / memory libraries. Licensed Apache-2.0 OR MIT.
 
     make run          # boot in QEMU (needs qemu-system-aarch64, rustup target
                       #   aarch64-unknown-none-softfloat, aarch64-linux-gnu-objcopy)
-    make run SMP=2    # choose the core count (1-4)
+    make run SMP=2    # choose the core count (default 4)
     make run-window   # same boot in a QEMU window (the display shows the virtio-gpu test card)
     make test         # host unit tests, real-mkfs.erofs cross-checks, QEMU integration test on 4 CPUs and on 1
     make chaos        # kill services at random while a workload runs (CHAOS_SEED=n picks the sequence)
@@ -27,7 +27,10 @@ ported from Linux and U-Boot, is a separate GPL-2.0-only repository: [MetalliumO
 |---|---|
 | `kernel/` | boot, MMU, frame allocator, device-tree reader, GICv2/GICv3 + timer, SMP (up to 32 cores), scheduler, capabilities, IPC, async rings, syscalls, PCIe enumeration, SMMUv3 IOMMU |
 | `user/` | one userspace image, role chosen at start: test conductor, IPC service, crashy demo driver, CPU-hog worker, virtio-blk driver, virtio-gpu display driver, virtio-input keyboard driver, screen task + shell, EROFS server, LFS server, VFS server, `prog`; per-task heap, ring library |
-| `tools/` | host tools: EROFS image builder (fallback), disk assembler (uses `mkfs.erofs` when present), post-run disk checker |
+| `programs/` | the program SDK (`metallium-programs`), the program manager, the session service and test programs |
+| `tools/` | host tools: EROFS image builder (fallback), disk assembler (uses `mkfs.erofs` when present), package builder, post-run disk checker |
+| `libs/metallium-crypt`, `metallium-aead`, `metallium-rand` | the encrypted volume's format, ChaCha20-Poly1305, the kernel's random generator |
+| `libs/metallium-loader`, `metallium-edit` | the ELF / flat image loader, the terminal's text editor |
 | `libs/metallium-lz4` | LZ4 block compress/decompress (interop-checked against the `lz4` CLI) |
 | `libs/metallium-zram` | compressed page store with compaction; LZ4 or Zstandard pages; used by the kernel at boot |
 | `libs/metallium-zstd` | Zstandard (RFC 8878), from the spec: a frame decoder (bounds-checked, verifies the XXH64 checksum), an allocation-free *compressor*, and an allocation-free decoder for the compressor's output (the kernel has no heap) |
@@ -49,7 +52,7 @@ ported from Linux and U-Boot, is a separate GPL-2.0-only repository: [MetalliumO
 x0 = id, x1..x5 = args; x0 = result (negative = error); extra results in x1..x5.
 `IPC_SEND=1 IPC_RECV=2 IPC_CALL=3 MEM_MAP=4 CAP_GRANT=5 CAP_REVOKE=6 YIELD=7`, plus additions:
 `IPC_REPLY=8 LOG=9 SLEEP=10 EXIT=11 TICKS=12 IRQ_WAIT=13 CAP_INFO=14 HEAP_GROW=15 RING_SETUP=16 RING_ENTER=17`,
-`MEMCTL=18 HEAP_RELEASE=19 NCPUS=20 SYSINFO=21` (CPU id, RAM, IOMMU and task counts, harness flags).
+`MEMCTL=18 HEAP_RELEASE=19 NCPUS=20 SYSINFO=21` (CPU id, RAM, IOMMU and task counts, harness flags). The calls go on past 21; `docs/ABI.md` lists them all.
 
 ## Async rings
 `RING_SETUP` maps one page per task holding a submission ring and a completion ring (32 entries
@@ -78,7 +81,7 @@ hammers the pages being moved from another core (faults that raced with a move a
 retried), verifies every page afterwards, then repeats with synchronous compaction.
 
 ## Task slots
-The number of task slots is chosen at boot (`task::tasks_for`): one per MiB of RAM, between 64 and 1024, or what the fw_cfg file `opt/metallium/max-tasks` says. All per-task state (task records, saved registers, scheduler slots, spawn bookkeeping) is carved out of RAM at that size (`kernel/src/table.rs`), and so are the endpoint table (the 22 boot-time endpoints and `MAX_OWNED_EPS` = 4 for every task slot: 4118 at 1024 slots) and the memory-object table (64 boot-time entries and 8 for every slot, at least 192). The capability node pool holds 8192 nodes. Endpoint and object ids are 16 bits. `make scale` starts programs until all 997 free slots of a 1024-slot table are used (each holding 4 endpoints and 2 shared-memory objects), ends them together and checks that every frame, node and slot comes back.
+The number of task slots is chosen at boot (`task::tasks_for`): one per MiB of RAM, between 64 and 1024, or what the fw_cfg file `opt/metallium/max-tasks` says. All per-task state (task records, saved registers, scheduler slots, spawn bookkeeping) is carved out of RAM at that size (`kernel/src/table.rs`), and so are the endpoint table (the fixed boot-time endpoints, `EP_FIRST_DYNAMIC` = 39 of them, and `MAX_OWNED_EPS` = 4 for every task slot, at most 4400) and the memory-object table (the fixed boot and platform objects, and 8 for every slot, at least 192). The capability node pool holds 8192 nodes. Endpoint and object ids are 16 bits. `make scale` starts programs until all free slots of a 1024-slot table are used (each holding 4 endpoints and 2 shared-memory objects), ends them together and checks that every frame, node and slot comes back.
 
 ## Scheduling, SMP and locking
 Cores come up through PSCI `CPU_ON` (up to 32; how many, and their MPIDRs, come from the device tree), each with its own stack (made from RAM, with an unmapped guard below it), MMU setup and timer. There is
@@ -182,7 +185,7 @@ contention (the locks barely wait); it is likely QEMU's own multi-core emulation
 separated from the kernel.
 
 ## Programs: SPAWN, WAIT, KILL
-The task table is no longer fixed at boot. Slots 0-24 hold the boot-time services; slots 25-63 are for *programs* and their threads,
+The task table is sized at boot (see *Task slots*). The first 28 slots are for the boot-time services; the rest are for *programs* and their threads,
 created at run time with a `Spawn` capability (right `R_SPAWN`; the conductor holds it, and may pass it on with the
 grant right, so programs can start programs). **The kernel knows no executable format.** `SPAWN` makes an *embryo* — a
 task with a 64 KiB stack, its arguments and its capabilities but no code — `TASK_LOAD` puts fresh pages with chosen
@@ -192,9 +195,9 @@ host): the flat format of `programs/link.ld` (a 32-byte header with magic, size 
 an 8-byte name, then code) and static ELF files. The program starts at EL0 with `x1` = a 64-bit argument and `x2` = its
 parent. A program
 holds the console and exactly the capabilities its parent chose to delegate (up to eight, by slot, only those the
-parent holds with the grant right; the grant right itself is not passed on) and a heap quota the parent sets (at most
-4096 pages). Memory limits are hierarchical: a program also gets a *budget* of pages it may hand down, a spawn costs the
-parent `heap + budget + 24` pages (plus one per loaded image page) until the child is gone, a program may have at most 8
+parent holds with the grant right) and a heap quota the parent sets (at most
+16384 pages). Memory limits are hierarchical: a program also gets a *budget* of pages it may hand down, a spawn costs the
+parent `heap + budget + 24` pages (plus one per loaded image page) until the child is gone, a program may have at most 32
 programs at a time, contiguous allocations count against the same limit as the heap, and a parent can resize a child
 (`QUOTA`). So a tree of programs cannot hold more than its root's budget, whatever it does (see `docs/ABI.md`).
 
@@ -205,13 +208,12 @@ and their slots freed as they die, so nothing is left that nobody could collect;
 by the same code that reclaims a crashed service. `programs/` holds a few programs (`hello`, `crash`, `sleeper`, `ping`,
 `mem`, `burn`, `spawner`), built by `make programs` and packed into the system image under `/bin`; `make quick-programs`
 runs just their tests (a program's exit code, a fault, kill and zombies, delegation and its refusal, the heap limit,
-programs starting programs, running out of slots, malformed images, eight programs at once, and 300 start-run-collect
-cycles after which every frame, capability node and slot is back: about 0.5 ms each under QEMU). The run-state bitmasks
-of the scheduler are 64 bits wide now (it was 32 tasks).
+programs starting programs, running out of slots, malformed images, many programs at once, and 300 start-run-collect
+cycles after which every frame, capability node and slot is back: about 0.5 ms each under QEMU).
 
 Programs can also **serve**: `EP_CREATE` (with a `Factory` capability) makes an endpoint at run time, owned by the
 capability it returns; the creator delegates a receive copy to a server program and send-only copies to clients, and
-revoking or destroying it wakes whoever waits on it (sixteen exist at most, four per task). With `file access` in the
+revoking or destroying it wakes whoever waits on it (four per program). With `file access` in the
 spawn request a program gets a VFS session (one page per program slot, a quarter as many as task slots, 8 to 255; the VFS server asks the kernel which page belongs to a
 sender, and starts a new program in a reused slot with no open files). The request block (`SPAWN` takes the address of a
 96-byte structure) also carries the argument block (NUL-separated strings copied onto the child's stack) and
@@ -236,7 +238,7 @@ tasks 500 times through one word, time out waits, crash and kill programs whose 
 through the shared session, start 150 threads in a row and check that every frame and capability node comes back.
 
 ## The std-like layer
-`programs/src/` (the library `metallium_programs`) is what a MetalliumOS program links: a native API shaped like Rust's `std` where that
+(Rust's own `std` also runs, through the port in Metallium-std.) `programs/src/` (the library `metallium_programs`) is what a MetalliumOS program links: a native API shaped like Rust's `std` where that
 fits. `heap` is the allocator (a coalescing free list over `HEAP_GROW`), so `Vec`, `String`, `Box`,
 `BTreeMap` and `Arc` work; `io` has `Read`/`Write`, `stdin`/`stdout`/`stderr` (standard error is its own operation on the
 console endpoint) and `print!`/`println!`/`eprintln!`; `fs` has `File`, `OpenOptions`, `read`/`write`, `metadata`,
@@ -334,7 +336,7 @@ a Python binary 59% vs 60%, libc 55% vs 57%), because a page is too small for wh
 tables reused across blocks (no cross-block state: each page is its own frame), dictionaries.
 
 ### Swap: compressed RAM, in the kernel (`kernel/src/swap.rs`)
-The ZRAM store is the kernel's swap device. Cold private user pages are compressed (Zstandard, a 2 MiB pool)
+The ZRAM store is the kernel's swap device. Cold private user pages are compressed (Zstandard, a pool whose size the platform sets: 2 MiB on QEMU)
 and their frames freed; the next touch decompresses them back. Mechanism in the kernel, policy in userspace:
 * **Which pages.** A clock algorithm on the MMU's access flag: pages are mapped young; a pass clears the flag
   of every young page it meets (and flushes the TLBs, so the next touch faults), and evicts a page whose flag
@@ -417,7 +419,7 @@ logging is switched off).
 The data layer's directory table is format `VFS3` (several blocks, 1024 entries, 127-byte paths); a `VFS2` table (one block, 51 entries) is still read and the next commit
 writes the new layout (`make table-test`); a table older than `VFS2` is not read, so such a `/data` partition starts out empty. The `prog` task holds only a VFS capability.
 
-Disk layout (`tools/mkdisk.py`; `EROFS_OPTS` picks the compression, default ZSTD + 16 KiB clusters): sector 0 magic, 1024..3071 EROFS image, 4096..16383 LFS store.
+Disk layout (`tools/mkdisk.py`; `EROFS_OPTS` picks the compression, default ZSTD + 16 KiB clusters): sector 0 magic and, at byte 48, the data partition's first sector; from sector 1024 the EROFS system partition, as big as its image (whole MiB, at least 8); then the LFS store, to the end of the disk.
 Servers pass bulk data through shared pages; each block-driver client has its own DMA buffer, chosen by
 the kernel-supplied sender id. Servers retry block I/O when the driver restarts.
 
@@ -447,7 +449,7 @@ Three PCIe devices sit behind the SMMU, each with its own driver task and its ow
 device, a **virtio-gpu** (2D) and a **virtio-input keyboard**. The shared virtio-PCI transport is
 `user/src/virtio.rs`.
 
-*Display.* The kernel allocates a 640x480 framebuffer (300 contiguous pages). The display driver
+*Display.* The kernel allocates the framebuffer (contiguous pages; QEMU's screen is 1024x768 unless `SCREEN=` says otherwise). The display driver
 (`user/src/gpu.rs`) holds it plus its queue and command pages; the SMMU limits the device to exactly those
 pages. The *screen task* (`user/src/info.rs`) also maps the framebuffer and draws into it; the driver
 only turns "present this rectangle" requests into `TRANSFER_TO_HOST_2D` + `RESOURCE_FLUSH`.
@@ -469,8 +471,8 @@ with key repeat (the device does not do it). The controller's interrupt wakes a 
 input device; `make usb-test`, `usb-test-hub`, `usb-test-many` and `usb-test-noncoherent` drive it through QEMU's monitor. Not done: SuperSpeed hubs and hubs
 with one transaction translator per port.
 
-*Console and shell.* The screen task draws a scrolling text console (`user/src/console.rs`: 52x20
-cells of a hand-drawn 5x9 font, a banner, a status bar with live uptime and RAM) and runs a shell on it
+*Console and shell.* The screen task draws a scrolling text console (`user/src/console.rs`: 80x28
+cells, a banner, a status bar with live uptime and RAM) and runs a shell on it
 (`user/src/shell.rs`). The shell is an ordinary VFS client (task id 20 has its own shared page in the
 VFS server); beyond its screen it holds three capabilities: the keyboard driver, one VFS endpoint and
 that page. What you see after boot:
@@ -498,8 +500,8 @@ A line is `cmd args | cmd args ... [> file | >> file]`, words may be quoted, and
 text, not regular expressions). `>` / `>>` write files on `/data` (`/system` is read-only and says so).
 `ps` lists the kernel's task table (state, restarts). Keys: **Tab** completes command names, files and
 directories (and lists the choices when there are several), Up/Down history, Backspace, Ctrl-L clears,
-Ctrl-C cancels. `make run-window` opens a QEMU window with the terminal centred on a plain backdrop (`user/src/screen.rs`); click into the window to give it the keyboard
-(Ctrl-Alt-G releases it). That session skips the tests and starts the program manager. Output is upper/lower case as typed; there is no mouse support.
+Ctrl-C cancels. (More commands since: `edit`/`nano`, `prog`, `play`, `download`, `logout`; `help` lists them.) `make run-window` opens a QEMU window with the terminal centred on a plain backdrop (`user/src/screen.rs`); click into the window to give it the keyboard
+(Ctrl-Alt-G releases it). That session skips the tests and starts the program manager. Output is upper/lower case as typed; the terminal has no mouse support.
 
 *How it is tested.* The display driver's test card, and its restart after the IOMMU kills it, are checked from the guest's log by `make qemu-test` and `make qemu-test-noncoherent`. The screen itself is not read back from outside.
 
@@ -534,15 +536,12 @@ real `mkfs.erofs` output (plain, LZ4, LZ4HC, ZSTD, legacy-index, 1 KiB blocks, b
 clusters: 172 files byte-for-byte in each), a ZSTD decoder checked against the reference `zstd` encoder
 (192 frames, levels 1-19, plus 30,000 corrupted frames that must not panic), LZ4, ZRAM.
 
-Not implemented (despite the original spec): a window system, compositor or GUI (the kernel is meant to be paired with a separate window manager or desktop environment), a mouse, a GPU beyond one 2D
-scanout (no 3D, cursor, resize or multiple outputs), shell features beyond line editing (no pipes,
-scripts, job control or tab completion); real SoC/mobile drivers; ARM CCA/RME realms (driver
-isolation here is plain EL0 + MMU); an IOMMU for devices other than the block device (only virtio-blk, virtio-gpu and the keyboard are
-behind the SMMU; the SMMU is driven with polling command completion, wired interrupts and stage 2
-only, with no ATS/PRI/MSI);
+Not implemented: a window system in this tree (the desktop is Metallium-window-service), 3D or multiple outputs in the QEMU display driver (the phone's driver
+has a 3D pipeline, in its board port), shell scripts and job control; drivers for real hardware in this tree (they are in board ports); ARM CCA/RME realms
+(driver isolation here is plain EL0 + IOMMU); the SMMU is driven with polling command completion, wired interrupts and stage 2 only, with no ATS/PRI/MSI;
 Filesystem semantics beyond the basics
 (no permissions, timestamps, hard links, mmap; `/data` holds at most 1024 files and directories, paths
-under 128 bytes, 4 KiB per IPC round trip); EROFS tail-packing, fragments/packed inodes, MicroLZMA and
+under 128 bytes); EROFS tail-packing, fragments/packed inodes, MicroLZMA and
 DEFLATE and ZSTD dictionaries -- such images are rejected, never
 misread; a
 secure/verified boot.
