@@ -54,6 +54,7 @@ On top of the volume's layer, a **user's files have a layer of their own**, seal
   (`proto::volume`) are for the session service (the holder of the store's endpoint). A locked domain's blocks cannot be read or written: file calls get `LOCKED` (an I/O error to the VFS).
 * **Login is unlocking.** `sessiond` has no password hash: a login is `LFS_DOMAIN_UNLOCK`, a logout kills the session and sends `LFS_DOMAIN_LOCK`. A forgotten passphrase: the recovery key
   unlocks the domain, and a new passphrase replaces the old one (`RESET`, then `SETPASS`).
+* **Deleting an account** (`sessiond`'s `REMOVE`, with the passphrase of whoever asks): the home is erased, then the domain (`LFS_DOMAIN_REMOVE`: its key is forgotten and its header block deleted) and the account's lines. It is written down first (`/data/accounts-remove`), so one cut short is finished at the next start.
 * **What this protects.** The files of a user who is not logged in are unreadable to everyone, the administrator, the session service and the VFS included, and on a copied disk even with the
   machine's secret. While a user is logged in, her files are protected from other sessions by the VFS's confinement, as before.
 * **What it does not.** The directory table is the system's (names, sizes and kinds of everyone's files are visible to the system and the administrator; contents are not); an unlocked

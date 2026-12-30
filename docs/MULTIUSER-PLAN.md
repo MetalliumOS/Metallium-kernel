@@ -114,6 +114,7 @@ recovery key replaces a forgotten passphrase, and `make session-test` checks fro
 the first account (no recovery key shown: that is to be in a Settings app, with recovery), asks for a locked volume's passphrase and says when the volume is damaged; there
 is no other login screen behind it. The session service runs only in an image with a desktop; without one the console starts with no login. `make login-test DESKTOP=...`
 replaces `make greeter-test`. The entries above are kept as they were written.
+**Accounts (2026-12-30):** roles in `/data/accounts` are 1 administrator, 0 user, 2 child. The first account (uid 1) is always the administrator and cannot be removed. A child creates and removes no accounts. `REMOVE` deletes the sender's own account (and restarts the machine), or, asked by an administrator, another account named in `BEGIN`. `make session-test` covers these; run it with `DATA_MIB=64` (the default 5.5 MiB data disk fills up first; its two home-quota checks fail as of this date).
 
 Not built yet: the real session payload (a desktop and a program manager per session: phase 3), the greeter's login screen and the first-boot setup (recovery keys), per-user encryption
-(phase 2), the tty switch, roles beyond the administrator, per-user byte quotas, removing an account.
+(phase 2), the tty switch, roles beyond the administrator, per-user byte quotas, removing an account. (Child accounts and removing an account: built 2026-12-30, below.)
