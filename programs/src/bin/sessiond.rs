@@ -32,7 +32,7 @@ use metallium_programs::*;
 //   ACTIVE w0 = 5 -> [OK | session id << 8 | the session's program manager task << 24 | the parent's slot for its control endpoint << 40 (both 0 in test mode; the slot is in the *parent's* table: the conductor passes it on), w1 w2 = the user name (16 bytes, NUL padded)] of the newest live session, or [E_BAD, 0, 0] if there is none: the screen task asks it
 //   FROM   w0 = 6, w1 = a task id -> as ACTIVE, for the session that task logged in (the login screen of a tty: the conductor hands that tty's console the session's manager), or [E_BAD, 0, 0]
 //   LAST   w0 = 7 -> [OK, w1 w2 = the user name (16 bytes, NUL padded)] of whoever logged in last (kept across restarts in /data/lastuser), or [E_BAD, 0, 0]: a login screen may fill in the user name with it
-//   LOOK   w0 = 8 | look << 8 -> [OK, 0, 0]: the look (accent, theme, text size, high contrast in one word: eclipse-proto `setting::pack_look`) of the session the
+//   LOOK   w0 = 8 | look << 8 -> [OK, 0, 0]: the look (accent, theme, text size, high contrast, packed in one word; older than `THEME_SET`) of the session the
 //          sender logged in (a tty's screen task: its desktop sends it when the user changes it), or [E_BAD, 0, 0] if the sender has no session. Kept in /data/looks
 //          (`name word` a line), outside the user's sealed files on purpose: the login screen is drawn with it before anyone has logged in. Nothing else is kept there.
 //   LOOK_OF w0 = 9, w1 w2 = a user name -> [OK, look, 0], or [E_BAD, 0, 0] if that user never sent one: a login screen may draw itself with the last user's look

@@ -1,6 +1,6 @@
 # Drivers and their stacks in HarmonyOS NEXT (HongMeng), and what fits MetalliumOS (study, 2026-12-09)
 
-Status: **study only**, as written on 2026-12-09. Nothing here is a decision; what was built afterwards is in `docs/DRIVER-PLAN.md`.
+Status: **study only** (2026-12-09). The facts about HarmonyOS NEXT are as found then; what was built here is in `docs/DRIVER-PLAN.md`.
 
 Scope: HarmonyOS NEXT, Huawei's Linux-free system on the HongMeng kernel. **OpenHarmony is deliberately left out.** It is a different system: a
 framework that runs on Linux or LiteOS, and nothing in it says how NEXT's kernel handles drivers.
@@ -185,87 +185,31 @@ The best-documented stack:
 
 ## 4. Against MetalliumOS
 
-| Topic | HarmonyOS NEXT | MetalliumOS today |
+What was taken from this study is described in `docs/DRIVER-PLAN.md`; this table is the comparison as the system is now.
+
+| Topic | HarmonyOS NEXT | MetalliumOS |
 |---|---|---|
-| Where drivers come from | 700+ unmodified Linux drivers in user-space containers | Our own Rust drivers (`blk`, `gpu`, `kbd`, `netdrv`, xHCI, audio) |
-| Isolation of a driver | User-space LDC; critical ones in separate LDCs | Each driver its own task, with only its device's capabilities (`kernel/src/devices.rs` grants) |
-| Fast data paths | Twin drivers, data path native in kernel space | All in user space; network on a shared ring (`netring`) with `IRQ_RAISE` wake-ups; block over IPC |
+| Where drivers come from | 700+ unmodified Linux drivers in user-space containers | Our own Rust drivers (in this tree for QEMU, in a board's overlay for hardware) |
+| Isolation of a driver | User-space LDC; critical ones in separate LDCs | Each driver its own task, with only its device's capabilities |
+| Fast data paths | Twin drivers, data path native in kernel space | All in user space: shared rings for block and network |
 | DMA | SMMU; its driver isolated | IOMMU stream per driver, limited to the registry's DMA objects; a fault condemns the driver |
-| Reaching a driver | `ioctl` on a `/dev` node → file-system service → container | Per-class protocols (`metallium-driver-rt` `proto::{blk,gpu,input,net}`) over endpoints and shared pages |
-| Restart | Micro-reboot of stateless drivers (TEE), watchdogs | Kernel restarts boot drivers; planned `drvmgr` restarts package drivers, then falls back to the embedded copy |
+| Reaching a driver | `ioctl` on a `/dev` node, through the file-system service to the container | Per-class protocols (`metallium-driver-rt` `proto`) over endpoints and shared pages |
+| Restart | Micro-reboot of stateless drivers (TEE), watchdogs | Kernel restarts boot drivers; a restarted block driver redoes what was in flight |
 | Services in kernel space | Process, memory, file system, native drivers (IC1) | None: only the kernel is privileged |
 | IPC | Synchronous RPC by migration; charged to the root caller; reserved pool for out-of-memory | `IPC_CALL`/`IPC_SEND`, rings, shared session pages; charged to the service |
-| Network stack | Own user-mode service, not Linux's | `netd`, own user-space service, fed by `netdrv` |
-| GPU / Vulkan | Reused Linux GPU driver; GLES and Vulkan; buffers with fences and vsync | virtio-gpu 2D, one scanout, shared framebuffer, software composition in Eclipse; no GL or Vulkan |
+| Network stack | Own user-mode service, not Linux's | `netd`, own user-space service, fed by the network driver |
 
-## 5. What to take, and what not
+## 5. What not to take
 
-**Not this: the Linux driver container.** It is NEXT's central driver idea, and it is ruled out here:
-- It runs GPL-2.0 Linux code inside the system. The project rule is no GPL-derived code, and clean-room only. Huawei itself keeps the container in
-  user space partly to avoid "license contamination".
-- Even kept in a separate repository (as the board's GPL drivers are), it means maintaining a Linux tree and a C toolchain.
+**The Linux driver container.** It is NEXT's central driver idea, and it is ruled out here: it runs GPL-2.0 Linux code inside the system, and the project rule is no
+GPL-derived code. Even in a separate repository it would mean maintaining a Linux tree and a C toolchain. So every driver here is our own.
 
-So every driver here is our own. The aim is a small set done well, plus a structure that makes each new one cheap and safe.
+**Services in kernel space (IC1).** That needs per-service hardware domains (watchpoints, pointer authentication, a secure monitor), a large and risky kernel project,
+done to save half of an IPC.
 
-**Not this either: services in kernel space (IC1).** That needs per-service hardware domains (watchpoints, pointer authentication, a secure monitor),
-a large and risky kernel project, done to save half of an IPC. Measure first (item 2).
+## 6. Ideas still open
 
-**Worth taking, in order of value for the effort:**
-
-1. **Split control and data paths, in user space.** Keep set-up, reset, power and errors in the driver's slow path. Put the data path on a ring in
-   shared memory with interrupt wake-ups, instead of an IPC per request.
-
-   The network path already works this way. **Block is the candidate**, exactly as UFS was for Huawei: `blk.rs` → storage → VFS is IPC per request
-   today. Huawei's own numbers say this split alone went from 40% to 100% of Linux.
-2. **Measure IPC frequency before making IPC faster.** Their main finding: the cost is the *number* of calls and state kept twice, more than the cost
-   of one call. Add a per-endpoint call counter (in `SYSINFO` or `fetch`) and read it during a desktop session and a program start.
-3. **Merging coupled services as a build option.** NEXT merges the file system and memory manager on phones only, and keeps them separate elsewhere.
-   Our candidates are storage + VFS and `netdrv` + `netd`. Do it only where item 2 shows the traffic, and keep the separate build for tests and for
-   builds that put security first.
-4. **Charge work to the caller.** NEXT charges time, energy and memory to the program at the root of a call chain. Ours charges the service, so a
-   program that hammers the VFS hides behind it. Matters as soon as programs compete.
-5. **A reserved path when memory runs out.** They found that the call to the memory manager made out of memory also fails, and keep a reserved pool
-   for it. Worth a chaos or fuzz case against our pager (`kernel/src/pager.rs`).
-6. **Spread the risk and restart stateless drivers quickly.** NEXT has separate containers for critical drivers and micro-reboots of stateless ones.
-   We already have one task per driver and kernel restarts. What to add: timing of how fast each driver is back, and a list of which drivers are
-   stateless and so safe to restart blind.
-7. **Large-scale compatibility testing over specifications** (their lesson). For us, that means growing the QEMU checks and the fuzzer with every
-   driver, which is already the habit.
-
-## 6. A graphics path toward Vulkan, given the above
-
-What NEXT has, and we would need in some form:
-
-| Layer | Role |
-|---|---|
-| GPU kernel driver | Contexts, buffer objects, command submission, fences |
-| Shareable buffers | GPU memory shared between processes |
-| Frame pacing | Fences and vsync |
-| User-space driver | Gives programs Vulkan and GLES |
-
-In order:
-
-1. **Buffers with fences and vsync, still in software.** Programs draw into buffers they hand to Eclipse with a "finished" fence. Eclipse composes and
-   presents on a vsync tick. Eclipse's window buffers are most of this already; the fence and a queue of more than one buffer are missing.
-2. **GPU commands in QEMU.** virtio-gpu's 3D mode passes GL (virgl) or Vulkan (Venus) commands to the host's GPU. Our driver would need contexts,
-   resources, command submission and fences. Programs would need Mesa's virgl or Venus user-space driver, which is MIT-licensed, ported to our ABI.
-   That is many weeks.
-3. **Vulkan without a GPU.** A software Vulkan (Mesa's lavapipe, MIT, needs LLVM) or a smaller CPU renderer of our own behind a Vulkan-like API.
-4. **The board's Mali GPU.** The kernel driver available is GPL, so it would belong in the board's GPL repository, if anywhere.
-
-## 7. Networking, given the above
-
-Our shape already matches NEXT's: our own stack in a user-space service, separate from the NIC driver, joined by a ring. Their speed came from a
-"simplified handling procedure", not a faster IPC. The next step is the measurement in §5 item 2 on `netd` ↔ `netdrv`, then trimming the per-packet
-path. Wi-Fi would be a large driver-and-protocol project; nothing on QEMU `virt` needs it.
-
-## 8. Decisions this would need (not taken)
-
-1. Is a GPL Linux driver container ever acceptable, even in a separate repository? The recommendation is **no**.
-2. Which first:
-   - performance: the IPC counter, then the block data path on a ring; or
-   - graphics: buffers, fences and vsync.
-3. Is accelerated graphics in QEMU (virtio-gpu 3D plus a Mesa port) a goal, given its size?
-4. Should the restart work (stateless list, restart timing) go into the `drvmgr` plan (`docs/DRIVER-PACKAGES.md` 3b-iii) before it is built?
-
-The plan that follows from this study: `docs/DRIVER-PLAN.md`.
+* **Charge work to the caller.** NEXT charges time, energy and memory to the program at the root of a call chain; here the service is charged, so a program that
+  hammers the VFS hides behind it.
+* **A reserved path when memory runs out.** They found that the call to the memory manager made out of memory also fails. Worth a chaos or fuzz case against the pager.
+* **Restart timing**, and a list of which drivers are stateless and so safe to restart blind.

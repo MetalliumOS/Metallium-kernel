@@ -313,7 +313,7 @@ impl<T> Global<T> {
     /// Plain, unchecked access for the one place that runs before the MMU is on (`mmu::init`).
     ///
     /// With the MMU off every data access is Device memory, and atomic read-modify-write (what the checked `get` does) on Device
-    /// memory faults on real hardware (the RK3566 gives a data abort, DFSC 0x35) although QEMU allows it.
+    /// memory faults on real hardware (a data abort, DFSC 0x35) although QEMU allows it.
     ///
     /// # Safety
     /// Only the boot core runs (no other core is started yet), and no other reference to the value exists or is made while the

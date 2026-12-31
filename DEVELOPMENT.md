@@ -15,6 +15,8 @@ Clone the repositories side by side in one folder, because the Cargo manifests r
     Metallium-std/                   Rust's std for programs (optional: its programs are left out without its toolchain)
     Indigo-browser/                  the browser (optional: put into a desktop image when present)
 
+A board overlay is built from its own repository, next to these, and may need the stack repositories (Metallium-audio, -camera, -input, -qcom).
+
 You need:
 
 - `qemu-system-aarch64`;
@@ -68,8 +70,8 @@ Library tests also run under Miri. The long ones run reduced there (`cfg!(miri)`
   code from, Linux or other copyleft sources, and say where each new component comes from in [PROVENANCE.md](PROVENANCE.md). GPL tools may be used
   as black-box test oracles only (`mkfs.erofs`, `zstd`, QEMU itself).
 - **A program is a `.map` package** run by the program manager; an **app** is a program with windows.
-- **Board code stays out of this tree.** The board port holds drivers only. Changes to the general tree that the board needs are logged in
-  [docs/BOARD-SYNC.md](docs/BOARD-SYNC.md).
+- **Board code stays out of this tree.** A board's overlay holds its drivers and platform code only; what it has to supply is in
+  [docs/BOARD-SYNC.md](docs/BOARD-SYNC.md). A change to the general tree that changes that contract updates the document.
 - **Small commits,** each with its tests. The kernel's `unsafe` stays in the framework modules ([docs/KERNEL.md](docs/KERNEL.md)).
 - **Test what you break on purpose.** Each security fix gets a regression test that is checked to fail when the bug is put back.
 
@@ -79,8 +81,8 @@ Library tests also run under Miri. The long ones run reduced there (`cfg!(miri)`
   18077 and 7002, so look for leftovers first.
 - **When waiting for a make to end, match it exactly** (`pgrep -x make`). `pgrep -f "make qemu-test"` matches its own shell command line and
   never ends.
-- **No atomic read-modify-write before the MMU is on.** With the MMU off every access is Device memory. On the RK3566 an atomic there is a data
-  abort, but QEMU allows it, so the QEMU suite cannot catch this. That is why `mmu::init` uses `Global::boot_get` (plain access), not the checked
+- **No atomic read-modify-write before the MMU is on.** With the MMU off every access is Device memory. On real hardware an atomic there can be a
+  data abort, but QEMU allows it, so the QEMU suite cannot catch this. That is why `mmu::init` uses `Global::boot_get` (plain access), not the checked
   `get`. After any change to early boot, run the board's self-test.
 - **Cargo caches absolute paths.** After renaming or moving the folder, `make` can fail with `cannot find linker script .../user/link.ld`. Run
   `touch user/link.ld programs/link.ld programs/link-pie.ld kernel/linker.ld` and build again.

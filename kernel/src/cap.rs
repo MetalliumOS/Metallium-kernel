@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 /// Capability slots a task has. The window service holds a page of shared memory for each client and each surface on top of its drivers and endpoints, and with 32 it ran out after
 /// a handful of apps (an app then "started" but got no window: E_FULL from SHM_CREATE).
 pub const NCAPS: usize = 64;
-/// A capability node's number; `NO_PARENT` (the largest value) means "no parent". (Widened from `u8` on the ROCK 3C, whose boot-time services and drivers
+/// A capability node's number; `NO_PARENT` (the largest value) means "no parent". (Widened from `u8` for a board whose boot-time services and drivers
 /// already use two thirds of 254 nodes, leaving too little for two windowed programs at once.)
 pub type NodeId = u16;
 /// Capability nodes in the whole system: enough for a thousand tasks with several capabilities each.

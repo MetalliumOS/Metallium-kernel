@@ -17,7 +17,7 @@ nonce and tag. The store above (`metallium-lfs`) sees plain 4 KiB blocks and doe
 
 ## Policy
 * A **blank** data partition on a machine that has a device secret becomes an encrypted volume with one slot, the device secret: **encrypted by default, nobody has to
-  type anything**. A machine without a secret (QEMU without the test file, and the OnePlus 6T and ROCK 3C until their chip secrets are read) makes a plain volume as before.
+  type anything**. A machine without a secret (QEMU without the test file, or a board whose chip secret is not read, which is the case on the phone) makes a plain volume as before.
 * A volume made before this existed stays plain and keeps working (it is not converted; a migration would be a separate, explicit step).
 * An unlocked volume can add or change a **passphrase** slot (`LFS_SET_PASSPHRASE`). With a passphrase slot, a machine whose secret does not match (the disk moved to
   another machine) can still be opened by typing it.
@@ -38,7 +38,7 @@ six times: created, locked, wrong and right passphrase, secret, wrong secret, da
 control that it *is* on a plain volume) and `make qemu-test-encrypted` (the whole integration suite, crash recovery and cleaning included, on an encrypted volume).
 
 ## Not done
-The RK3566 chip secret (OTP) for the board's device slot; converting an existing plain volume; rollback protection; a recovery slot UI; changing the number of PBKDF2
+Reading a board's chip secret for its device slot; converting an existing plain volume; rollback protection; a recovery slot UI; changing the number of PBKDF2
 rounds from outside; serving `/system` while `/data` is locked (the VFS server waits for the unlock before it serves anything, so programs wait too).
 
 ## Per-user encryption domains (2026-11-21)

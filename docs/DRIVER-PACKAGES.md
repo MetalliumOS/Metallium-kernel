@@ -1,6 +1,6 @@
 # Driver packages: swapping a driver without rebuilding the kernel (plan and threat model, 2026-11-16)
 
-Status: **driver packages are not built.** The groundwork is: stages 1, 2 and 3a (platform layer, device registry, capability manifest in `kernel/src/devices.rs`) and 3b-i (the driver runtime crate, see *Progress*) are done.
+Status: **driver packages are not built** (no `drvmgr`, `DRV_SPAWN` or driver trust store). Debugging builds can replace a driver's code on a running machine with `ROLE_IMAGE` (`docs/DESKTOP-INTERFACE.md`), which is not this. The groundwork is: stages 1, 2 and 3a (platform layer, device registry, capability manifest in `kernel/src/devices.rs`) and 3b-i (the driver runtime crate, see *Progress*) are done.
 
 ## Goal
 Replace or upgrade the driver of a device (display, input, network; later others) by installing a signed package, with no rebuild of the kernel image and
@@ -65,7 +65,7 @@ swapped); (c) a stolen or misused signing key; (d) a compromised driver once run
 | Unsigned or tampered package | `metallium-map` checks (CRC, Ed25519) at install **and at every start**, as for programs. |
 | A package signed with an ordinary *program* key | **Separate trust store for drivers** (`/system/etc/driver-keys`). A key trusted for programs is not trusted for drivers. |
 | Package asks for objects it should not have | Not possible: the manifest cannot name objects; the kernel grants the registry's set for a bound device only. |
-| Compromised driver reads or writes other memory by DMA | IOMMU confinement to the registry's DMA objects (as now). **Without an IOMMU (ROCK 3C)** a DMA-capable device reaches everything: see decision 2. |
+| Compromised driver reads or writes other memory by DMA | IOMMU confinement to the registry's DMA objects (as now). **Without an IOMMU** a DMA-capable device reaches everything: see decision 2. |
 | Compromised driver attacks the kernel through syscalls | Same capabilities and the same syscall surface as the boot drivers; the fuzzer (`make fuzz`) already runs hostile syscalls with mixed capabilities. Add a driver-role run. |
 | Driver manager compromised | It can load only validly signed drivers and cannot name memory (no raw attach). It cannot read any program's memory. It *can* stop a driver (denial of service), as a supervisor must. |
 | Rollback to an old vulnerable driver | Policy file holds a minimum version per device; the manager refuses lower. (The data partition could still be rolled back if the policy lives there: the policy stays in the read-only system image.) |
@@ -78,15 +78,15 @@ Residual risks to state plainly: a malicious *signed* driver for a device is tru
 driver can); on a machine with no IOMMU a signed DMA-capable driver has full memory access.
 
 ## Steps
-Each step boots, passes the existing QEMU checks, and gets a line in `docs/BOARD-SYNC.md`.
+Each step boots and passes the existing QEMU checks; a step that changes what a board supplies updates `docs/BOARD-SYNC.md`.
 
 | Step | Work | Notes / acceptance |
 |---|---|---|
-| **3b-i** (done 2026-11-16, see below) | New crate for the driver runtime (system-call wrappers, `println!`, the handle/mapping layer, virtio, DMA cache ops, ring): what `blk.rs`, `gpu.rs`, `kbd.rs`, `netdrv.rs` use via `use crate::*` today. Each driver becomes its own binary built against it. | Still embedded, still started by the kernel. Same boot log. `gpu.rs` also uses `crate::info`: that coupling must be cut or the desktop-info task stays separate. |
+| **3b-i** (done 2026-11-16, see below) | New crate for the driver runtime (system-call wrappers, `println!`, the handle/mapping layer, virtio, DMA cache ops, ring): what `blk.rs`, `gpu.rs`, `kbd.rs`, `netdrv.rs` used via `use crate::*`. Each driver becomes its own binary built against it. | Still embedded, still started by the kernel. Same boot log. `gpu.rs` also uses `crate::info`: that coupling must be cut or the desktop-info task stays separate. |
 | **3b-ii** | The kernel starts each driver from its own embedded image (a table entry names the image) instead of from the shared `USER_IMG` with a role number. | Same behaviour; removes the single-image assumption. |
 | **3b-iii-a** | `R_DRVSPAWN`, `DRV_SPAWN`, `DRV_STOP`, registry state "package vs embedded", IOMMU attach at spawn. `drvmgr` with signature check, driver-keys, version floor, supervision and fallback. | New tests: tampered package refused; package signed with a program key refused; version below the floor refused; a swapped display driver while the desktop runs; fallback after repeated crashes; a driver that tries DMA outside its objects is condemned; driver-role run of `make fuzz`. |
 | **3b-iii-b** | Packaging tool (`tools/mkmap.py` driver kind), the driver manifest keys, `docs/ABI.md` per-class slot contracts. | |
-| **3b-iv** | Board: build its drivers as packages from the board repository (MetalliumOS-rock3c). | Board work; the board has no IOMMU, see decision 2. |
+| **3b-iv** | Boards: build their drivers as packages from the board overlay repositories. | Board work; a board without an IOMMU, see decision 2. |
 
 ## Decisions (made 2026-11-16, by the user, all four as recommended)
 1. **Level 1 only** (a new driver for a device type the kernel already knows). The manifest reserves room for Level 2.
@@ -99,12 +99,11 @@ Each step boots, passes the existing QEMU checks, and gets a line in `docs/BOARD
 **3b-i (2026-11-16): done.** New crate `libs/metallium-driver-rt` holds the system-call layer, `println!`, the mapping layer, virtio, DMA cache maintenance, the driver
 protocols (`proto::{blk, gpu, input, net}`) and the network ring layout (`netring`). The four drivers (`blk.rs`, `gpu.rs`, `kbd.rs`, `netdrv.rs`) now `use`
 only that crate: no line of them names anything else of the user image, so each can become its own binary (3b-ii). The user image re-exports the crate
-(`pub use metallium_driver_rt::*` in `main.rs`) so every other file, and the board's overlay drivers, compile as before. The crate compiles on the host (the
+(`pub use metallium_driver_rt::*` in `main.rs`) so every other file, and a board's overlay drivers, compile as before. The crate compiles on the host (the
 four AArch64 instructions have host stand-ins), so `cargo test --workspace` still builds it.
 Moved out of the drivers because they are not driver code: the conductor's display tests and the colour-bar test card (`user/src/gputest.rs`) and the
-protocol constants (`proto`). **The screen size `W`/`H` stays in `gpu.rs`** (it is the display's, a board's driver gives its own 1920x1080).
+protocol constants (`proto`). **The screen size `W`/`H` stays in `gpu.rs`** (it is the display's, a board's driver gives its own).
 Open for 3b-ii: the drivers still carry test-only requests (`BLK_CRASH`, `BLK_STALL`, `BLK_EVIL`, `GPU_EVIL`, `GPU_STALL`) that a production driver package
 should not contain: they need a build feature.
 Checked: QEMU boot identical to before (device, IOMMU and core lines, 222 passes; the four host-peer network tests fail without the peer and pass under
-`make quick-net`); the board's user image and kernel were compiled from a scratch copy of the general tree plus the board overlay (nothing in the board
-folder touched): both build.
+`make quick-net`); a board overlay's user image and kernel were compiled against it: both build.

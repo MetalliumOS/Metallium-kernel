@@ -1,70 +1,21 @@
-# Driver and stack plan: rings, buffers, fences (plan, 2026-12-09)
+# Driver and stack plan: rings, buffers, fences (2026-12-09 to 2026-12-11)
 
-Status: **stage 0 (measure) and the block caches are done, stage 1 (the ring library) and stage 2 (the block driver on rings) stage 3 (batching in the store and the VFS) and stage 4 (a restartable block driver) are built, as are later stages 5b-5d, 6 (network on the ring library) and 7-7c (fences, asynchronous present, second buffer); composition (stage 5) was not built. Results below.**
+Status: **built**, except composition (stage 5, decided against). This page keeps the design and the measurements of each stage; code comments point at the stage
+numbers. Background: `docs/DRIVER-STACKS-STUDY.md` (how HarmonyOS NEXT handles drivers) and `docs/DRIVER-PACKAGES.md` (swapping drivers at run time, not built).
 
-Background:
-- `docs/DRIVER-STACKS-STUDY.md` studies how HarmonyOS NEXT / HongMeng handles drivers.
-- `docs/DRIVER-PACKAGES.md` covers swapping drivers at run time. This plan does not change it.
+The drivers are our own Rust drivers, each a confined user task behind its IOMMU stream. No Linux drivers, no GPL code, no services in kernel space. The goal was
+faster disk-heavy work (boot, starting programs, reading files) and one shape for every driver class.
 
-The drivers stay our own Rust drivers, each a confined user task behind its IOMMU stream. No Linux drivers, no GPL code, no services in kernel space.
-
-## Goal
-Make drivers and the stacks above them faster where it shows, which is disk-heavy work: boot, starting programs, reading files. Give every driver class
-one shape, so that network, audio and later the GPU reuse it instead of each inventing its own.
-
-Not goals:
-- making the desktop feel smoother: that is Eclipse's software compositing and the frame copy, a separate track (stage 7 only starts it);
-- Wi-Fi;
-- accelerated graphics in this plan (a decision at the end).
-
-## Where things stand (facts from the code)
-
-**Block** (`user/src/blk.rs`):
-- One request at a time. A read or write is one `IPC_CALL`, after which the driver waits for the device (`wait_done`) before it takes the next.
-- At most 8 sectors (4 KiB) a request, and one virtio queue slot used.
-- Each client may use only its own DMA buffer, and copies through it.
-
-**Encrypted volume** (`user/src/storage.rs` `EncDev`): a 4 KiB block is two driver calls, the 8 data sectors and then the metadata sector.
-
-**Network** (`netdrv` ↔ `netd`): a shared `dring` page (stage 6; before it a ring of its own, `netring`) with interrupt and `IRQ_RAISE` wake-ups, and no IPC per packet.
-
-**Display** (`user/src/gpu.rs`): virtio-gpu 2D, one scanout. Clients draw into a shared framebuffer and ask for rectangles to be presented
-(`GPU_FLUSH2`). No fences and no vsync.
-
-**Measuring:** `make quick-bench` measures IPC lock scaling. Since stage 0, `make disk-bench` measures the disk path and the kernel counts IPC per endpoint (below).
+The compositor named Eclipse and the greeter in the stage results have since been replaced by Metallium-window-service; `make greeter-test` is gone.
 
 ## Design: one shape for every driver
-
-1. **Control channel and data channel.**
-   - **Control** (IPC, as today): connect, configure, reset, power, information.
-   - **Data:** per-client submission and completion rings in a shared page, with many requests in flight. A doorbell (`IRQ_RAISE` on the driver's
-     line, as `netd` does) wakes the driver. The device's interrupt wakes the driver, and a completion wakes the client.
-   - No IPC per request.
-2. **Buffers by handle, not by copy.** A client's data buffers are granted to the driver and to the device's IOMMU stream once, at connect. Ring
-   entries name a buffer and an offset. A client can reach only its own buffers. The kernel enforces this through the grant; the driver also checks
-   the bounds.
-3. **Per-client queues, served fairly.** Each client has its own ring, so the driver knows who asked for what and can take turns (round robin to start).
-   A program that floods the disk cannot starve the storage server. Work is attributed to the client, not to the driver.
-4. **State the driver can lose.** What is in flight lives in the rings and buffers, in pages that outlive the driver. A restarted driver reattaches and
-   redoes what was in flight: reads are idempotent, and writes are covered by the storage journal.
-5. **One typed, versioned protocol crate per class.** It replaces the loose `w0` constants in `proto.rs`, and the version is checked at connect.
-6. **Stacks as libraries.** Storage, VFS and the network stack are `no_std` crates behind a trait, so the build can put a driver and its stack in one
-   task or two. Only where the measurements show the traffic (stage 5).
-
-## Stages
-Each stage builds, boots, passes the existing QEMU checks (`make qemu-test`, the fault-injection tests `BLK_CRASH`/`BLK_EVIL`/`BLK_STALL`, the
-fuzzer), and gets a line in `docs/BOARD-SYNC.md`. Host tests for every new library, Miri where it has `unsafe`.
-
-| Stage | Work | Acceptance |
-|---|---|---|
-| **0. Measure** (first, and it decides the rest) | (a) A per-endpoint call counter in the kernel, read by a new `SYSINFO` query and shown by a small program (or `fetch`). (b) A `make disk-bench` mode, like `quick-bench`: raw block throughput through the driver, read and write, 4 KiB and 64 KiB; a large file read through VFS → storage → block, encrypted and plain; time from boot to the greeter; time to start a program. (c) The same read split into time in the driver, the cipher, decompression (EROFS, zstd) and VFS/storage. | Numbers written into this file. A clear answer to "where does a file read spend its time?". If the cipher or decompression dominates, stages 2–3 drop in priority and that cost is looked at first. |
-| **1. Ring library** | `metallium-driver-rt::dring`: single-producer single-consumer rings in a shared page; fixed-size entries (op, buffer handle, offset, length, sector or cookie, status); doorbell and completion wake-up helpers; the client id carried in each entry. `netring` stays as it is for now. | Host tests including wrap-around, full and empty rings, and a hostile peer writing garbage indices (the driver must clamp, never trust). Miri clean. |
-| **2. Block on rings** | `blk.rs`: control requests over IPC; data over one ring per client. Up to the virtio queue's depth in flight, requests up to 64 KiB (scatter over the client's buffer), completions batched, a per-request watchdog (replaces `wait_done`'s single deadline), clients served round robin. The storage server uses the ring. `EncDev` sends data and metadata as one request (two descriptors). The old `BLK_READ`/`BLK_WRITE` stay until every client has moved, then go. | Every fault test still passes (a stalled request is caught per request; `BLK_EVIL` still faults in the IOMMU). Stage 0's numbers run again: raw throughput and encrypted file reads clearly up (expected: several times for raw block, from about 40% to near the device's speed in HongMeng's comparable case); boot and program start reported, whatever they show. |
-| **3. Storage and VFS batching** | Read-ahead in storage for sequential reads; multi-block requests from the VFS down (one request for a 64 KiB read, not sixteen). | Stage 0 file-read numbers up again; no change to the `/data` format. |
-| **4. Restartable block driver** | The kernel restarts a dead block driver as now, but the rings and client buffers survive: the new driver reattaches and redoes what was in flight. The storage server waits for it instead of failing the request. | New QEMU test: crash the driver (`BLK_CRASH`) with reads and writes in flight; no client sees an error, the data on disk checks out. |
-| **5. Composition (only if stage 0 shows it pays)** | A build option that puts two coupled services in one task: candidates are storage + VFS and `netdrv` + `netd`. The separate build stays the default for tests. | Same tests in both builds; the counter and timings show the gain, or the option is not kept. |
-| **6. Network onto the ring library; typed protocols** | `netdrv`/`netd` use `dring` (no speed goal: one ring implementation instead of two). Protocol crates with versions for `blk` and `net`, then `gpu` and `input`. | Network tests (`make quick-net`) pass; a client built against a different protocol version is refused at connect with a clear error. |
-| **7. Fences, and buffers for the display** | A fence: a small kernel object one task signals and others wait on or poll (one `IRQ_WAIT`-like call). Eclipse's window buffers get a "finished" fence and a queue of two or three; the display driver presents on a tick (vsync-like) and signals a "shown" fence. | Programs draw without tearing; Eclipse never waits on a program that has not finished a frame. Same frame rate or better. This is the base a GPU path would need. |
+1. **Control channel and data channel.** Control is IPC (connect, configure, power, information). Data is per-client submission and completion rings in a shared page, with
+   many requests in flight, a doorbell to wake the driver, and no IPC per request.
+2. **Buffers by handle, not by copy.** A client's buffers are granted to the driver and the device's IOMMU stream once; a ring entry names a buffer and an offset, and the
+   driver checks the bounds.
+3. **Per-client queues, served round robin**, so a program that floods the disk cannot starve the storage server.
+4. **State the driver can lose.** What is in flight lives in pages that outlive the driver; a restarted driver reattaches and redoes it.
+5. **Versioned protocols**, checked at connect.
 
 ## Stage 0 results (2026-12-09)
 
@@ -74,7 +25,7 @@ fuzzer), and gets a line in `docs/BOARD-SYNC.md`. Host tests for every new libra
 
 **Checks:** `make qemu-test` passes (268 checks, ALL PASS); an A/B of `make quick-bench` with and without the counters is within its usual noise (one pair 24.5k against 25.9k round trips/s, two pairs 48k against 49k, four pairs 66k against 63k).
 
-**Caveat first: every number is QEMU in software emulation (TCG), one run of each, on a busy desktop.** An IPC round trip costs about 71 us here; on real hardware it is a few us. Device time under QEMU is the host's file cache, not flash. So read the *proportions between CPU costs* and the *call counts* as solid, and the absolute times and the device share as QEMU's. Everything must be measured again on the ROCK 3C before decisions that depend on the device.
+**Caveat first: every number is QEMU in software emulation (TCG), one run of each, on a busy desktop.** An IPC round trip costs about 71 us here; on real hardware it is a few us. Device time under QEMU is the host's file cache, not flash. So read the *proportions between CPU costs* and the *call counts* as solid, and the absolute times and the device share as QEMU's. Everything must be measured again on hardware before decisions that depend on the device.
 
 | Measured | Plain `/data` | Encrypted `/data` |
 |---|---|---|
@@ -103,7 +54,7 @@ So decompression is under 5% and the cipher about 6%: **the CPU-bound parts the 
 2. **Encryption costs a second driver call per block**, the metadata sector. In the encrypted read that is 128 extra calls, 16.5 ms of the 58.8 ms. Stage 2's single request (data and metadata in one) would recover most of it.
 3. **The VFS and the stores are chatty with each other.** 200 of the 328 IPC calls in a plain `/data` read are vfs to lfs, not driver traffic. That makes stage 5 (running coupled services in one task) look worth doing, not just conceivable: it would remove those hops without touching the drivers.
 4. **Starting a program is 0.8 ms; reading its image is 11 ms.** The image read (about 24 calls per 77 KiB) is what a program start spends its time on, so stages 2 and 3 help program start more than anything in the loader.
-5. **Writes are about six times slower than reads** per 4 KiB (about 800 us against 129 us). Not explained: it may be QEMU's own write path. Check on the board before building anything around it.
+5. **Writes are about six times slower than reads** per 4 KiB (about 800 us against 129 us). (Explained and fixed later, see *Why block writes are slow*.)
 6. **A block read costs the same at 512 B and 4 KiB** (126 and 129 us). The request count matters, not the bytes, which is the argument for bigger requests in stage 2.
 
 **What `disk-bench` cannot measure yet:** a raw 64 KiB block read (the driver takes at most 8 sectors and has one 4 KiB buffer per client), zstd decoding on its own (no encoder in the image to make a sample; the LZ4 file stands in), and time to the login screen (the log has no timestamps; boot until the conductor runs is the proxy). Stage 2 makes the first one possible.
@@ -119,7 +70,7 @@ Stage 5 says to build it only if the numbers show it pays. I measured instead of
 | system image, cold file | 5.4 ms | 25 (rofs) | 1.8 ms | about 34% |
 | write 256 KiB to `/data` | 122 ms | 196 (lfs) | 14 ms | about 12% (the device and the sync dominate) |
 
-**What composition would save:** under QEMU, a third to a half of a read. That is real, but it is the QEMU IPC cost (73 us a call; a few us on the board). On the ROCK 3C the same 69 calls cost a few hundred us of a read that is dominated by flash, so the gain there is small and unmeasured.
+**What composition would save:** under QEMU, a third to a half of a read. That is real, but it is the QEMU IPC cost (73 us a call; a few us on hardware). On hardware the same 69 calls cost a few hundred us of a read that is dominated by flash, so the gain there is small and unmeasured.
 
 **What it would cost:**
 - Fault isolation between the VFS and the store. The store restarts on its own today, and the VFS notices through the epoch (`LFS_EPOCH`) and refuses a sync across a restart. In one task a store fault takes the VFS and every open file with it.
@@ -128,7 +79,7 @@ Stage 5 says to build it only if the numbers show it pays. I measured instead of
 
 **Decision: composition is not built.** Rule from the plan: the gain must show in the counter and the timings, and here it shows only under QEMU, for a price paid in isolation.
 
-**What does the same job and keeps isolation:** a bigger transfer unit between the VFS and the stores. Both ends use one 4 KiB page, so a 256 KiB read is 69 calls. A 16 KiB shared buffer for the VFS to store link (as stage 2 did for the block driver) would make it about 18, saving about 3.7 ms of the 10.8 under QEMU, and it also helps on the board whatever the IPC cost. The client to VFS link has the same limit (3,840 bytes a call) and would need the same. Proposed as stage 5b, below the network stage in priority unless desktop startup times say otherwise.
+**What does the same job and keeps isolation:** a bigger transfer unit between the VFS and the stores. Both ends use one 4 KiB page, so a 256 KiB read is 69 calls. A 16 KiB shared buffer for the VFS to store link (as stage 2 did for the block driver) would make it about 18, saving about 3.7 ms of the 10.8 under QEMU, and it also helps on hardware whatever the IPC cost. The client to VFS link has the same limit (3,840 bytes a call) and would need the same. Proposed as stage 5b, below the network stage in priority unless desktop startup times say otherwise.
 
 ## Stage 5b: runs from the store to the VFS (2026-12-10)
 
@@ -145,7 +96,7 @@ The gain is smaller than the 3.7 ms the call count predicts: the bytes are now c
 
 **Checks:** `qemu-test` (all pass), `session-test` plain and encrypted, `volume-test`, `table-test`, `qemu-test-encrypted`, chaos seeds 4 to 6, fuzz seeds 1 and 2.
 
-**Not done:** the system image (`rofs`) has the same 25 calls per program image and was left alone (its image never changes, so a VFS-side run would need no generation, but it is a separate change); the client-to-VFS chunk is still 3,840 bytes (it needs bigger session pages); the board's store has no VFS link yet.
+**Not done then:** the system image (`rofs`) had the same 25 calls per program image (stage 5c); the client-to-VFS chunk was still 3,840 bytes (stage 5d).
 
 ## Stage 6: the network on the ring library, and protocol versions (2026-12-10)
 
@@ -165,9 +116,8 @@ The gain is smaller than the 3.7 ms the call count predicts: the bytes are now c
 **Checks:** `qemu-test` (all pass, `nettest` included), `session-test` plain and encrypted, `volume-test`, `table-test`, `qemu-test-encrypted`, chaos seeds 1 to 7 (the network driver was killed two or three times in each, and the network test, which checks the data, passed every time), fuzz seeds 1 and 2.
 
 **Display and input (2026-12-10, later).** `GPU_HELLO` (38) and `INPUT_HELLO` (76): a call with the client's protocol version (`proto::gpu::VERSION`, `proto::input::VERSION`, both 1) answered `0` and the driver's version, or `HELLO_VERSION` (2) and the driver's version for another; both drivers answer anyone, on any tty. `metallium_driver_rt::hello(ep, op, version)` makes the call and returns `Hello::Ok`, `Refused(driver's version)` or `Down` (no answer: not there, or too old to know the call). Tests: `qemu-test` (display) and `make tty-test` (input; the conductor has the input endpoint only in that mode).
-- **Not adopted yet:** Eclipse (the compositor) pins an older `metallium-driver-rt` by git revision, so it does not call the hello ops; it should, at start, once its pin moves past this commit (and say "refusing the display driver: ..." on `Refused`). Until then the check exists and is tested, and nothing relies on it.
+- A client should call the hello op at start and say so on `Refused`.
 
-**Not done:** the board's own network driver still uses the old four rings (see BOARD-SYNC).
 
 ## Stage 7: fences (2026-12-10)
 
@@ -238,7 +188,7 @@ Expected gain on this host: block writes about 5x, and the 160 KiB file write fr
 - Measured (single runs): block write 4 KiB 818 → 162 us (reads 150 us); a 160 KiB write through a program's session 65 → 19 ms (whole session) and 71 →
   27 ms (3,840 per call). `session-test` (plain and encrypted), `volume-test`, `table-test`, `qemu-test` (plain and encrypted), `tty-test`, `chaos` (seeds 3
   and 11), `fuzz` (seed 3), `greeter-test` and the host tests pass.
-- Not done: the one-request-at-a-time call (`BLK_WRITE`) has no flush (only the test conductor uses it); the ROCK 3C block driver is not on rings at all.
+- Not done: the one-request-at-a-time call (`BLK_WRITE`) has no flush (only the test conductor uses it).
 
 ## Stage 7b: the compositor uses the fence (2026-12-11)
 
@@ -258,7 +208,7 @@ scanout buffer, so the overlap is only what it can do without drawing: serving i
   interactive boot of `GREETER_MANAGER=1 make greeter-test GREETER=../Metallium-greeter DESKTOP=../Eclipse-shell` Eclipse really starts, takes the fence
   (`presents are asynchronous`) and shows no fallback message. Not measured: no frame time was timed (the host decides when it scans out, and nothing in the test
   drives continuous animation); the claim is only that the compositor no longer waits for the copy while it has other work, and that nothing got slower or broke.
-- Board: the ROCK 3C display driver (`overlay/user/gpu.rs`) ignores the flag and has no `GPU_FENCE` (it answers an unknown op with an error), so Eclipse there says
+- A display driver without fences ignores the flag and answers `GPU_FENCE` with an error; the compositor then presents synchronously.
   `synchronous` and presents as before.
 
 ## Stage 7c: a second scanout buffer (2026-12-11)
@@ -283,7 +233,7 @@ next frame while the host copies the last.
   GREETER=../Metallium-greeter DESKTOP=../Eclipse-shell`) starts Eclipse with `two scanout buffers`; screenshots from QMP of the start screen, of the pointer moved over it and of a page
   after a tap show the pictures whole and a single pointer (no stale one from the other buffer); the greeter after the desktop ended is shown whole (the reclaim). A tap on Terminal
   shows an empty page there with one buffer as well as with two: that is the harness, not the flips. Not measured: no frame time (nothing here drives continuous animation).
-- Cost: 3 MiB more on a machine that runs sessions. Board: the ROCK 3C display driver has none of it (Eclipse there presents as before).
+- Cost: 3 MiB more on a machine that runs sessions.
 
 ## Block caches (2026-12-09)
 
@@ -347,7 +297,7 @@ The cold line is the honest one for the system image (the repeated read is warm 
 
 **Checks:** `make qemu-test` 278 PASS (nine rings tests: batches; a write on a ring read back with the plain call; 64 KiB in one request; 80 requests through a 32-entry ring; six kinds of malformed request; a garbage index in the client's own ring; a request the device never answers, caught by the per-request watchdog; a kick sent as a call), `session-test` (plain and encrypted), `volume-test`, `table-test`, `qemu-test-encrypted`, `chaos` (seeds 1-3, the monkey kills the block driver among others) and `fuzz` (seeds 1-4). The fuzzer found one bug of mine: a `BLK_KICK` sent as a call was never answered, so the caller waited for ever; it is answered now and has a test.
 
-**Not done from the stage 2 row:** the old `BLK_READ`/`BLK_WRITE` calls stay (the test conductor and `make disk-bench` still use them, and they are what the board overlays implement); round-robin fairness has no test of its own; completions are woken one slot at a time, not once per batch of completions.
+**Not done from the stage 2 row:** the old `BLK_READ`/`BLK_WRITE` calls stay (the test conductor and `make disk-bench` still use them); round-robin fairness has no test of its own; completions are woken one slot at a time, not once per batch of completions.
 
 ## Stage 3: batching in the store and the VFS (2026-12-09)
 
@@ -375,19 +325,7 @@ The rings and the data areas were already the kernel's objects, not the driver's
 - **A bug chaos found in my first version:** after a restart the client sent again every request the old driver had taken and the client had not yet seen complete, without first reading the completions the old driver had already published. A request that had in fact finished was run a second time, later, into a data area the client had meanwhile used for something else: files read back as bytes that matched no version (chaos seed 4, one run in several; seeds 1 to 3 and the stage 3 code were clean). Now the completion ring is read first, and every cookie carries the number of its batch, so an answer that arrives late is never taken for one of the current batch.
 - **Tests:** `BLK_CRASH_ARM` (conductor only) makes the driver crash the moment ring requests are in flight. (1) A batch of four reads and four writes: no error, the reads are right, the disk holds the writes. (2) The store: eight blocks put, the sync (the driver dies while it writes the log) succeeds, every block reads back.
 
-## Decisions needed (not taken)
-1. **Order.** Proposed: 0 (done) → 1 → 2 → 3, then 4, 6, 7. Stage 0 says stage 5 pays (finding 3): move it up, after 3. The block caches (finding 1) are done. Stage 7 could come earlier if the desktop matters more
-   than the disk.
-2. **Request size and queue depth limits** for block (proposed: 64 KiB and the device's queue size). Bigger means more memory pinned per client.
-3. **Accelerated graphics** (virtio-gpu 3D with a port of Mesa's MIT-licensed drivers, or a software Vulkan) is many weeks. Does it become a stage
-   after 7, or stay out?
-4. **The board** (ROCK 3C) has its own drivers in the GPL repository. Do they move to the ring shape too, and when? It has no IOMMU, so buffer grants
-   there need the bounce-buffer question from `DRIVER-PACKAGES.md` decision 2.
-
-## Risks
-- **Stage 0 may show the driver is not the bottleneck.** Then the speed gain is smaller than hoped: the plan still unifies the drivers, but stages 2–3
-  move down the list.
-- **Shared rings are a new surface between client and driver.** A hostile client can write any index or length. The driver must treat every field
-  as untrusted, which is what stage 1's hostile-peer tests are for.
-- **More requests in flight means more ways to get a crash wrong.** This is why the restart test is its own stage (4), and the fault tests run in
-  every stage.
+## Still open
+* The old one-request `BLK_READ`/`BLK_WRITE` calls remain (the test conductor and `make disk-bench` use them); round-robin fairness has no test of its own.
+* The system image and the client-to-VFS link each move one chunk a call (stages 5b to 5d describe the limits).
+* Accelerated graphics for QEMU (virtio-gpu 3D) is not planned.

@@ -1,4 +1,4 @@
-//! `make gfx-bench` (`opt/metallium/only=18`; on the phone a `FAJITA_ONLY=18` build): how long the 2D canvas takes for what a compositor asks of it.
+//! `make gfx-bench` (`opt/metallium/only=18`; on a phone build, its `FAJITA_ONLY=18` flag): how long the 2D canvas takes for what a compositor asks of it.
 //! Measurement only (Metallium-graphics `docs/DESIGN.md`, step 4): nothing here changes how anything behaves. Every line is one primitive on a screen-sized
 //! canvas, the time of one call in microseconds and what that is in megapixels a second, so the slow ones show up against the rest and against a frame budget
 //! (16.7 ms at 60 Hz).

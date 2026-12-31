@@ -4,7 +4,7 @@ This is the detailed reference that used to be the README: what the kernel and i
 and what is not. It was written section by section, as the parts were built (the measurements are of their time). For an overview start at the [README](../README.md);
 for how to build and test see [DEVELOPMENT.md](../DEVELOPMENT.md).
 
-A Rust `no_std` AArch64 microkernel that boots on QEMU `virt` (up to 32 cores) and, through its board port, on the OnePlus 6T, with userspace tasks, a
+A Rust `no_std` AArch64 microkernel that is not tied to one device: it boots on QEMU `virt` (up to 32 cores) and, through a board's overlay, on real hardware, with userspace tasks, a
 capability/IPC syscall ABI with async rings, fault-isolated restartable driver and filesystem
 servers, a VFS, and host-tested storage / memory libraries. Licensed Apache-2.0 OR MIT.
 
@@ -19,8 +19,8 @@ servers, a VFS, and host-tested storage / memory libraries. Licensed Apache-2.0 
     make provenance-check   # verify the ZSTD tables against RFC 8878 (needs network once)
     make run RAM_MIB=32     # choose the RAM size (passed to the kernel via QEMU fw_cfg)
 
-See `PROVENANCE.md` for where every component comes from (no GPL-derived code). The Radxa ROCK 3C board port, whose drivers are
-ported from Linux and U-Boot, is a separate GPL-2.0-only repository: [MetalliumOS-rock3c](https://github.com/MetalliumOS/MetalliumOS-rock3c).
+See `PROVENANCE.md` for where every component comes from (no GPL-derived code). A board's drivers and platform code are in a separate overlay repository
+(`docs/BOARD-SYNC.md`).
 
 ## Layout
 | path | what |
@@ -538,7 +538,7 @@ clusters: 172 files byte-for-byte in each), a ZSTD decoder checked against the r
 (192 frames, levels 1-19, plus 30,000 corrupted frames that must not panic), LZ4, ZRAM.
 
 Not implemented: a window system in this tree (the desktop is Metallium-window-service), 3D or multiple outputs in the QEMU display driver (the phone's driver
-has a 3D pipeline, in its board port), shell scripts and job control; drivers for real hardware in this tree (they are in board ports); ARM CCA/RME realms
+has a 3D pipeline, in its overlay), shell scripts and job control; drivers for real hardware in this tree (they are in board overlays); ARM CCA/RME realms
 (driver isolation here is plain EL0 + IOMMU); the SMMU is driven with polling command completion, wired interrupts and stage 2 only, with no ATS/PRI/MSI;
 Filesystem semantics beyond the basics
 (no permissions, timestamps, hard links, mmap; `/data` holds at most 1024 files and directories, paths
