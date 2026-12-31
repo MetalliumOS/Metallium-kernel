@@ -73,6 +73,63 @@ pub fn uninstall(id: &str) -> bool {
     ask([OP_UNINSTALL, a, b]).is_some()
 }
 
+const OP_STORAGE_SCAN: u64 = 76;
+const OP_STORAGE_TEXT: u64 = 77;
+const OP_STORAGE_INFO: u64 = 78;
+const OP_STORAGE_INSTALL: u64 = 79;
+
+/// What a package may ask for, in the order of [`StoragePackage::asks`]' bits.
+pub const ASKS: [&str; 10] = ["Own files", "Network", "Start programs", "Background tasks", "Camera", "Photos and media", "Notifications", "Microphone", "Location", "Contacts"];
+
+/// A package file in internal storage, as the manager found it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StoragePackage {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The file's name (at most 16 bytes of it).
+    pub file: String,
+    pub asks: u64,
+    /// What installing it would answer: 0 it can be installed ([`install_refusal`] says why not otherwise).
+    pub status: u64,
+    /// An app of this id is installed: installing replaces it.
+    pub installed: bool,
+}
+
+/// Look through internal storage for packages (`.map` files). `None`: the manager did not answer.
+pub fn storage_packages() -> Option<Vec<StoragePackage>> {
+    let n = ask([OP_STORAGE_SCAN, 0, 0])?[1];
+    let mut out = Vec::new();
+    for i in 0..n {
+        let text = |field: u64| ask([OP_STORAGE_TEXT | field << 8, i, 0]).map(|r| unpack(r[1], r[2]));
+        let info = ask([OP_STORAGE_INFO, i, 0])?[1];
+        out.push(StoragePackage { id: text(0)?, name: text(1)?, version: text(2)?, file: text(3)?, asks: info >> 16, status: info & 0xFF, installed: info >> 8 & 1 != 0 });
+    }
+    Some(out)
+}
+
+/// Install the `n`th package of the last [`storage_packages`]: 0 when it is installed.
+pub fn install_from_storage(n: usize) -> u64 {
+    let (st, r) = crate::call(SHELL_CTL_SLOT, [OP_STORAGE_INSTALL, n as u64, 0]);
+    if st == 0 { r[0] } else { u64::MAX }
+}
+
+/// Why a package is not installed, in words.
+pub fn install_refusal(status: u64) -> &'static str {
+    match status {
+        1 => "The file is gone or has changed",
+        2 => "Not a valid package",
+        3 => "It is running: close it first",
+        4 => "The system has this name, or it asks for a system role",
+        6 => "It is not signed",
+        8 => "Signed with a key this device does not trust",
+        9 => "Its signature does not match",
+        16 => "Installed app has another signer: uninstall it first",
+        17 => "Larger than 4 MiB",
+        _ => "It could not be installed",
+    }
+}
+
 const OP_HOME: u64 = 50;
 
 /// Home (the gesture bar's swipe up): the app in front goes to the background and the home screen shows. Returns whether the manager did (also when no app was in front).

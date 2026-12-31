@@ -63,6 +63,16 @@ const OP_VERSION: u64 = 48;
 const OP_UPDATE_INFO: u64 = 49;
 /// SIDELOAD: install `/data/programs/incoming/ID.map`, a package that is not the system's, brought from outside (`user/src/programs.rs`, `DevPush`). It stays.
 const OP_SIDELOAD: u64 = 75;
+/// Packages in internal storage (control endpoint; Settings): SCAN `[OK, how many, 0]`; TEXT (`w1` = which, `w0` bits 8..: 0 id, 1 name, 2 version, 3 file name) `[OK, a, b]`;
+/// INFO (`w1` = which) `[OK, status | installed << 8 | asks << 16, 0]`, the status being what INSTALL would answer; INSTALL (`w1` = which) `[status, 0, 0]`.
+const OP_STORAGE_SCAN: u64 = 76;
+const OP_STORAGE_TEXT: u64 = 77;
+const OP_STORAGE_INFO: u64 = 78;
+const OP_STORAGE_INSTALL: u64 = 79;
+const STORAGE: &str = "/data/media";
+const MAX_FOUND: usize = 32;
+/// (the manager reads a package whole into its 8 MiB heap)
+const MAX_STORAGE_PACKAGE: u64 = 4 << 20;
 /// Apps on the screen (the window service shows the app in front; see `docs/PROGRAMS.md`, "Apps on the screen"). Control endpoint: HOME sends the app in front to the background
 /// (the gesture bar's swipe up), FRONT answers which program is in front (`[OK, id, id]`, `E_STATE` none). Program endpoint: TO_BACK sends the caller's own UI ability to the
 /// background (the SDK's answer to back); the launcher's (and the desktop's) APP_AT `w1 = n` the n-th program it can show (`[OK, id, id]`, `E_NOAPP` past the end), APP_NAME its name,
@@ -169,6 +179,7 @@ const E_BADSIG: u64 = 9; // INSTALL: the signature does not match the package
 const E_NOSLOT: u64 = 7; // all 16 board entries are in use
 const E_UNAVAIL: u64 = 10; // (service registry) nobody provides that service now
 const E_VERSION: u64 = 11; // (service registry) the provider's version is lower than the one asked for; w2 = the provider's (UPDATE: not newer than the installed one)
+const E_TOOBIG: u64 = 17; // (storage) the package is larger than the manager reads
 const E_SIGNER: u64 = 16; // UPDATE: signed by another key than the installed version
 /// How long (ticks, counted only while it runs) an update stays on trial: a crash loop within it rolls the update back by itself.
 const PROBATION: u64 = 1000;
@@ -308,6 +319,25 @@ struct Svc {
     provider: u64,
 }
 
+/// A package file in internal storage.
+struct Found {
+    path: String,
+    file: String,
+    id: String,
+    name: String,
+    version: String,
+    /// What it asks for (bits in `metallium_programs::ctl::ASKS`' order).
+    asks: u64,
+    status: u64,
+    installed: bool,
+    stamp: (usize, u32),
+}
+
+/// What tells that a file was changed since it was shown: its length and a checksum of it.
+fn stamp(bytes: &[u8]) -> (usize, u32) {
+    (bytes.len(), bytes.iter().fold(0x811C_9DC5, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193)))
+}
+
 struct Mgr {
     board_slot: u64,
     board: *mut u8,
@@ -334,6 +364,8 @@ struct Mgr {
     /// Photos picked and not yet collected: (app, name; empty when the user chose nothing).
     picked: Vec<(String, String)>,
     programs: Vec<Program>,
+    /// What the last look through internal storage found.
+    found: Vec<Found>,
     insts: Vec<Inst>,
     /// The background tasks' schedules, and the schedule id the next start of a task ability is for.
     scheds: Vec<Sched>,
@@ -624,33 +656,107 @@ impl Mgr {
         }
         let Ok(bytes) = fs::read(&incoming_path(id)) else { return E_NOAPP };
         let _ = fs::remove_file(&incoming_path(id));
-        let Ok(pkg) = Package::parse(&bytes) else { return E_NOABILITY };
+        self.place(id, &bytes)
+    }
+
+    /// Whether these bytes may be installed as `id` by the user (from the debugging port or from internal storage): the checks of `sideload`, nothing written.
+    fn vet(&self, id: &str, bytes: &[u8]) -> Result<(), u64> {
+        let pkg = Package::parse(bytes).map_err(|_| E_NOABILITY)?;
         let m = &pkg.manifest;
         if m.id != id {
-            return E_NOABILITY;
+            return Err(E_NOABILITY);
         }
-        if m.shell || m.settings || m.picker || m.admin || m.launcher || m.desktop || m.allfiles {
-            return E_REFUSED;
+        if fs::metadata(&sys_path(id)).is_ok() || m.shell || m.settings || m.picker || m.admin || m.launcher || m.desktop || m.allfiles {
+            return Err(E_REFUSED);
+        }
+        if self.insts.iter().any(|i| i.program == id && self.running(i)) {
+            return Err(E_STATE);
         }
         let signer = match metallium_map::check(&pkg, &self.keys, &self.policy) {
             Ok(Trust::Signed(name)) => Some(name),
             Ok(Trust::Unsigned) => None,
-            Err(e) => return trust_status(e),
+            Err(e) => return Err(trust_status(e)),
         };
         let installed = self.programs.iter().find(|p| p.m.id == id).map(|p| p.signer.clone());
         if installed.is_some_and(|old| old.is_some() && old != signer) {
-            return E_SIGNER;
+            return Err(E_SIGNER);
         }
-        drop(pkg);
+        Ok(())
+    }
+
+    /// Install checked bytes as a copy in the user's `/data/programs`.
+    fn place(&mut self, id: &str, bytes: &[u8]) -> u64 {
+        if let Err(e) = self.vet(id, bytes) {
+            return e;
+        }
         let _ = fs::create_dir("/data/programs");
-        if fs::write(&pkg_path(id), &bytes).is_err() {
+        if fs::write(&pkg_path(id), bytes).is_err() {
             return E_FAILED;
         }
         let _ = fs::remove_file(&format!("/data/programs/{id}.gone"));
-        match self.admit(&bytes, id) {
+        match self.admit(bytes, id) {
             Ok(()) => OK,
             Err(e) => e,
         }
+    }
+
+    /// Look for packages in the user's internal storage (the media folder and the folders in it) and remember what was found, for `STORAGE_TEXT`, `_INFO` and `_INSTALL`.
+    fn storage_scan(&mut self) -> u64 {
+        self.found.clear();
+        let mut files = Vec::new();
+        let mut folders = Vec::new();
+        for e in fs::read_dir(STORAGE).unwrap_or_default() {
+            let path = format!("{STORAGE}/{}", e.name);
+            if e.is_dir {
+                folders.push(path);
+            } else {
+                files.push((path, e.name));
+            }
+        }
+        for dir in folders {
+            for e in fs::read_dir(&dir).unwrap_or_default() {
+                if !e.is_dir {
+                    files.push((format!("{dir}/{}", e.name), e.name));
+                }
+            }
+        }
+        for (path, file) in files {
+            if self.found.len() >= MAX_FOUND || !file.ends_with(".map") {
+                continue;
+            }
+            let mut f = Found { path, file, id: String::new(), name: String::new(), version: String::new(), asks: 0, status: E_NOABILITY, installed: false, stamp: (0, 0) };
+            match fs::metadata(&f.path) {
+                Ok(md) if md.len > MAX_STORAGE_PACKAGE => f.status = E_TOOBIG,
+                Ok(_) => {
+                    if let Ok(bytes) = fs::read(&f.path) {
+                        if let Ok(pkg) = Package::parse(&bytes) {
+                            let m = &pkg.manifest;
+                            (f.id, f.name, f.version) = (m.id.clone(), m.name.clone(), m.version.clone());
+                            f.asks = [m.files, m.network, m.spawn, m.tasks, m.camera, m.media, m.notifications, m.microphone, m.location, m.contacts].iter().enumerate().fold(0, |b, (k, on)| b | (*on as u64) << k);
+                            f.installed = self.programs.iter().any(|p| p.m.id == m.id);
+                            f.stamp = stamp(&bytes);
+                            f.status = self.vet(&f.id, &bytes).err().unwrap_or(OK);
+                        }
+                    }
+                }
+                Err(_) => {}
+            }
+            self.found.push(f);
+        }
+        self.found.len() as u64
+    }
+
+    /// Install what the last scan found at `n`, if the file is still the one that was shown.
+    fn storage_install(&mut self, n: usize) -> u64 {
+        let Some((path, id, seen)) = self.found.get(n).map(|f| (f.path.clone(), f.id.clone(), f.stamp)) else { return E_NOAPP };
+        if fs::metadata(&path).map_or(true, |md| md.len > MAX_STORAGE_PACKAGE) {
+            return E_NOAPP;
+        }
+        let Ok(bytes) = fs::read(&path) else { return E_NOAPP };
+        if stamp(&bytes) != seen {
+            return E_NOAPP;
+        }
+        self.place(&id, &bytes)
     }
 
     /// Whether `id` is the user's to remove. (The system's own programs are not: without the shell, the home screen, Settings or the picker there would be no way back.)
@@ -1301,6 +1407,24 @@ impl Mgr {
         match op {
             OP_INSTALL => [self.install(&id), 0, 0],
             OP_SIDELOAD => [self.sideload(&id), 0, 0],
+            OP_STORAGE_SCAN => [OK, self.storage_scan(), 0],
+            OP_STORAGE_TEXT => match self.found.get(w[1] as usize) {
+                Some(f) => {
+                    let (a, b) = pack(match w[0] >> 8 {
+                        0 => &f.id,
+                        1 => &f.name,
+                        2 => &f.version,
+                        _ => &f.file,
+                    });
+                    [OK, a, b]
+                }
+                None => [E_NOAPP, 0, 0],
+            },
+            OP_STORAGE_INFO => match self.found.get(w[1] as usize) {
+                Some(f) => [OK, f.status | (f.installed as u64) << 8 | f.asks << 16, 0],
+                None => [E_NOAPP, 0, 0],
+            },
+            OP_STORAGE_INSTALL => [self.storage_install(w[1] as usize), 0, 0],
             OP_UNINSTALL => [self.uninstall(&id), 0, 0],
             OP_START => self.start(&id, ab, ((w[0] >> 16) as u8) & PERMISSION_BITS),
             OP_STOP => [self.stop(&id, ab, now), 0, 0],
@@ -2563,7 +2687,7 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, shared: shared::Shared::default(), tiles: tile::Tiles::default(), board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), front: None, recent: Vec::new(), prompts: Vec::new(), pick: None, picked: Vec::new(), keys, policy };
+    let mut m = Mgr { board_slot: board_slot as u64, shared: shared::Shared::default(), tiles: tile::Tiles::default(), board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), found: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), front: None, recent: Vec::new(), prompts: Vec::new(), pick: None, picked: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // a package pushed from a debugging host (`<id>.dev` beside its copy: user/src/programs.rs, `DevPush`) lasts until the manager starts again: then the installed one is back
     if let Ok(list) = fs::read_dir("/data/programs") {

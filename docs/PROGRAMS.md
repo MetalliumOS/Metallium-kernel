@@ -44,6 +44,10 @@ system role (`shell`, `admin`, `allfiles`, `role = ...`), if it runs, or if the 
 put the same version in again. The package arrives through the debugging port of a board's developer build (`user/src/programs.rs`, `DevPush`); `cargo metallium
 install` sends it.
 
+**From internal storage.** Settings (Apps > Install from storage) installs a `.map` the user copied into internal storage: the media folder and the folders in it, at most
+32 files of at most 4 MiB. The manager does the looking and the installing (`STORAGE_SCAN` 76, `STORAGE_TEXT` 77, `STORAGE_INFO` 78, `STORAGE_INSTALL` 79 on the control
+endpoint; `ctl::storage_packages`), with the same checks as `SIDELOAD`, whatever the file is called. A file changed since it was shown is refused. The file stays.
+
 ## What an ability gets
 Started from the package's bytes with `Command::image`, with: the heap limit, scheduling class and thread count of the
 manifest; file-system access only with `permission = files`, and then confined to the program's own directory (below); network only with `permission = network`; slot 0, a
@@ -198,7 +202,7 @@ the manager gives up (`ST_FAILED`). An ability that ends with 0, or after `STOP`
 
 ## Control protocol
 `IPC_CALL` on the control endpoint: `w0 = op | ability << 8`, `w1`,`w2` = the id (16 bytes). Ops: INSTALL 1, UNINSTALL 2,
-START 3, STOP 4, SIDELOAD 75 (status as INSTALL; 3 it runs; 16 another signer), STATE 5 (reply `state | restarts << 8 | running << 24`, last exit code), FOREGROUND 6, BACKGROUND 7,
+START 3, STOP 4, SIDELOAD 75 (status as INSTALL; 3 it runs; 16 another signer), STORAGE_SCAN to STORAGE_INSTALL 76-79 (above), STATE 5 (reply `state | restarts << 8 | running << 24`, last exit code), FOREGROUND 6, BACKGROUND 7,
 LIST 8 (`w1` = index), INFO 10, SAVED 11, NAME 12, POLICY_GET 13, POLICY_SET 14, GRANT 15, SUSPEND 16 (a background UI ability goes to `ST_SUSPENDED` 6), RESUME 17 (back to the background; FOREGROUND of a suspended one resumes it into the foreground; both refuse a service ability with `E_REFUSED` and a wrong state with `E_STATE`) (see *Permission policy* below). START carries the permissions this start gives up in bits 16..22 of `w0` (bit 0 files, 1 network, 2 display, 3 shell, 4 allfiles, 5 admin, 6 spawn), STATE reports them in bits 25..31. INFO reports `spawn` in bit 32 of `w1` and `spawn_pages` from bit 33. Status in the reply's `w0`: 0 ok, 1 no such program (INSTALL: not found), 2 no such
 ability (INSTALL: invalid package), 3 wrong state (INSTALL: id differs from the file name), 4 refused (INSTALL: the program
 runs), 5 failed, 6 not marked unsigned, 7 all 16 board entries in use by running or restarting programs (a program that is stopped gives its entry up when another needs one). `progctl` is the command-line client
