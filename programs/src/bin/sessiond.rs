@@ -95,7 +95,7 @@ const OP_APPS: u64 = 20;
 const LIMIT_DEVELOPER: u64 = 1;
 const LIMIT_USB_INSTALL: u64 = 4;
 const LIMIT_USB_FILES: u64 = 8;
-const LIMIT_ALL: u64 = 63;
+const LIMIT_ALL: u64 = 31;
 const LIMITS_FILE: &str = "/data/limits";
 const MAX_APPS: usize = 64;
 /// The admin capability's slot here (`R_FREEZE` to hand on, `R_POWER` for the switch).

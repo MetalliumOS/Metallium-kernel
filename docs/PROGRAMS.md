@@ -39,9 +39,9 @@ Packages of the system image are in `/system/usr/programs/<id>.map`. `INSTALL` c
 re-reads `/data/programs` when it starts. The package's id must equal its file name. `UNINSTALL` refuses while an ability runs.
 
 **A child's account.** The administrator chooses per child (Settings > Child accounts) whether it may use Developer options, install from storage or over USB, show its
-files to a computer, uninstall apps and change app permissions (off: the switches are locked and an app's question is answered no), and which apps it may start. All but the apps start switched off. The session service keeps this (`/data/limits`, which no
+files to a computer and uninstall apps, and which apps it may start. App permissions are always the account's own to change. All but the apps start switched off. The session service keeps this (`/data/limits`, which no
 program reaches) and hands it to the child's manager when it signs in, so a change applies at the next sign-in. The manager refuses the install, uninstall or start
-(status 18), leaves blocked apps out of the launcher's list, and tells the session service which apps there are (`MGR_APPS`), for the administrator's switches. USB
+(status 18), leaves blocked apps out of the launcher's list and the installed list (Settings > Apps), and tells the session service which apps there are (`MGR_APPS`), for the administrator's switches. USB
 control is off while a child is in who may neither use Developer options nor install over USB.
 
 **Sideloading.** `SIDELOAD` installs a package the system does not come with, from `/data/programs/incoming/<id>.map`, as a copy in the user's `/data/programs`: it stays

@@ -186,7 +186,6 @@ const E_NOTALLOWED: u64 = 18;
 const LIMIT_STORAGE_INSTALL: u64 = 2;
 const LIMIT_USB_INSTALL: u64 = 4;
 const LIMIT_UNINSTALL: u64 = 16;
-const LIMIT_PERMISSIONS: u64 = 32;
 /// Control endpoint: what the administrator has taken from this account -> `[OK, the bits, 0]` (0 for anyone but a child), so that Settings shows only what works.
 const OP_LIMITS: u64 = 91;
 /// The window service's call that passes a child's apps on to the session service (`MGR_APPS`; `w0` bits 24.. the stage, `w1 w2` an id or a name).
@@ -1459,10 +1458,6 @@ impl Mgr {
     fn control(&mut self, w: [u64; 3], now: u64) -> [u64; 3] {
         let (op, ab) = (w[0] & 0xFF, ((w[0] >> 8) & 0xFF) as usize);
         let id = id_of(w[1], w[2]);
-        // (a child who may not change permissions: neither way)
-        if matches!(op, OP_POLICY_SET | OP_ASK_SET | OP_GRANT) && self.limited(LIMIT_PERMISSIONS) {
-            return [E_NOTALLOWED, 0, 0];
-        }
         match op {
             OP_LIMITS => [OK, self.child.as_ref().map_or(0, |c| c.0), 0],
             OP_INSTALL => [self.install(&id), 0, 0],
@@ -1561,7 +1556,8 @@ impl Mgr {
             },
             OP_ASK_SET => [self.set_answer(&id, ((w[0] >> 8) & 0xFF) as usize, ((w[0] >> 16) & 3) as u8), 0, 0],
             OP_GRANT => self.grant_back(&id, ((w[0] >> 16) as u8) & PERMISSION_BITS),
-            OP_LIST => match self.programs.get(w[1] as usize) {
+            // (without the apps a child's administrator switched off: Settings > Apps lists from here)
+            OP_LIST => match self.programs.iter().filter(|p| !self.app_blocked(&p.m.id)).nth(w[1] as usize) {
                 Some(program) => {
                     let (a, b) = pack(&program.m.id);
                     [OK, a, b]
@@ -2063,8 +2059,6 @@ impl Mgr {
                     return [OK, 1, 0];
                 }
                 let queued = self.prompts.iter().any(|p| p.0 == id && p.1 as usize == k);
-                // (nobody to ask: the answer would be the child's)
-                let now = now && !self.limited(LIMIT_PERMISSIONS);
                 return match answers_of(&id)[k] {
                     ASK_ALLOWED => [OK, 1, 0],
                     ASK_DENIED => [E_REFUSED, 0, 0],
