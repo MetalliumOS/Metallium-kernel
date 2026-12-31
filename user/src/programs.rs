@@ -567,6 +567,8 @@ pub fn console_session() -> ! {
             let restarts = sysinfo_at(3, d)[4];
             if restarts != console_restarts {
                 console_restarts = restarts;
+                // (built again, its capabilities are those it was made with: the power right is given to it anew, for the next session it is handed)
+                power_slot = svc(5, ADMIN_SLOT, d, 0x800, 0, 0)[0] as i64;
                 if started0 && live {
                     println!("[client] tty 0: the console was built again; it is handed the session again");
                     started0 = false;

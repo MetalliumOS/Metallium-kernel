@@ -562,6 +562,7 @@ impl Svc {
         let Some(i) = self.sessions.iter().position(|s| s.id == id) else { return [E_BAD, 0, 0] };
         let s = self.sessions.remove(i);
         let _ = s.child.kill();
+        let _ = s.child.wait(); // (collected: an ended manager nobody waits for keeps its task slot)
         if let Some((ep, _)) = s.ctl {
             let _ = ep.destroy();
         }
