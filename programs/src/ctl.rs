@@ -31,6 +31,11 @@ fn ask(w: [u64; 3]) -> Option<[u64; 3]> {
     (st == 0 && r[0] == 0).then_some(r)
 }
 
+/// What the administrator has taken from this account (the window protocol's `child` bits); 0 for anyone but a child.
+pub fn limits() -> u64 {
+    ask([91, 0, 0]).map_or(0, |r| r[1])
+}
+
 /// How a program's first ability is doing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct State {
@@ -126,6 +131,7 @@ pub fn install_refusal(status: u64) -> &'static str {
         9 => "Its signature does not match",
         16 => "Installed app has another signer: uninstall it first",
         17 => "Larger than 4 MiB",
+        18 => "The administrator has not allowed this",
         _ => "It could not be installed",
     }
 }

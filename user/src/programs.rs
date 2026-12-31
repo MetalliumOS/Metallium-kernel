@@ -804,6 +804,7 @@ impl DevPush {
             8 => "it is signed with a key this phone does not trust",
             9 => "its signature does not match",
             16 => "an app of this name signed with another key is installed (uninstall it first)",
+            18 => "the administrator has not allowed this account to install apps",
             _ => "the program manager could not install it",
         };
         println!("[push] {id}: not installed: {why}");

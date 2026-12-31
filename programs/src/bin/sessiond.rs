@@ -38,6 +38,12 @@ use metallium_programs::*;
 //   LOOK_OF w0 = 9, w1 w2 = a user name -> [OK, look, 0], or [E_BAD, 0, 0] if that user never sent one: a login screen may draw itself with the last user's look
 //          (ACTIVE: the screen task asks it after a login, to learn whose session has the screen (until each session has its own screen, the newest login has it)
 //   ADMIN  w0 = 10 | task id << 8 -> [OK, 1 if the task belongs to the session of an administrator (it is the screen task that logged the session in, or a program started by that session's program manager), else 0, 0]: the compositor and the network service ask it before they let Settings change the clock or the address
+//   CHILD  w0 = 19 | what << 8 | uid << 16: what the administrator allows a child's account (only the screen task, and `what` 0..=4 only when its session is an administrator's and
+//          `uid` a child's): 0 GET -> [OK, the blocked bits (`LIMIT_*`), how many apps]; 1 SET, `w1` = the bits; 2 APP, `w1` = an index -> [OK | blocked << 8, the app's id];
+//          3 NAME, `w1` = an index -> [OK, its name]; 4 BLOCK, `w1 w2` = an app's id, `uid` bit 16 set to allow it again; 5 MINE -> [OK, the blocked bits of the sender's own
+//          session (0 for anyone but a child), 0]. Kept in /data/limits (`uid bits id,id` a line); a child with no line has everything in `LIMIT_ALL` blocked.
+//   APPS   w0 = 20 | stage << 8: the apps of the session the sender logged in, as its program manager tells them (kept in /data/apps-UID, names only, for the
+//          administrator, who cannot read the child's files): 0 begin, 1 an id (`w1 w2`), 2 that app's name, 3 end
 //   NETCONF_GET w0 = 11 -> [OK | static << 8, w1 w2 = the address and mask, the gateway and name server (four IPv4 addresses as 32-bit words)]: the network address an administrator set by hand,
 //          kept in /data/netconf; static 0 when it comes from DHCP. The network service asks once, when the first program uses it
 //   NETCONF_SET w0 = 12, w1 w2 as above (both 0: DHCP) -> [OK, 0, 0]; only the network service (role 19) may, and only after it has checked an administrator asked
@@ -83,6 +89,15 @@ const OP_LOGS: u64 = 18;
 const LOGS_FILE: &str = "/data/keep-logs";
 /// The console's role: the screen task.
 const CONSOLE_ROLE: u64 = 13;
+const OP_CHILD: u64 = 19;
+const OP_APPS: u64 = 20;
+/// What can be taken from a child's account (a bit set: not allowed); 2 (installing from storage), 16 (uninstalling) and 32 (changing app permissions) are the program manager's alone to know.
+const LIMIT_DEVELOPER: u64 = 1;
+const LIMIT_USB_INSTALL: u64 = 4;
+const LIMIT_USB_FILES: u64 = 8;
+const LIMIT_ALL: u64 = 63;
+const LIMITS_FILE: &str = "/data/limits";
+const MAX_APPS: usize = 64;
 /// The admin capability's slot here (`R_FREEZE` to hand on, `R_POWER` for the switch).
 const ADMIN: u64 = 7;
 const SYS_POWER: u64 = 42;
@@ -205,6 +220,8 @@ struct Svc {
     theme_half: Option<[u64; 2]>,
     /// The address set by hand (two words: address and mask, gateway and name server), if any.
     netconf: Option<(u64, u64)>,
+    /// The apps a child's program manager is telling (`OP_APPS`): the session's uid and `id<TAB>name` lines so far.
+    apps_told: Option<(u32, Vec<(String, String)>)>,
     /// An account was deleted: the machine restarts once the answer is sent.
     restart: bool,
 }
@@ -224,6 +241,112 @@ impl Svc {
             }
         }
         v
+    }
+
+    /// What is blocked for account `uid` (a child's): the bits and the apps.
+    fn limits(uid: u32) -> (u64, Vec<String>) {
+        let t = fs::read_to_string(LIMITS_FILE).unwrap_or_default();
+        for line in t.lines() {
+            let mut f = line.split(' ');
+            if f.next().and_then(|u| u.parse::<u32>().ok()) == Some(uid) {
+                let bits = f.next().and_then(|b| b.parse::<u64>().ok()).unwrap_or(LIMIT_ALL);
+                return (bits, f.next().unwrap_or("").split(',').filter(|a| !a.is_empty()).map(String::from).collect());
+            }
+        }
+        (LIMIT_ALL, Vec::new())
+    }
+
+    fn keep_limits(uid: u32, limits: Option<(u64, &[String])>) -> bool {
+        let old = fs::read_to_string(LIMITS_FILE).unwrap_or_default();
+        let mut t: String = old.lines().filter(|l| l.split(' ').next().and_then(|u| u.parse::<u32>().ok()) != Some(uid)).map(|l| format!("{l}\n")).collect();
+        if let Some((bits, apps)) = limits {
+            t.push_str(&format!("{uid} {bits} {}\n", apps.join(",")));
+        }
+        fs::write(LIMITS_FILE, t.as_bytes()).is_ok() && fs::sync().is_ok()
+    }
+
+    fn told_apps(uid: u32) -> Vec<(String, String)> {
+        let t = fs::read_to_string(&format!("/data/apps-{uid}")).unwrap_or_default();
+        t.lines().filter_map(|l| l.split_once('\t')).map(|(a, b)| (String::from(a), String::from(b))).collect()
+    }
+
+    /// The account of the newest session `sender` logged in.
+    fn account_of(&self, sender: u64) -> Option<&Account> {
+        let uid = self.sessions.iter().rev().find(|s| s.by == sender)?.uid;
+        self.accounts.iter().find(|a| a.uid == uid)
+    }
+
+    /// The blocked bits of the session `sender` logged in: none but a child's.
+    fn mine(&self, sender: u64) -> u64 {
+        self.account_of(sender).filter(|a| a.child).map_or(0, |a| Self::limits(a.uid).0)
+    }
+
+    fn child(&mut self, sender: u64, what: u64, uid: u32, a: u64, b: u64) -> [u64; 3] {
+        if svc(SYSINFO, 3, sender, 0, 0, 0)[5] != CONSOLE_ROLE {
+            return [E_BAD, 0, 0];
+        }
+        if what == 5 {
+            return [OK, self.mine(sender), 0];
+        }
+        let (allow, uid) = (uid & 1 << 16 != 0, uid & 0xFFFF);
+        if !self.account_of(sender).is_some_and(|me| me.admin) || !self.accounts.iter().any(|x| x.uid == uid && x.child) {
+            return [E_DENIED, 0, 0];
+        }
+        let (bits, mut blocked) = Self::limits(uid);
+        let words = |s: &str| {
+            let mut raw = [0u8; 16];
+            let n = s.len().min(16);
+            raw[..n].copy_from_slice(&s.as_bytes()[..n]);
+            (u64::from_le_bytes(raw[..8].try_into().unwrap()), u64::from_le_bytes(raw[8..].try_into().unwrap()))
+        };
+        match what {
+            0 => [OK, bits, Self::told_apps(uid).len() as u64],
+            1 => [if Self::keep_limits(uid, Some((a & LIMIT_ALL, &blocked))) { OK } else { E_FAILED }, 0, 0],
+            2 | 3 => {
+                let Some((id, name)) = Self::told_apps(uid).into_iter().nth(a as usize) else { return [E_BAD, 0, 0] };
+                let (x, y) = words(if what == 2 { &id } else { &name });
+                [OK | (blocked.contains(&id) as u64) << 8, x, y]
+            }
+            4 => {
+                let Some(id) = text_of(a, b).filter(|id| valid_app(id)) else { return [E_BAD, 0, 0] };
+                blocked.retain(|x| *x != id);
+                if !allow && blocked.len() < MAX_APPS {
+                    blocked.push(id);
+                }
+                [if Self::keep_limits(uid, Some((bits, &blocked))) { OK } else { E_FAILED }, 0, 0]
+            }
+            _ => [E_BAD, 0, 0],
+        }
+    }
+
+    fn apps(&mut self, sender: u64, stage: u64, a: u64, b: u64) -> [u64; 3] {
+        if svc(SYSINFO, 3, sender, 0, 0, 0)[5] != CONSOLE_ROLE {
+            return [E_BAD, 0, 0];
+        }
+        let Some(uid) = self.account_of(sender).filter(|x| x.child).map(|x| x.uid) else { return [E_DENIED, 0, 0] };
+        if stage == 0 {
+            self.apps_told = Some((uid, Vec::new()));
+            return [OK, 0, 0];
+        }
+        let Some((_, list)) = self.apps_told.as_mut().filter(|t| t.0 == uid) else { return [E_BAD, 0, 0] };
+        let text = text_of(a, b);
+        match (stage, text) {
+            (1, Some(id)) if valid_app(&id) && list.len() < MAX_APPS => list.push((id, String::new())),
+            (2, Some(name)) => {
+                if let Some(last) = list.last_mut() {
+                    last.1 = name.replace(['\t', '\n'], " ");
+                }
+            }
+            (3, _) => {
+                let t: String = list.iter().map(|(i, n)| format!("{i}\t{n}\n")).collect();
+                self.apps_told = None;
+                if fs::write(&format!("/data/apps-{uid}"), t.as_bytes()).is_err() || fs::sync().is_err() {
+                    return [E_FAILED, 0, 0];
+                }
+            }
+            _ => return [E_BAD, 0, 0],
+        }
+        [OK, 0, 0]
     }
 
     fn load_netconf() -> Option<(u64, u64)> {
@@ -287,6 +410,9 @@ impl Svc {
         if svc(SYSINFO, 3, sender, 0, 0, 0)[5] != CONSOLE_ROLE {
             return [E_BAD, 0, 0];
         }
+        if self.mine(sender) & LIMIT_DEVELOPER != 0 {
+            return [E_DENIED, 0, 0];
+        }
         let ok = if on { fs::write(USB_FILE, b"1\n").is_ok() } else { fs::read_to_string(USB_FILE).is_err() || fs::remove_file(USB_FILE).is_ok() };
         [if ok && fs::sync().is_ok() { OK } else { E_BAD }, 0, 0]
     }
@@ -299,6 +425,9 @@ impl Svc {
         if action >= 2 || (action == 1) == was {
             return [OK, was as u64, 0];
         }
+        if self.mine(sender) & LIMIT_DEVELOPER != 0 {
+            return [E_DENIED, 0, 0];
+        }
         let ok = if action == 1 { fs::write(LOGS_FILE, b"1\n").is_ok() } else { fs::remove_file(LOGS_FILE).is_ok() };
         [if ok && fs::sync().is_ok() { OK } else { E_BAD }, action, 0]
     }
@@ -309,7 +438,11 @@ impl Svc {
         }
         let Some(name) = self.sessions.iter().rev().find(|s| s.by == sender).map(|s| s.name.clone()) else { return [E_BAD, 0, 0] };
         let text = fs::read_to_string(FILES_FILE).unwrap_or_default();
-        let was = text.lines().any(|l| l == name);
+        let blocked = self.mine(sender) & LIMIT_USB_FILES != 0;
+        let was = !blocked && text.lines().any(|l| l == name);
+        if blocked && action == 1 {
+            return [E_DENIED, 0, 0];
+        }
         if action >= 2 || (action == 1) == was {
             return [OK, was as u64, 0];
         }
@@ -410,6 +543,11 @@ impl Svc {
             // service has (`SESSIOND_BUDGET` in user/src/programs.rs); past that the spawn fails, and the login with it, as if the passphrase were wrong)
             cmd.files(true).scope(&home).quota(HOME_QUOTA).budget_pages(SESSION_PAGES).heap_pages(MANAGER_HEAP_PAGES);
             cmd.give(ep.0 as u8, 0, 0b111);
+            // (a child's manager is told what it may not do, and which apps it may not start: fixed for the session)
+            if self.accounts.iter().any(|a| a.uid == uid && a.child) {
+                let (bits, apps) = Self::limits(uid);
+                cmd.arg("child").arg(&format!("{bits}")).arg(&apps.join(","));
+            }
             // (no display endpoint here: the console of the tty the user logged in on makes its own and grants a send copy straight to this manager, slot 3 --
             // the conductor's capability table has no room for one more slot per session, see docs/MULTIUSER-PLAN.md)
             // (network too: a program whose manifest says `permission = network` gets a network session from the manager, which can only hand out what it holds)
@@ -443,6 +581,10 @@ impl Svc {
             let _ = fs::write("/data/lastuser", name.as_bytes());
         }
         self.sessions.push(Session { id, uid, name: name.clone(), by, ctl, child });
+        // (no cable control while a child who may neither use Developer options nor install over USB is in: off, but still remembered)
+        if self.no_cable(uid) {
+            svc(SYS_POWER, ADMIN, 3, 0, 0, 0);
+        }
         [OK, id, 0]
     }
 
@@ -558,6 +700,11 @@ impl Svc {
         [if r[0] == 0 { OK } else { E_FAILED }, 0, 0]
     }
 
+    fn no_cable(&self, uid: u32) -> bool {
+        let both = LIMIT_DEVELOPER | LIMIT_USB_INSTALL;
+        self.accounts.iter().any(|a| a.uid == uid && a.child) && Self::limits(uid).0 & both == both
+    }
+
     fn logout(&mut self, id: u64) -> [u64; 3] {
         let Some(i) = self.sessions.iter().position(|s| s.id == id) else { return [E_BAD, 0, 0] };
         let s = self.sessions.remove(i);
@@ -568,6 +715,9 @@ impl Svc {
         }
         let _ = fs::sync();
         let _ = store_call(LFS_DOMAIN_LOCK, s.uid, 0, &[]); // the user's files are sealed again
+        if self.no_cable(s.uid) && fs::read_to_string(USB_FILE).is_ok() {
+            svc(SYS_POWER, ADMIN, 3, 1, 0, 0);
+        }
         println!("[sessiond] session {id} ended");
         [OK, 0, 0]
     }
@@ -627,6 +777,8 @@ impl Svc {
                 secret.iter_mut().for_each(|b| *b = 0);
                 r
             }
+            OP_CHILD => self.child(sender, (w[0] >> 8) & 0xFF, ((w[0] >> 16) & 0x1_FFFF) as u32, w[1], w[2]),
+            OP_APPS => self.apps(sender, (w[0] >> 8) & 0xFF, w[1], w[2]),
             OP_NETCONF_GET => self.netconf.map_or([OK, 0, 0], |(a, b)| [OK | 1 << 8, a, b]),
             OP_NETCONF_SET => self.set_netconf(sender, w[1], w[2]),
             OP_ADMIN => [OK, self.task_is_admin((w[0] >> 8) & 0xFFFF_FFFF) as u64, 0],
@@ -689,6 +841,19 @@ impl Svc {
     }
 }
 
+fn text_of(a: u64, b: u64) -> Option<String> {
+    let mut raw = [0u8; 16];
+    raw[..8].copy_from_slice(&a.to_le_bytes());
+    raw[8..].copy_from_slice(&b.to_le_bytes());
+    let n = raw.iter().position(|&c| c == 0).unwrap_or(16);
+    core::str::from_utf8(&raw[..n]).ok().filter(|s| !s.is_empty()).map(String::from)
+}
+
+/// An app's id as the limits file can hold it.
+fn valid_app(id: &str) -> bool {
+    id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+}
+
 /// Delete `dir` and everything under it. The file system lists a directory a page at a time, so a long one is listed again until nothing is left; a name the
 /// page's end may have cut (the last, when the page is full) is left for the next round, and a name that is not text is still deleted by its bytes' text.
 fn remove_tree(dir: &str) {
@@ -745,6 +910,9 @@ fn finish_removals() {
         }
         let r = store_call(LFS_DOMAIN_REMOVE, uid, 0, &[]);
         accounts.retain(|a| a.uid != uid);
+        // (an account made later may get the same number)
+        let _ = Svc::keep_limits(uid, None);
+        let _ = fs::remove_file(&format!("/data/apps-{uid}"));
         looks.retain(|(n, _)| n != name);
         // (an account made again under this name starts with the switch off)
         if let Ok(t) = fs::read_to_string(FILES_FILE) {
@@ -757,7 +925,8 @@ fn finish_removals() {
     }
     let mut a = String::new();
     for x in &accounts {
-        a.push_str(&format!("{}:{}:{}\n", x.uid, x.name, x.admin as u8));
+        let role = if x.admin { ROLE_ADMIN } else if x.child { ROLE_CHILD } else { 0 };
+        a.push_str(&format!("{}:{}:{role}\n", x.uid, x.name));
     }
     let mut l = String::new();
     for (n, w) in &looks {
@@ -774,7 +943,7 @@ fn finish_removals() {
 program!("sessiond", |_c| {
     process::set_capabilities(SPAWN as u64, FACTORY as u64);
     finish_removals();
-    let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last(), looks: Svc::load_looks(), theme: Svc::load_theme(), theme_half: None, netconf: Svc::load_netconf(), restart: false };
+    let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last(), looks: Svc::load_looks(), theme: Svc::load_theme(), theme_half: None, netconf: Svc::load_netconf(), restart: false, apps_told: None };
     println!("[sessiond] up: {} account(s)", svc.accounts.len());
     Svc::restore_usb();
     let ctl = Endpoint(0);

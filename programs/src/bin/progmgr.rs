@@ -180,6 +180,17 @@ const E_NOSLOT: u64 = 7; // all 16 board entries are in use
 const E_UNAVAIL: u64 = 10; // (service registry) nobody provides that service now
 const E_VERSION: u64 = 11; // (service registry) the provider's version is lower than the one asked for; w2 = the provider's (UPDATE: not newer than the installed one)
 const E_TOOBIG: u64 = 17; // (storage) the package is larger than the manager reads
+/// The administrator has not allowed this account that.
+const E_NOTALLOWED: u64 = 18;
+/// What can be taken from a child's account (the session service's `LIMIT_*`): the ones this manager enforces.
+const LIMIT_STORAGE_INSTALL: u64 = 2;
+const LIMIT_USB_INSTALL: u64 = 4;
+const LIMIT_UNINSTALL: u64 = 16;
+const LIMIT_PERMISSIONS: u64 = 32;
+/// Control endpoint: what the administrator has taken from this account -> `[OK, the bits, 0]` (0 for anyone but a child), so that Settings shows only what works.
+const OP_LIMITS: u64 = 91;
+/// The window service's call that passes a child's apps on to the session service (`MGR_APPS`; `w0` bits 24.. the stage, `w1 w2` an id or a name).
+const MGR_APPS: u64 = 99;
 const E_SIGNER: u64 = 16; // UPDATE: signed by another key than the installed version
 /// How long (ticks, counted only while it runs) an update stays on trial: a crash loop within it rolls the update back by itself.
 const PROBATION: u64 = 1000;
@@ -339,6 +350,8 @@ fn stamp(bytes: &[u8]) -> (usize, u32) {
 }
 
 struct Mgr {
+    /// A child's account: the blocked bits and the apps it may not start, as the session service gave them at the login. `None`: not a child's.
+    child: Option<(u64, Vec<String>)>,
     board_slot: u64,
     board: *mut u8,
     program_ep: Endpoint,
@@ -648,6 +661,10 @@ impl Mgr {
     /// Install an app from `/data/programs/incoming/ID.map`: one the system does not come with, signed as any package must be, and claiming none of the system's roles (it could not
     /// be removed again). Over an installed copy only from the same signer, and not while it runs. It is a copy in the user's `/data/programs`, so it stays over restarts.
     fn sideload(&mut self, id: &str) -> u64 {
+        if self.limited(LIMIT_USB_INSTALL) {
+            let _ = fs::remove_file(&incoming_path(id));
+            return E_NOTALLOWED;
+        }
         if fs::metadata(&sys_path(id)).is_ok() {
             return E_REFUSED;
         }
@@ -735,7 +752,7 @@ impl Mgr {
                             f.asks = [m.files, m.network, m.spawn, m.tasks, m.camera, m.media, m.notifications, m.microphone, m.location, m.contacts].iter().enumerate().fold(0, |b, (k, on)| b | (*on as u64) << k);
                             f.installed = self.programs.iter().any(|p| p.m.id == m.id);
                             f.stamp = stamp(&bytes);
-                            f.status = self.vet(&f.id, &bytes).err().unwrap_or(OK);
+                            f.status = if self.limited(LIMIT_STORAGE_INSTALL) { E_NOTALLOWED } else { self.vet(&f.id, &bytes).err().unwrap_or(OK) };
                         }
                     }
                 }
@@ -748,6 +765,9 @@ impl Mgr {
 
     /// Install what the last scan found at `n`, if the file is still the one that was shown.
     fn storage_install(&mut self, n: usize) -> u64 {
+        if self.limited(LIMIT_STORAGE_INSTALL) {
+            return E_NOTALLOWED;
+        }
         let Some((path, id, seen)) = self.found.get(n).map(|f| (f.path.clone(), f.id.clone(), f.stamp)) else { return E_NOAPP };
         if fs::metadata(&path).map_or(true, |md| md.len > MAX_STORAGE_PACKAGE) {
             return E_NOAPP;
@@ -760,7 +780,39 @@ impl Mgr {
     }
 
     /// Whether `id` is the user's to remove. (The system's own programs are not: without the shell, the home screen, Settings or the picker there would be no way back.)
+    /// Whether the administrator has taken `limit` from this account.
+    fn limited(&self, limit: u64) -> bool {
+        self.child.as_ref().is_some_and(|c| c.0 & limit != 0)
+    }
+
+    fn app_blocked(&self, id: &str) -> bool {
+        self.child.as_ref().is_some_and(|c| c.1.iter().any(|a| a == id))
+    }
+
+    /// An app the launcher shows (before what the administrator blocks).
+    fn listed(m: &Manifest) -> bool {
+        Self::app_ability(m).is_some() && !m.picker
+    }
+
+    /// A child's apps that the administrator may switch off, as `id` and name: those the launcher lists, without the system's own.
+    fn switchable(&self) -> Vec<(String, String)> {
+        self.programs.iter().map(|p| &p.m).filter(|m| Self::listed(m) && !(m.shell || m.settings || m.launcher || m.desktop || m.admin)).map(|m| (m.id.clone(), m.name.clone())).collect()
+    }
+
+    /// Tell the session service a child's apps, through the window service. `false`: not told (no display endpoint yet, say).
+    fn tell_apps(apps: &[(String, String)]) -> bool {
+        let send = |stage: u64, a: u64, b: u64| matches!(DISPLAY.call([MGR_APPS | stage << 24, a, b]), Ok(r) if r[0] == 0);
+        let text = |stage: u64, t: &str| {
+            let (a, b) = pack(t);
+            send(stage, a, b)
+        };
+        send(0, 0, 0) && apps.iter().all(|(id, name)| text(1, id) && text(2, name)) && send(3, 0, 0)
+    }
+
     fn removable(&self, id: &str) -> u64 {
+        if self.limited(LIMIT_UNINSTALL) {
+            return E_NOTALLOWED;
+        }
         match self.program(id) {
             None => E_NOAPP,
             Some(m) if m.shell || m.settings || m.picker || m.admin || m.launcher || m.desktop => E_REFUSED,
@@ -961,6 +1013,9 @@ impl Mgr {
     }
 
     fn start_any(&mut self, id: &str, ab: usize, off: u8) -> [u64; 3] {
+        if self.app_blocked(id) {
+            return [E_NOTALLOWED, 0, 0];
+        }
         let Some(m) = self.program(id) else { return [E_NOAPP, 0, 0] };
         if ab >= m.abilities.len() {
             return [E_NOABILITY, 0, 0];
@@ -1253,13 +1308,13 @@ impl Mgr {
     /// The launcher's view: the `n`-th installed app.
     /// (the picker is not listed: it comes when an app asks for it, and is not in the launcher or recents)
     fn app_at(&self, n: usize) -> Option<&Manifest> {
-        self.programs.iter().map(|p| &p.m).filter(|m| Self::app_ability(m).is_some() && !m.picker).nth(n)
+        self.programs.iter().map(|p| &p.m).filter(|m| Self::listed(m) && !self.app_blocked(&m.id)).nth(n)
     }
 
     /// Recents: the running apps (their UI ability has a task), the one in front last first, then those that never were in front; each with its task and its place in
     /// `app_at`'s order.
     fn running_apps(&self) -> Vec<(u64, usize)> {
-        let apps: Vec<&str> = self.programs.iter().map(|p| &p.m).filter(|m| Self::app_ability(m).is_some() && !m.picker).map(|m| m.id.as_str()).collect();
+        let apps: Vec<&str> = self.programs.iter().map(|p| &p.m).filter(|m| Self::listed(m) && !self.app_blocked(&m.id)).map(|m| m.id.as_str()).collect();
         let mut order: Vec<&str> = self.recent.iter().map(|s| s.as_str()).collect();
         order.extend(apps.iter().copied().filter(|a| !self.recent.iter().any(|r| r == a)));
         let mut v = Vec::new();
@@ -1404,7 +1459,12 @@ impl Mgr {
     fn control(&mut self, w: [u64; 3], now: u64) -> [u64; 3] {
         let (op, ab) = (w[0] & 0xFF, ((w[0] >> 8) & 0xFF) as usize);
         let id = id_of(w[1], w[2]);
+        // (a child who may not change permissions: neither way)
+        if matches!(op, OP_POLICY_SET | OP_ASK_SET | OP_GRANT) && self.limited(LIMIT_PERMISSIONS) {
+            return [E_NOTALLOWED, 0, 0];
+        }
         match op {
+            OP_LIMITS => [OK, self.child.as_ref().map_or(0, |c| c.0), 0],
             OP_INSTALL => [self.install(&id), 0, 0],
             OP_SIDELOAD => [self.sideload(&id), 0, 0],
             OP_STORAGE_SCAN => [OK, self.storage_scan(), 0],
@@ -1648,6 +1708,9 @@ impl Mgr {
 
     /// Install `/data/programs/incoming/ID.map` over the installed version.
     fn update(&mut self, id: &str) -> [u64; 3] {
+        if self.limited(LIMIT_STORAGE_INSTALL) && self.limited(LIMIT_USB_INSTALL) {
+            return [E_NOTALLOWED, 0, 0];
+        }
         let Some(old_signer) = self.programs.iter().find(|p| p.m.id == id).map(|p| p.signer.clone()) else { return [E_NOAPP, 0, 0] };
         if self.insts.iter().any(|i| i.program == id && self.running(i)) {
             return [E_REFUSED, 0, 0];
@@ -2000,6 +2063,8 @@ impl Mgr {
                     return [OK, 1, 0];
                 }
                 let queued = self.prompts.iter().any(|p| p.0 == id && p.1 as usize == k);
+                // (nobody to ask: the answer would be the child's)
+                let now = now && !self.limited(LIMIT_PERMISSIONS);
                 return match answers_of(&id)[k] {
                     ASK_ALLOWED => [OK, 1, 0],
                     ASK_DENIED => [E_REFUSED, 0, 0],
@@ -2126,7 +2191,7 @@ impl Mgr {
                     return [OK, p.widget.0 as u64, p.widget.1 as u64];
                 }
                 if op == OP_APP_NAME {
-                    return match self.program(&id).filter(|m| Self::app_ability(m).is_some()) {
+                    return match self.program(&id).filter(|m| Self::app_ability(m).is_some() && !self.app_blocked(&m.id)) {
                         Some(m) => {
                             let (a, b) = pack(&m.name);
                             [OK, a, b]
@@ -2687,7 +2752,14 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, shared: shared::Shared::default(), tiles: tile::Tiles::default(), board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), found: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), front: None, recent: Vec::new(), prompts: Vec::new(), pick: None, picked: Vec::new(), keys, policy };
+    let child = {
+        let mut a = metallium_programs::env::args().skip(1);
+        (a.next().as_deref() == Some("child")).then(|| {
+            let bits = a.next().and_then(|b| b.parse().ok()).unwrap_or(u64::MAX);
+            (bits, a.next().unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect())
+        })
+    };
+    let mut m = Mgr { child, board_slot: board_slot as u64, shared: shared::Shared::default(), tiles: tile::Tiles::default(), board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), found: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), front: None, recent: Vec::new(), prompts: Vec::new(), pick: None, picked: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // a package pushed from a debugging host (`<id>.dev` beside its copy: user/src/programs.rs, `DevPush`) lasts until the manager starts again: then the installed one is back
     if let Ok(list) = fs::read_dir("/data/programs") {
@@ -2758,8 +2830,17 @@ program!("progmgr", |_c| {
     // sleeping until the next tick has passed, or each request would cost a tick)
     let mut listen_until = 0;
     let mut tended = u64::MAX;
+    // (a child's apps as last told to the session service: told again when they change)
+    let (mut told, mut tell_at) = (None, 0);
     loop {
         let now = ticks();
+        if m.child.is_some() && now >= tell_at {
+            tell_at = now + 200;
+            let apps = m.switchable();
+            if told.as_ref() != Some(&apps) && Mgr::tell_apps(&apps) {
+                told = Some(apps);
+            }
+        }
         if !pending.is_empty() && now >= retry_at {
             retry_at = now + 100;
             let ids = core::mem::take(&mut pending);

@@ -38,6 +38,12 @@ Packages of the system image are in `/system/usr/programs/<id>.map`. `INSTALL` c
 `/data/programs/<id>.map` (the data partition holds few files, so a package is one file, not a directory tree); the manager
 re-reads `/data/programs` when it starts. The package's id must equal its file name. `UNINSTALL` refuses while an ability runs.
 
+**A child's account.** The administrator chooses per child (Settings > Child accounts) whether it may use Developer options, install from storage or over USB, show its
+files to a computer, uninstall apps and change app permissions (off: the switches are locked and an app's question is answered no), and which apps it may start. All but the apps start switched off. The session service keeps this (`/data/limits`, which no
+program reaches) and hands it to the child's manager when it signs in, so a change applies at the next sign-in. The manager refuses the install, uninstall or start
+(status 18), leaves blocked apps out of the launcher's list, and tells the session service which apps there are (`MGR_APPS`), for the administrator's switches. USB
+control is off while a child is in who may neither use Developer options nor install over USB.
+
 **Sideloading.** `SIDELOAD` installs a package the system does not come with, from `/data/programs/incoming/<id>.map`, as a copy in the user's `/data/programs`: it stays
 over restarts, for that user. It is checked as any install (structure, id, signature) and refused if the system image has a program of that id, if the manifest claims a
 system role (`shell`, `admin`, `allfiles`, `role = ...`), if it runs, or if the installed copy has another signer. No newer version is asked for, so a developer can
