@@ -61,13 +61,15 @@ struct BlkDev {
     /// The rings to the block driver (docs/DRIVER-PLAN.md, stage 2): shared by every copy of this device in the server, which runs one request at a time.
     ring: &'static RefCell<BlkRing>,
     /// Read-ahead: the sectors after the last one read (see `Window`). Shared by every copy of the device, like the ring.
-    win: &'static RefCell<Window>,
+    win: &'static RefCell<Windows>,
 }
 
 /// What the store reads from the partition is mostly one block after the other (a file written in one go lies in the log in order), and a request for
-/// 32 KiB costs little more than one for 4 KiB, so a read that is not in the window fetches the next 32 KiB from where it starts. The window holds the
-/// disk's bytes as they are (the ciphertext of an encrypted volume, not a user's files), is dropped by every write, and a restarted server starts without
-/// one, so it can never show anything the disk does not have.
+/// 32 KiB costs little more than one for 4 KiB, so a read that is not in a window fetches the next 32 KiB from where it starts. There are several
+/// windows, the one used longest ago giving way: reading a user's file alternates between its data and the blocks with the data's seals (`twin_key`), which
+/// lie elsewhere, and with one window each threw the other out (64 KiB read for every 4 KiB of the file). The windows hold the disk's bytes as they are
+/// (the ciphertext of an encrypted volume, not a user's files), are all dropped by every write, and a restarted server starts without any, so they can
+/// never show anything the disk does not have.
 struct Window {
     first: u64,
     /// Sectors held (0: nothing).
@@ -76,9 +78,13 @@ struct Window {
 }
 
 const WINDOW_SECTORS: u64 = 64;
+const WINDOWS: usize = 4;
 
-fn blk_window() -> &'static RefCell<Window> {
-    Box::leak(Box::new(RefCell::new(Window { first: 0, n: 0, data: alloc::vec![0u8; WINDOW_SECTORS as usize * 512] })))
+/// The windows, the one used last first.
+type Windows = [Window; WINDOWS];
+
+fn blk_window() -> &'static RefCell<Windows> {
+    Box::leak(Box::new(RefCell::new(core::array::from_fn(|_| Window { first: 0, n: 0, data: alloc::vec![0u8; WINDOW_SECTORS as usize * 512] }))))
 }
 
 impl BlkDev {
@@ -96,7 +102,7 @@ impl BlkDev {
             return Err(());
         }
         if op == BLK_WRITE {
-            self.win.borrow_mut().n = 0; // (before the write, so that a failed one cannot leave an old window behind)
+            self.win.borrow_mut().iter_mut().for_each(|w| w.n = 0); // (before the write, so that a failed one cannot leave an old window behind)
         }
         self.run_req(Req { write: op == BLK_WRITE, flush: false, sector: self.base + sector, offset: 0, len: count as u32 * 512, flags: 0 })
     }
@@ -140,8 +146,13 @@ impl BlkDev {
     /// `dst.len() / 512` sectors from `sector`, from the window if they are in it, else after fetching the window from `sector` on.
     fn read_cached(&self, sector: u64, dst: &mut [u8]) -> Result<(), ()> {
         let count = (dst.len() / 512) as u64;
-        let mut w = self.win.borrow_mut();
-        if !(w.n > 0 && sector >= w.first && sector + count <= w.first + w.n) {
+        let mut all = self.win.borrow_mut();
+        let holds = |w: &Window| w.n > 0 && sector >= w.first && sector + count <= w.first + w.n;
+        // (the window that has it, else the one used longest ago; either way it moves to the front)
+        let at = all.iter().position(holds).unwrap_or(WINDOWS - 1);
+        all[..=at].rotate_right(1);
+        let w = &mut all[0];
+        if !holds(w) {
             let end = self.blocks * 8;
             if count == 0 || sector + count > end {
                 return Err(());
