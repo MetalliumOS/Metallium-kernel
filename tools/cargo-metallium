@@ -24,7 +24,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OS = os.environ.get("METALLIUM_OS_DIR") or os.path.abspath(os.path.join(HERE, ".."))
 TARGET = "aarch64-unknown-none-softfloat"
 FP_TARGET = "aarch64-unknown-none"
-PIE = ["-C", "relocation-model=pic", "-C", "link-arg=-pie", "-C", "link-arg=--no-dynamic-linker", "-C", "link-arg=-znorelro"]
+PIE = ["-C", "relocation-model=pic", "-C", "link-arg=-pie", "-C", "link-arg=--no-dynamic-linker", "-C", "link-arg=-znorelro", "--cfg", 'getrandom_backend="custom"']
+# The desktop's checkout, whose UI toolkit an app with a window uses.
+DESKTOP = os.path.abspath(os.environ.get("METALLIUM_DESKTOP_DIR") or os.path.join(OS, "..", "Metallium-window-service"))
 
 
 def die(msg):
@@ -65,6 +67,90 @@ panic = "abort"
 opt-level = "s"
 lto = true
 codegen-units = 1
+"""
+
+WINDOW_DEPS = """
+# the system's UI toolkit, from the desktop's checkout
+[dependencies.metallium-window]
+path = "{desktop}/crates/metallium-window"
+features = ["os"]
+
+# the toolkit and the app must use the same SDK: the local one
+[patch."https://github.com/MetalliumOS/Metallium-kernel"]
+metallium-programs = {{ path = "{os}/programs" }}
+metallium-gfx = {{ path = "{os}/libs/metallium-gfx" }}
+"""
+
+WINDOW_SRC = """#![no_std]
+#![no_main]
+extern crate alloc;
+use alloc::format;
+use metallium_programs::app::*;
+use metallium_programs::*;
+use metallium_window::os::app::{{self, AppWindow, View}};
+use metallium_window::proto::Phase;
+use metallium_window::ui::{{Frame, Rect, Tone}};
+
+/// What the window shows: its state, and where the button was last drawn.
+struct Page {{
+    count: u32,
+    button: Rect,
+    pressed: bool,
+}}
+
+impl View for Page {{
+    fn draw(&mut self, f: &mut Frame) {{
+        // `safe` is the window without the status bar and the navigation bar
+        let safe = f.safe();
+        let m = f.margin();
+        let mut y = safe.y + m;
+        y += f.heading(m, y, &format!("Tapped {{}} times", self.count)) + m;
+        self.button = Rect::new(m, y, safe.w - 2 * m, 120);
+        f.button(self.button, Tone::Accent, "Tap me", self.pressed);
+    }}
+
+    // returning true draws the window again
+    fn pointer(&mut self, _id: u8, phase: Phase, x: i32, y: i32) -> bool {{
+        match phase {{
+            Phase::Down => {{
+                self.pressed = self.button.contains(x, y);
+                self.pressed
+            }}
+            Phase::Up => {{
+                let was = core::mem::take(&mut self.pressed);
+                if was && self.button.contains(x, y) {{
+                    self.count += 1;
+                }}
+                was
+            }}
+            Phase::Cancel => core::mem::take(&mut self.pressed),
+            _ => false,
+        }}
+    }}
+}}
+
+#[derive(Default)]
+struct {ty} {{
+    window: Option<AppWindow>,
+}}
+
+impl UIAbility for {ty} {{
+    fn on_create(&mut self, ctx: &AppContext) {{
+        println!("[{name}] started");
+        self.window = Some(app::open(ctx, "{ty}", Page {{ count: 0, button: Rect::new(0, 0, 0, 0), pressed: false }}));
+    }}
+}}
+
+metallium_app!({ty});
+"""
+
+WINDOW_MANIFEST = """id = {name}
+name = {title}
+version = 0.1.0
+heap_pages = 256
+class = interactive
+permission = display
+ability = main ui bin/{name}
 """
 
 BUILD_RS = """// Position-independent Metallium-OS programs link with the OS checkout's linker script; `cargo metallium` sets METALLIUM_OS_DIR. Each program carries its name (-soname).
@@ -160,19 +246,33 @@ def cmd_new(args):
         die("the name is the package id: lower-case letters and digits, starting with a letter, at most 16 (the program's own name is cut to 8)")
     if os.path.exists(name):
         die(f"{name} exists")
+    check_id(name)
     ty = name.capitalize()
+    window = not service and os.path.isdir(os.path.join(DESKTOP, "crates", "metallium-window"))
     os.makedirs(f"{name}/src/bin")
     os.makedirs(f"{name}/packages")
     if not service:
         # its icon on the home screen (see docs/PROGRAMS.md, "An app's icon")
         os.makedirs(f"{name}/packages/{name}.res")
         open(f"{name}/packages/{name}.res/icon", "w").write(ICON)
-    open(f"{name}/Cargo.toml", "w").write(CARGO_TOML.format(name=name, os=OS))
+    cargo_toml = CARGO_TOML.format(name=name, os=OS)
+    if window:
+        cargo_toml += WINDOW_DEPS.format(desktop=DESKTOP, os=OS)
+    open(f"{name}/Cargo.toml", "w").write(cargo_toml)
     open(f"{name}/build.rs", "w").write(BUILD_RS)
-    open(f"{name}/src/bin/{name}.rs", "w").write((SERVICE_SRC if service else UI_SRC).format(name=name, ty=ty))
-    open(f"{name}/packages/{name}.manifest", "w").write(MANIFEST.format(name=name, title=ty, kind="service" if service else "ui"))
+    open(f"{name}/src/bin/{name}.rs", "w").write((SERVICE_SRC if service else WINDOW_SRC if window else UI_SRC).format(name=name, ty=ty))
+    open(f"{name}/packages/{name}.manifest", "w").write((WINDOW_MANIFEST if window else MANIFEST).format(name=name, title=ty, kind="service" if service else "ui"))
     open(f"{name}/.gitignore", "w").write("target\n")
     print(f"made {name}/: {'a service' if service else 'an interactive'} application; build it with `cd {name} && cargo metallium build`")
+    if not service and not window:
+        print(f"note: no window: the desktop's checkout was not found at {DESKTOP} (set METALLIUM_DESKTOP_DIR)")
+
+
+def check_id(name):
+    """A package id the system already uses would be taken for the system's own package."""
+    taken = [os.path.join(OS, "programs", "packages", name + ".manifest"), os.path.join(DESKTOP, "os", "packages", name + ".manifest")]
+    if any(os.path.exists(p) for p in taken):
+        die(f"the id `{name}` is taken by the system: choose another")
 
 
 def crate_info():
@@ -198,6 +298,8 @@ def entries(manifest):
 def cmd_build(args):
     check_os()
     ids = crate_info()
+    for i in ids:
+        check_id(i)
     fp = "--fp" in args
     target = FP_TARGET if fp else TARGET
     env = dict(os.environ, METALLIUM_OS_DIR=OS, RUSTFLAGS=" ".join(PIE))

@@ -88,13 +88,16 @@ def entries(manifest: str):
 def package(pid: str):
     own = os.path.join(ROOT, "programs", "packages", pid + ".manifest")
     ext = os.path.join(EXTRA, "packages", pid + ".manifest") if EXTRA else None
-    manifest = open(own if os.path.exists(own) else ext).read()
+    external = not os.path.exists(own)
+    manifest = open(ext if external else own).read()
     files = []
     for path in entries(manifest):
         prog = os.path.basename(path)
         pie = os.path.join(ROOT, "programs", "build", prog + ".pie")
-        if not os.path.exists(pie) and EXTRA:
-            pie = os.path.join(EXTRA, "bin", prog + ".pie")
+        brought = os.path.join(EXTRA, "bin", prog + ".pie") if EXTRA else None
+        # a package from outside takes its own program, also when the system has one of the same name
+        if brought and os.path.exists(brought) and (external or not os.path.exists(pie)):
+            pie = brought
         files.append((path, open(pie, "rb").read()))
     # resources: the files of packages/<id>.res/ go into the package under res/ (strings, translations, assets: libs/metallium-map/src/l10n.rs)
     for base in (os.path.join(ROOT, "programs", "packages", pid + ".res"), os.path.join(EXTRA, "packages", pid + ".res") if EXTRA else None):

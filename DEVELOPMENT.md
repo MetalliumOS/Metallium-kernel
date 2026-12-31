@@ -39,6 +39,8 @@ screen (accounts exist only with a desktop: without one the console starts with 
 
     make run-window DESKTOP=../Metallium-window-service
 
+Your own apps go in with `APPS=<app>/target/metallium/pkg` (see the [developer portal](https://github.com/MetalliumOS/.github/tree/main/developers#readme)).
+
 To build just the pieces: `make programs` (this tree's programs), `make desktop-programs DESKTOP=...`, `make desktop-lib DESKTOP=...`.
 
 `make disk`, `make run` and the tests rewrite `disk.img` with a blank data partition. `KEEP_DATA=1` keeps the data partition (`make run-window` does so

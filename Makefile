@@ -6,7 +6,7 @@ KERNEL   := kernel/target/$(TARGET)/release/metallium-kernel
 KERNEL_BIN := $(KERNEL).img
 DISK     ?= disk.img
 # the interactive console runs with more memory: every fullscreen program has a 3 MiB surface
-UI_RAM_MIB ?= 128
+UI_RAM_MIB ?= 256
 SMP ?= 4
 # the interrupt controller QEMU emulates (2 or 3); the kernel reads which from the device tree
 GIC ?= 2
@@ -121,6 +121,12 @@ desktop-programs:
 	  (cd $(INDIGO_DIR)/app && RUSTFLAGS='--cfg getrandom_backend="custom"' bash $(abspath $(STD_DIR))/scripts/cargo-metallium.sh build --release) || exit 1; \
 	  cp $(INDIGO_DIR)/app/target/aarch64-unknown-metallium/release/indigo $(DESKTOP_PKG)/bin/indigo.pie; cp $(INDIGO_DIR)/app/packages/indigo.manifest $(DESKTOP_PKG)/packages/; if [ -d $(INDIGO_DIR)/app/packages/indigo.res ]; then cp -r $(INDIGO_DIR)/app/packages/indigo.res $(DESKTOP_PKG)/packages/; fi; echo indigo >> $(DESKTOP_PKG)/defaults; \
 	else echo "desktop-programs: no browser (needs ../Indigo-browser)"; fi
+	# your own applications: `APPS=<app>/target/metallium/pkg` (several in quotes). They are installed, not started at boot.
+	for d in $(abspath $(APPS)); do \
+	  test -f $$d/defaults || { echo "APPS: $$d is not a package directory (run cargo metallium build)"; exit 1; }; \
+	  for f in $$d/packages/*.manifest; do test ! -e $(DESKTOP_PKG)/packages/$$(basename $$f) || { echo "APPS: the id $$(basename $$f .manifest) is taken"; exit 1; }; done; \
+	  cp -r $$d/bin/. $(DESKTOP_PKG)/bin/; cp -r $$d/packages/. $(DESKTOP_PKG)/packages/; sed 's/ .*//' $$d/defaults >> $(DESKTOP_PKG)/defaults; \
+	done
 disk: desktop-programs
 endif
 
