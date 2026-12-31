@@ -37,6 +37,7 @@ The general tree has the QEMU (virtio) or "there is none" version of each of the
 | 25, modem | `modemd.rs` | | the modem's boot and control |
 | 26, firmware store | `fwd.rs` | `EP_FWD` (35) | hands signed firmware images to driver tasks; the archive format is the board's own |
 | 28, camera | the board's own | `EP_CAMERA` (36) | the camera service and its frame pool (`obj::OBJ_CAMERA_POOL`) |
+| 31, log keeper | `logd.rs` (general) | | the platform shares its log ring (header and text), read only |
 | 29, file transfer | `mtpd.rs` (general) | | the platform supplies the USB pipes and their shared buffers |
 
 Roles beyond the registry's (`kernel/src/devices.rs`) are started from `platform::spawn_extra_tasks`, with their register windows granted in `boot_caps`. The first

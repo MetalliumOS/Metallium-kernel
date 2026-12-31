@@ -102,6 +102,13 @@ impl Link for Usb {
     }
 }
 
+/// The folder the computer sees beside the user's own: the kept system logs (`logd.rs`), to read and copy only.
+const LOGS: &str = "/logs";
+
+fn in_logs(path: &str) -> bool {
+    path.strip_prefix(LOGS).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// The logged-in user's media folder.
 struct Media {
     v: Vfs,
@@ -112,6 +119,9 @@ struct Media {
 
 impl Media {
     fn full(&self, path: &str) -> String {
+        if in_logs(path) {
+            return alloc::format!("/data{path}");
+        }
         let mut p = self.root.clone();
         if path != "/" {
             p.push_str(path);
@@ -150,7 +160,15 @@ impl Files for Media {
         let names = self.v.list(&self.full(dir)).ok()?;
         // (a listing is one page: a name cut off at its end is left out)
         let whole = names.rfind('\n').map_or("", |i| &names[..i]);
-        Some(whole.lines().map(|n| (String::from(n.trim_end_matches('/')), n.ends_with('/'))).collect())
+        let mut all: Vec<(String, bool)> = whole.lines().map(|n| (String::from(n.trim_end_matches('/')), n.ends_with('/'))).collect();
+        if matches!(dir, "/" | "") {
+            // (a folder of the user's own by that name is hidden behind the system's)
+            all.retain(|(n, _)| n != &LOGS[1..]);
+            if self.v.stat(crate::logd::DIR).is_ok() {
+                all.push((String::from(&LOGS[1..]), true));
+            }
+        }
+        Some(all)
     }
 
     fn stat(&mut self, path: &str) -> Option<(bool, u64)> {
@@ -162,6 +180,9 @@ impl Files for Media {
     }
 
     fn open_write(&mut self, path: &str) -> Option<u64> {
+        if in_logs(path) {
+            return None;
+        }
         let p = self.full(path);
         if self.v.stat(&p).is_err() && !self.room() {
             return None;
@@ -186,15 +207,15 @@ impl Files for Media {
     }
 
     fn remove(&mut self, path: &str) -> bool {
-        self.v.unlink(&self.full(path)).is_ok()
+        !in_logs(path) && self.v.unlink(&self.full(path)).is_ok()
     }
 
     fn mkdir(&mut self, path: &str) -> bool {
-        self.room() && self.v.mkdir(&self.full(path)).is_ok()
+        !in_logs(path) && self.room() && self.v.mkdir(&self.full(path)).is_ok()
     }
 
     fn rename(&mut self, from: &str, to: &str) -> bool {
-        self.v.rename(&self.full(from), &self.full(to)).is_ok()
+        !in_logs(from) && !in_logs(to) && self.v.rename(&self.full(from), &self.full(to)).is_ok()
     }
 
     fn space(&mut self) -> (u64, u64) {

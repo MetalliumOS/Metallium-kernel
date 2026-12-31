@@ -7,10 +7,12 @@
                                            target/metallium/maps/ID.map  the signed package (the dev key), checked
   cargo metallium check                  check the packages in target/metallium/maps with the system's own package reader
   cargo metallium info                   where the OS checkout is, which key signs, what would be built
+  cargo metallium install [FILE.map ...] [--port /dev/ttyACM0]
+                                         sideload the built packages (or the named ones) onto a phone over USB: "USB control" on, somebody logged in, a developer build
 
 Put the application in an image by building the OS with `METALLIUM_EXTRA_PACKAGES=<crate>/target/metallium/pkg make ... disk` (the `defaults` file lists the
-programs the image installs, one id per line, as the desktop's does; this tool writes the application's id there, with `autostart`). The package manager installs from the image's own
-/programs: there is no install-from-host yet (phase 4's package updates).
+programs the image installs, one id per line, as the desktop's does; this tool writes the application's id there, with `autostart`). On a running phone, `install` puts it there without
+a new image (`programs/src/bin/progmgr.rs`, `sideload`).
 
 Cargo runs this as `cargo-metallium` when it is on PATH (`cargo metallium ...`); it can also be run directly. The OS checkout is the one this file is in, or $METALLIUM_OS_DIR.
 """
@@ -358,7 +360,81 @@ def cmd_info(_args):
     print("signing key: " + os.path.join(OS, "tools", "keys", "dev.seed") + " (the dev key; the image trusts it)")
 
 
-COMMANDS = {"new": cmd_new, "build": cmd_build, "check": cmd_check, "info": cmd_info}
+def cmd_install(args):
+    """Send built apps to a phone over its USB serial port: `load <bytes>` (the board's debugging port), then the frame `user/src/programs.rs` (`DevPush`) reads."""
+    import struct, termios, time
+    port = "/dev/ttyACM0"
+    if "--port" in args:
+        i = args.index("--port")
+        if i + 1 >= len(args):
+            die("usage: cargo metallium install [FILE.map ...] [--port /dev/ttyACM0]")
+        port, args = args[i + 1], args[:i] + args[i + 2:]
+    maps = args
+    if not maps:
+        built = "target/metallium/maps"
+        maps = [f"{built}/{f}" for f in sorted(os.listdir(built))] if os.path.isdir(built) else []
+    if not maps:
+        die("nothing to install: run `cargo metallium build` first, or name a .map file")
+    try:
+        fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
+    except OSError as e:
+        die(f"cannot open {port} ({e.strerror}): plug the phone in and turn on \"USB control\" in Settings > Developer options")
+    try:
+        a = termios.tcgetattr(fd)
+    except termios.error:
+        die(f"{port} is not a serial port")
+    a[0] = a[1] = a[3] = 0  # raw
+    a[2] = (a[2] & ~(termios.CSIZE | termios.PARENB | termios.CSTOPB)) | termios.CS8 | termios.CREAD | termios.CLOCAL
+    a[4] = a[5] = termios.B115200
+    a[6][termios.VMIN], a[6][termios.VTIME] = 0, 0
+    termios.tcsetattr(fd, termios.TCSANOW, a)
+
+    def heard(seconds):
+        end, out = time.time() + seconds, b""
+        while True:
+            os.set_blocking(fd, False)
+            try:
+                out += os.read(fd, 65536)
+            except BlockingIOError:
+                pass
+            if time.time() >= end:
+                return out
+            time.sleep(0.05)
+
+    failed = False
+    for path in maps:
+        pkg = open(path, "rb").read()
+        if len(pkg) < 32 or pkg[:8] != b"METALMAP":
+            die(f"{path} is not a .map package")
+        manifest = pkg[32 : 32 + struct.unpack_from("<I", pkg, 12)[0]].decode(errors="replace")
+        ids = [l.split("=", 1)[1].split("#")[0].strip() for l in manifest.splitlines() if l.split("=", 1)[0].strip() == "id"]
+        if not ids or not re.fullmatch(r"[a-z0-9_.-]{1,16}", ids[0]):
+            die(f"{path}: its manifest has no id")
+        name = ids[0]
+        data = b"MPKG" + struct.pack("<I", 1) + name.encode().ljust(16, b"\0") + struct.pack("<I", len(pkg)) + pkg
+        heard(0.3)  # (what was logged before)
+        os.set_blocking(fd, True)
+        os.write(fd, b"\nload %d\n" % len(data))
+        sent, log = 0, b""
+        while sent < len(data):
+            os.set_blocking(fd, True)
+            sent += os.write(fd, memoryview(data)[sent : sent + 65536])
+            log += heard(0)
+        print(f"{name}: {len(pkg)} bytes sent, waiting for the phone")
+        answer, end = None, time.time() + 90
+        while answer is None and time.time() < end:
+            log += heard(0.2)
+            whole = log.decode(errors="replace").split("\n")[:-1]
+            answer = next((l.strip() for l in whole if l.startswith(f"[push] {name}:") or l.startswith("[push] refused")), None)
+        if answer is None:
+            die("no answer from the phone: is \"USB control\" on, is somebody logged in, and is it a developer build?")
+        print("phone:", answer)
+        failed |= not answer.startswith(f"[push] {name}: installed")
+    if failed:
+        sys.exit(1)
+
+
+COMMANDS = {"new": cmd_new, "build": cmd_build, "check": cmd_check, "info": cmd_info, "install": cmd_install}
 
 if __name__ == "__main__":
     argv = sys.argv[1:]

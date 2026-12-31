@@ -552,8 +552,9 @@ fn boot_caps(t: &mut Task, tid: usize, role: u8) {
                 install(t, tid, k, Kind::Endpoint, ipc::EP_TTY + k as u16 - 1, R_SEND);
             }
         }
-        29 => {
-            // the file-transfer service (MTP over USB, where the platform has one): the file system, with a page of the session pool; the platform adds the USB buffers
+        29 | 31 => {
+            // the file-transfer service (MTP over USB) and the log keeper, where the platform has them: the file system, with a page of the session pool; the platform adds the USB
+            // buffers, or the log ring
             install(t, tid, 5, Kind::Endpoint, ipc::EP_VFS, R_SEND);
             if let Some(p) = crate::spawn::boot_fs_page(tid) {
                 install(t, tid, 6, Kind::Memory, obj::OBJ_SHM_VFS_PROG0 + p as u16, R_MAP | R_WRITE);

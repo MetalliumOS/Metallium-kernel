@@ -711,6 +711,10 @@ impl DevPush {
             return;
         }
         let pkg = &data[28..];
+        if v.stat(&alloc::format!("/system/usr/programs/{id}.map")).is_err() {
+            Self::sideload(v, mgr, id, pkg);
+            return;
+        }
         // every account whose session has the program from the system image (installed by a link: dropping the pushed copy brings that back): the copy goes into its programs
         let homes = v.list("/data/home").unwrap_or_default();
         let mut put = 0;
@@ -752,6 +756,55 @@ impl DevPush {
             sleep(5);
         }
         println!("[push] {id}: {} bytes installed; stopped (status {}), started again ({})", pkg.len(), if stop.0 == 0 { stop.1[0] as i64 } else { stop.0 }, match started { Some(0) => alloc::format!("ok"), Some(e) => alloc::format!("status {e}"), None => alloc::format!("it did not stop in time") });
+    }
+}
+
+impl DevPush {
+    /// An app the system does not come with: put where the manager of the logged-in user takes it from, and installed by it, to stay (`progmgr`, `sideload`).
+    fn sideload(v: &Vfs, mgr: u64, id: &str, pkg: &[u8]) {
+        let user = v.read_file("/data/lastuser").unwrap_or_default();
+        let user = core::str::from_utf8(&user).map(str::trim).unwrap_or("");
+        if mgr == 0 || user.is_empty() || user.contains(['/', '.']) {
+            println!("[push] {id}: nobody is logged in: nothing installed");
+            return;
+        }
+        let dir = alloc::format!("/data/home/{user}/programs");
+        let _ = v.mkdir(&dir);
+        let _ = v.mkdir(&alloc::format!("{dir}/incoming"));
+        if v.write_file(&alloc::format!("{dir}/incoming/{id}.map"), pkg).is_err() {
+            println!("[push] {id}: cannot write the package: nothing installed");
+            return;
+        }
+        let mut b = [0u8; 16];
+        b[..id.len()].copy_from_slice(id.as_bytes());
+        let (w1, w2) = (u64::from_le_bytes(b[..8].try_into().unwrap()), u64::from_le_bytes(b[8..].try_into().unwrap()));
+        // (75: SIDELOAD; 3 says it still runs, so it is stopped and given a moment to end)
+        let mut status = call(mgr, [75, w1, w2]);
+        if status.0 == 0 && status.1[0] == 3 {
+            call(mgr, [4, w1, w2]);
+            for _ in 0..100 {
+                sleep(5);
+                status = call(mgr, [75, w1, w2]);
+                if status.0 != 0 || status.1[0] != 3 {
+                    break;
+                }
+            }
+        }
+        let why = match if status.0 == 0 { status.1[0] } else { u64::MAX } {
+            0 => {
+                println!("[push] {id}: installed ({} bytes)", pkg.len());
+                return;
+            }
+            2 => "the package is not valid",
+            3 => "it did not stop",
+            4 => "refused: the name is taken by the system, or it asks for a system role",
+            6 => "it is not signed",
+            8 => "it is signed with a key this phone does not trust",
+            9 => "its signature does not match",
+            16 => "an app of this name signed with another key is installed (uninstall it first)",
+            _ => "the program manager could not install it",
+        };
+        println!("[push] {id}: not installed: {why}");
     }
 }
 

@@ -61,6 +61,8 @@ const OP_UPDATE: u64 = 46;
 const OP_ROLLBACK: u64 = 47;
 const OP_VERSION: u64 = 48;
 const OP_UPDATE_INFO: u64 = 49;
+/// SIDELOAD: install `/data/programs/incoming/ID.map`, a package that is not the system's, brought from outside (`user/src/programs.rs`, `DevPush`). It stays.
+const OP_SIDELOAD: u64 = 75;
 /// Apps on the screen (the window service shows the app in front; see `docs/PROGRAMS.md`, "Apps on the screen"). Control endpoint: HOME sends the app in front to the background
 /// (the gesture bar's swipe up), FRONT answers which program is in front (`[OK, id, id]`, `E_STATE` none). Program endpoint: TO_BACK sends the caller's own UI ability to the
 /// background (the SDK's answer to back); the launcher's (and the desktop's) APP_AT `w1 = n` the n-th program it can show (`[OK, id, id]`, `E_NOAPP` past the end), APP_NAME its name,
@@ -609,6 +611,46 @@ impl Mgr {
             let _ = fs::remove_file(&pkg_path(id)); // (an older installed copy: the system's package is the one now)
         }
         OK
+    }
+
+    /// Install an app from `/data/programs/incoming/ID.map`: one the system does not come with, signed as any package must be, and claiming none of the system's roles (it could not
+    /// be removed again). Over an installed copy only from the same signer, and not while it runs. It is a copy in the user's `/data/programs`, so it stays over restarts.
+    fn sideload(&mut self, id: &str) -> u64 {
+        if fs::metadata(&sys_path(id)).is_ok() {
+            return E_REFUSED;
+        }
+        if self.insts.iter().any(|i| i.program == id && self.running(i)) {
+            return E_STATE;
+        }
+        let Ok(bytes) = fs::read(&incoming_path(id)) else { return E_NOAPP };
+        let _ = fs::remove_file(&incoming_path(id));
+        let Ok(pkg) = Package::parse(&bytes) else { return E_NOABILITY };
+        let m = &pkg.manifest;
+        if m.id != id {
+            return E_NOABILITY;
+        }
+        if m.shell || m.settings || m.picker || m.admin || m.launcher || m.desktop || m.allfiles {
+            return E_REFUSED;
+        }
+        let signer = match metallium_map::check(&pkg, &self.keys, &self.policy) {
+            Ok(Trust::Signed(name)) => Some(name),
+            Ok(Trust::Unsigned) => None,
+            Err(e) => return trust_status(e),
+        };
+        let installed = self.programs.iter().find(|p| p.m.id == id).map(|p| p.signer.clone());
+        if installed.is_some_and(|old| old.is_some() && old != signer) {
+            return E_SIGNER;
+        }
+        drop(pkg);
+        let _ = fs::create_dir("/data/programs");
+        if fs::write(&pkg_path(id), &bytes).is_err() {
+            return E_FAILED;
+        }
+        let _ = fs::remove_file(&format!("/data/programs/{id}.gone"));
+        match self.admit(&bytes, id) {
+            Ok(()) => OK,
+            Err(e) => e,
+        }
     }
 
     /// Whether `id` is the user's to remove. (The system's own programs are not: without the shell, the home screen, Settings or the picker there would be no way back.)
@@ -1258,6 +1300,7 @@ impl Mgr {
         let id = id_of(w[1], w[2]);
         match op {
             OP_INSTALL => [self.install(&id), 0, 0],
+            OP_SIDELOAD => [self.sideload(&id), 0, 0],
             OP_UNINSTALL => [self.uninstall(&id), 0, 0],
             OP_START => self.start(&id, ab, ((w[0] >> 16) as u8) & PERMISSION_BITS),
             OP_STOP => [self.stop(&id, ab, now), 0, 0],
