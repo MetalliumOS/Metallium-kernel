@@ -1,5 +1,5 @@
 //! The log keeper (role 31): copies the kernel's log from its ring in memory to files in `/data/logs`, so a log outlives a freeze, a restart by the power button or a flat battery.
-//! Every start of the machine gets a file of its own, `log-<number>.txt`, the highest number being the newest; the last [`KEEP`] files stay. What is new is written, and made durable,
+//! Only while "Enable logs" in Developer options is on, which it is not until somebody turns it on. Every start of the machine (and every switching on) gets a file of its own, `log-<number>.txt`, the highest number being the newest; the last [`KEEP`] files stay. What is new is written, and made durable,
 //! every [`EVERY`]: a machine that stops dead loses at most that much. A computer on the USB cable finds them in "internal storage" under `logs` (`mtpd.rs`).
 //!
 //! The platform shares the ring read only (slot 7): a 12-byte header (signature, the offset the next byte goes to, bytes used; 32-bit little-endian words), then the text.
@@ -13,6 +13,8 @@ use metallium_driver_rt::{cap_info, mem_map, sleep, va};
 use crate::vfs::{Vfs, O_CREATE, O_WRITE};
 
 pub const DIR: &str = "/data/logs";
+/// There while "Enable logs" (Settings > Developer options) is on: the session service makes and removes it. Off, nothing is written.
+const SWITCH: &str = "/data/keep-logs";
 const SL_VFS_EP: u64 = 5;
 const SL_VFS_PAGE: u64 = 6;
 const SL_LOG: u64 = 7;
@@ -35,6 +37,12 @@ impl Ring {
     fn word(i: usize) -> usize {
         // SAFETY: a word of the mapped header; the kernel writes it at any time, so volatile.
         unsafe { read_volatile((va(LOG_AT) + 4 * i) as *const u32) as usize }
+    }
+
+    /// Start with all there is: from the start of the machine, unless the ring has gone round (one byte less than a full ring, which would look empty).
+    fn rewind(&mut self) {
+        let used = Self::word(2).min(self.capacity - 1);
+        self.next = (Self::word(1) + self.capacity - used) % self.capacity;
     }
 
     /// What came since `next`, and the offset after it. (A ring that went all the way round in between loses that round: 256 KiB in 2 s has not been seen.)
@@ -79,40 +87,49 @@ pub fn logd() -> ! {
         }
     }
     let mut ring = Ring { capacity: pages * 4096 - HEADER, next: 0 };
-    let used = Ring::word(2).min(ring.capacity);
-    // (all there is so far: from the start of the machine, unless the ring has gone round; one byte less than a full ring, which would look empty)
-    ring.next = (Ring::word(1) + ring.capacity - used.min(ring.capacity - 1)) % ring.capacity;
     let v = Vfs::new(SL_VFS_EP, va(VFS_AT));
-    if v.stat(DIR).is_err() {
-        let _ = v.mkdir(DIR);
-    }
-    let mut number = numbers(&v).last().map_or(1, |n| n + 1);
-    println!("[logd] keeping the log in {}", path(number));
-    let (mut told, mut tidy) = (false, true);
+    // the file being written, while the switch is on
+    let mut file: Option<u32> = None;
+    let (mut told, mut tidy) = (false, false);
     loop {
-        let (text, end) = ring.new_text();
-        if !text.is_empty() {
-            match append(&v, &path(number), &text) {
-                Ok(size) => {
-                    ring.next = end;
-                    if size >= MAX_FILE {
-                        number += 1;
-                        tidy = true;
-                    }
-                    told = false;
-                }
-                // (tried again with the next round; said once, or the line itself would be new text for ever)
-                Err(e) if !told => {
-                    println!("[logd] {} was not written: {e}", path(number));
-                    told = true;
-                }
-                Err(_) => {}
-            }
+        let on = v.stat(SWITCH).is_ok();
+        if !on && file.take().is_some() {
+            println!("[logd] switched off: the log is no longer kept");
         }
-        if core::mem::take(&mut tidy) {
-            let all = numbers(&v);
-            for &old in &all[..all.len().saturating_sub(KEEP)] {
-                let _ = v.unlink(&path(old));
+        if on && file.is_none() {
+            if v.stat(DIR).is_err() {
+                let _ = v.mkdir(DIR);
+            }
+            let number = numbers(&v).last().map_or(1, |n| n + 1);
+            ring.rewind();
+            println!("[logd] keeping the log in {}", path(number));
+            (file, told, tidy) = (Some(number), false, true);
+        }
+        if let Some(number) = file {
+            let (text, end) = ring.new_text();
+            if !text.is_empty() {
+                match append(&v, &path(number), &text) {
+                    Ok(size) => {
+                        ring.next = end;
+                        if size >= MAX_FILE {
+                            file = Some(number + 1);
+                            tidy = true;
+                        }
+                        told = false;
+                    }
+                    // (tried again with the next round; said once, or the line itself would be new text for ever)
+                    Err(e) if !told => {
+                        println!("[logd] {} was not written: {e}", path(number));
+                        told = true;
+                    }
+                    Err(_) => {}
+                }
+            }
+            if core::mem::take(&mut tidy) {
+                let all = numbers(&v);
+                for &old in &all[..all.len().saturating_sub(KEEP)] {
+                    let _ = v.unlink(&path(old));
+                }
             }
         }
         sleep(EVERY);

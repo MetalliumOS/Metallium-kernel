@@ -76,6 +76,11 @@ const OP_USB_SET: u64 = 16;
 const OP_FILES: u64 = 17;
 /// The names of the accounts that left the switch on, one a line.
 const FILES_FILE: &str = "/data/usb-files";
+/// "Enable logs" (the log keeper writes the system log to files), for the whole machine and remembered: `w0` = 18 | action << 8 (0 off, 1 on, 2 asks) -> `[OK, on, 0]`. Off until
+/// somebody turns it on. Only the screen task.
+const OP_LOGS: u64 = 18;
+/// There when it is on; the log keeper (`user/src/logd.rs`) looks for it.
+const LOGS_FILE: &str = "/data/keep-logs";
 /// The console's role: the screen task.
 const CONSOLE_ROLE: u64 = 13;
 /// The admin capability's slot here (`R_FREEZE` to hand on, `R_POWER` for the switch).
@@ -284,6 +289,18 @@ impl Svc {
         }
         let ok = if on { fs::write(USB_FILE, b"1\n").is_ok() } else { fs::read_to_string(USB_FILE).is_err() || fs::remove_file(USB_FILE).is_ok() };
         [if ok && fs::sync().is_ok() { OK } else { E_BAD }, 0, 0]
+    }
+
+    fn keep_logs(&mut self, sender: u64, action: u64) -> [u64; 3] {
+        if svc(SYSINFO, 3, sender, 0, 0, 0)[5] != CONSOLE_ROLE {
+            return [E_BAD, 0, 0];
+        }
+        let was = fs::read_to_string(LOGS_FILE).is_ok();
+        if action >= 2 || (action == 1) == was {
+            return [OK, was as u64, 0];
+        }
+        let ok = if action == 1 { fs::write(LOGS_FILE, b"1\n").is_ok() } else { fs::remove_file(LOGS_FILE).is_ok() };
+        [if ok && fs::sync().is_ok() { OK } else { E_BAD }, action, 0]
     }
 
     fn usb_files(&mut self, sender: u64, action: u64) -> [u64; 3] {
@@ -657,6 +674,7 @@ impl Svc {
             },
             OP_USB_SET => self.set_usb(sender, (w[0] >> 8) & 1 != 0),
             OP_FILES => self.usb_files(sender, (w[0] >> 8) & 0xFF),
+            OP_LOGS => self.keep_logs(sender, (w[0] >> 8) & 0xFF),
             OP_LOOK_OF => {
                 let mut raw = [0u8; 16];
                 raw[..8].copy_from_slice(&w[1].to_le_bytes());
