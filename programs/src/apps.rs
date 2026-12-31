@@ -13,6 +13,7 @@ const OP_APP_AT: u64 = 52;
 const OP_APP_LAUNCH: u64 = 53;
 const OP_APP_NAME: u64 = 54;
 const OP_APP_ICON: u64 = 72;
+const OP_APP_WIDGET: u64 = 74;
 const OP_RECENT_AT: u64 = 56;
 const OP_APP_CLOSE: u64 = 57;
 const OP_APP_REMOVE: u64 = 73;
@@ -163,6 +164,36 @@ pub fn icon(id: &str) -> Option<String> {
         }
     }
     (!bytes.is_empty()).then(|| String::from_utf8(bytes).ok()).flatten()
+}
+
+/// The tile sizes an app may hold its widget to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WidgetSize {
+    Small,
+    Medium,
+    Wide,
+}
+
+/// How an app wants its home tile, from `res/widget` in its package.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Widget {
+    /// The one size the tile is held to: the user cannot resize it.
+    pub size: Option<WidgetSize>,
+    /// The tile's colour (`0xRRGGBB`) in place of the user's, unless Look & feel turns apps' tints off.
+    pub tint: Option<u32>,
+}
+
+/// An installed app's [`Widget`]. For the launcher and Settings.
+pub fn widget(id: &str) -> Widget {
+    let (a, b) = pack(id);
+    let Ok(r) = call([OP_APP_WIDGET, a, b]) else { return Widget::default() };
+    let size = match r[1] {
+        1 => Some(WidgetSize::Small),
+        2 => Some(WidgetSize::Medium),
+        3 => Some(WidgetSize::Wide),
+        _ => None,
+    };
+    Widget { size, tint: (r[2] >> 24 & 1 != 0).then_some((r[2] & 0xFF_FFFF) as u32) }
 }
 
 /// [`Apps::launch`] without an `AppContext`.

@@ -81,6 +81,9 @@ const OP_RECENT_AT: u64 = 56;
 const OP_APP_CLOSE: u64 = 57;
 /// The launcher removes an app (or, `w0` bit 8, only asks whether it may).
 const OP_APP_REMOVE: u64 = 73;
+/// The launcher's (and Settings'): how an app wants its tile (its package's `res/widget`): `[OK, size it is held to (0 none | 1 small | 2 medium | 3 wide), its tint
+/// (`1 << 24 | RRGGBB`, 0 none)]`.
+const OP_APP_WIDGET: u64 = 74;
 /// Asking the user (`docs/PROGRAMS.md`, "Asking the user"). Program endpoint: ASK (`w0 = 58 | consent index << 8 | bit 16: ask now`) whether the caller may have one of
 /// the asked-for permissions (`metallium_map::ASKED`): `[OK, 1, 0]` yes, `[OK, 0, 0]` the user is being asked (ask again, without bit 16, until it is decided),
 /// `E_REFUSED` no (or not declared). Control endpoint (the shell): PROMPT the question waiting for the user (`w1 = 0`: `[OK, id, id]`; `w1 = 1`: `[OK, index, how many
@@ -347,10 +350,32 @@ struct Mgr {
     policy: Policy,
 }
 
+/// `res/widget`'s text (lines `size small | medium | wide` and `tint RRGGBB`; `#` starts a comment) as `OP_APP_WIDGET` says it. A line that does not read is left out.
+fn widget_file(text: &[u8]) -> (u8, u32) {
+    let (mut size, mut tint) = (0, 0);
+    for line in text.split(|&c| c == b'\n') {
+        let mut words = line.split(|&c| c == b'#').next().unwrap_or(&[]).split(u8::is_ascii_whitespace).filter(|w| !w.is_empty());
+        match (words.next(), words.next()) {
+            (Some(b"size"), Some(b"small")) => size = 1,
+            (Some(b"size"), Some(b"medium")) => size = 2,
+            (Some(b"size"), Some(b"wide")) => size = 3,
+            (Some(b"tint"), Some(hex)) if hex.len() == 6 => {
+                if let Some(c) = core::str::from_utf8(hex).ok().and_then(|h| u32::from_str_radix(h, 16).ok()) {
+                    tint = 1 << 24 | c;
+                }
+            }
+            _ => {}
+        }
+    }
+    (size, tint)
+}
+
 #[derive(Clone)]
 struct Program {
     /// The package's `res/icon` (the text of the app's own icon, `OP_APP_ICON`), empty if it has none.
     icon: Vec<u8>,
+    /// The tile size the app's widget is fixed to and the tile's tint (`res/widget`, as `OP_APP_WIDGET` says them; 0 none).
+    widget: (u8, u32),
     m: Manifest,
     /// The name of the trusted key that signed it (None: an unsigned program, allowed in developer mode).
     signer: Option<String>,
@@ -544,7 +569,8 @@ impl Mgr {
             Err(e) => return Err(trust_status(e)),
         };
         let icon = pkg.file("res/icon").filter(|d| d.len() <= MAX_ICON && !d.contains(&0)).map_or_else(Vec::new, |d| d.to_vec());
-        let a = Program { m: pkg.manifest.clone(), signer, icon };
+        let widget = pkg.file("res/widget").map_or((0, 0), widget_file);
+        let a = Program { m: pkg.manifest.clone(), signer, icon, widget };
         match self.programs.iter().position(|x| x.m.id == id) {
             Some(i) => self.programs[i] = a,
             None => self.programs.push(a),
@@ -1323,7 +1349,7 @@ impl Mgr {
                 None => [E_NOAPP, 0, 0],
             },
             OP_INFO => match self.programs.iter().find(|a| a.m.id == id) {
-                Some(Program { m, signer, icon: _ }) => [OK, m.heap_pages as u64 | (m.threads as u64) << 16 | (m.class.number() as u64) << 20 | ((m.files || m.media) as u64) << 24 | (m.network as u64) << 25 | (signer.is_some() as u64) << 27 | (m.display as u64) << 28 | (m.shell as u64) << 29 | (m.allfiles as u64) << 30 | (m.admin as u64) << 31 | (m.spawn as u64) << 32 | (m.spawn_pages as u64) << 33 | (m.tasks as u64) << 48 | (m.task_seconds as u64) << 49, m.abilities.len() as u64],
+                Some(Program { m, signer, icon: _, widget: _ }) => [OK, m.heap_pages as u64 | (m.threads as u64) << 16 | (m.class.number() as u64) << 20 | ((m.files || m.media) as u64) << 24 | (m.network as u64) << 25 | (signer.is_some() as u64) << 27 | (m.display as u64) << 28 | (m.shell as u64) << 29 | (m.allfiles as u64) << 30 | (m.admin as u64) << 31 | (m.spawn as u64) << 32 | (m.spawn_pages as u64) << 33 | (m.tasks as u64) << 48 | (m.task_seconds as u64) << 49, m.abilities.len() as u64],
                 None => [E_NOAPP, 0, 0],
             },
             OP_TASK_LIST => match self.scheds.get(w[1] as usize) {
@@ -1888,9 +1914,9 @@ impl Mgr {
                 }
                 return if w[0] & 0xFF == tile::OP_SEQ { self.tiles.seq() } else { self.tiles.get(&id_of(w[1], w[2]), ((w[0] >> 8) & 0xFFFF) as usize) };
             }
-            OP_APP_AT | OP_APP_NAME | OP_APP_ICON | OP_APP_LAUNCH | OP_RECENT_AT | OP_APP_CLOSE | OP_APP_REMOVE => {
+            OP_APP_AT | OP_APP_NAME | OP_APP_ICON | OP_APP_WIDGET | OP_APP_LAUNCH | OP_RECENT_AT | OP_APP_CLOSE | OP_APP_REMOVE => {
                 // the launcher's (and the desktop's): which apps there are, and starting one; Settings may see which apps there are, not start or close them
-                let listing = matches!(w[0] & 0xFF, OP_APP_AT | OP_APP_NAME | OP_APP_ICON);
+                let listing = matches!(w[0] & 0xFF, OP_APP_AT | OP_APP_NAME | OP_APP_ICON | OP_APP_WIDGET);
                 let allowed = self.sender_inst(sender).and_then(|ix| self.program(&self.insts[ix].program)).is_some_and(|m| m.launcher || m.desktop || (listing && m.settings));
                 if !allowed {
                     return [E_REFUSED, 0, 0];
@@ -1927,6 +1953,10 @@ impl Mgr {
                     b[..n].copy_from_slice(&rest[..n]);
                     let word = |k: usize| u64::from_le_bytes(core::array::from_fn(|i| b[k + i]));
                     return [OK, word(0), word(8)];
+                }
+                if op == OP_APP_WIDGET {
+                    let Some(p) = self.programs.iter().find(|p| p.m.id == id) else { return [E_NOAPP, 0, 0] };
+                    return [OK, p.widget.0 as u64, p.widget.1 as u64];
                 }
                 if op == OP_APP_NAME {
                     return match self.program(&id).filter(|m| Self::app_ability(m).is_some()) {

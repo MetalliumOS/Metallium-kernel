@@ -45,6 +45,7 @@ pub fn handle() -> bool {
         }
         if tick && core == 0 {
             crate::ring::expire_timeouts(); // check async timeouts once per jiffy
+            crate::platform::tick();
         }
     } else if id == crate::smmu::EVENT_IRQ {
         crate::smmu::event_irq();

@@ -275,6 +275,19 @@ Data the system keeps for apps, sent over the program endpoint in 16-byte chunks
 - **Clipboard** (`shared::clipboard`): one text of at most 1024 bytes. Any app may put text on it; only the app in front may read it. It is kept in the manager's memory.
 - **Contacts** (`shared::contacts`: `list`, `save`, `delete`): a record holds a name, a phone number and an e-mail address (at most 192 bytes), up to 500 of them, in `/data/contacts`. They need the asked-for contacts permission.
 
+### A tile's size and color
+
+`res/widget` in an app's package (in the sources: `packages/<id>.res/widget`) says how its home tile should be. Both lines are optional:
+
+```text
+size wide        # small, medium or wide: the tile is held at it
+tint 00897B      # RRGGBB: the tile's color
+```
+
+Without `size` the user resizes the tile as they like; with it the home screen offers no resizing. The home screen's own clock is held at wide, the largest.
+Without `tint` the tile takes the user's Magic color; with it the app's, over the same blurred wallpaper and at the user's strength, on the home screen and in the app
+list. Settings > Look & feel > "Disable tile default tints" gives every tile the user's color again.
+
 ## An app's icon
 
 An app shows its own icon on its Start tile and in the app list when its package holds `res/icon` (in the sources: `packages/<id>.res/icon`); without one it shows the
