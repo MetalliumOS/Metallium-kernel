@@ -247,6 +247,27 @@ An app never sees another's files, nor the shared media folder without the photo
 - `picker::share(name)` (`PICK` with bit 8) offers a file of the app's folder. The picker lists the apps whose manifest says `handles = share <ability>`; the file is copied into the chosen app's folder, and it gets a `share` intent whose data is the file's name.
 - Only the picker may say what was chosen (`PICK_WHAT` 65, `PICK_DONE` 66, `SHARE_AT` 67). Names are plain file names (no `/`), at most 16 bytes.
 
+## Live tiles
+
+An app's widget is its own tile on the home screen. The app hands the system a count and up to three lines of text; the home screen draws them on the tile in the
+system's look. The app draws nothing, needs no permission or manifest line, and need not run for the tile to show.
+
+```rust
+use metallium_programs::tile;
+
+tile::set(&tile::Content { count: 3, lines: ["Buy milk".into(), "Call Sam".into()].into() });
+tile::clear(); // the icon and name alone again
+```
+
+* **count**: a number in the corner, on every size of tile; 0 for none.
+* **lines**: on a medium or wide tile, which turns between the icon and the lines every six seconds, sliding up. A small tile shows the count only.
+* A line keeps 40 characters and the whole content 192 bytes. What does not fit the tile is cut off.
+* The content is kept (per account) until the app changes it, and goes with the app when it is uninstalled. An app sets only its own tile.
+* To keep a tile fresh while the app is closed, schedule a background ability with `tasks` and call `set` there.
+* What is on a tile shows to whoever holds the unlocked phone: put nothing there that should need the app to be opened. Nothing of it shows on the lock screen.
+
+`notepad` (Notes) puts the newest notes on its tile.
+
 ## Clipboard and contacts (`programs/src/shared.rs`, in `progmgr`)
 
 Data the system keeps for apps, sent over the program endpoint in 16-byte chunks (`PUT` 68, `GET` 69, `INFO` 70, `DELETE` 71; the module's doc comment has the layout).

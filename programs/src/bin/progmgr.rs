@@ -13,6 +13,7 @@ use metallium_programs::resources::{OP_LOCALE_SET, RES_SLOT};
 use metallium_map::l10n;
 use metallium_map::update::{self as upd, Obs, Step};
 use metallium_programs::ipc::{self, Endpoint};
+use metallium_programs::tile;
 use metallium_programs::process::{Child, Command};
 use metallium_programs::*;
 use metallium_map::{Class, Kind, Manifest, Package, Policy, Trust, TrustError, TrustedKey};
@@ -311,6 +312,8 @@ struct Mgr {
     drafts: Vec<(u64, Draft)>,
     /// The clipboard and the contacts (`metallium_programs::shared`).
     shared: shared::Shared,
+    /// The apps' live tiles.
+    tiles: tile::Tiles,
     /// Desktop-role programs the compositor has not accepted yet: their task, and when to ask again.
     role_wait: Vec<(u32, u64, u64)>,
     /// The notifications, the page the shade reads them from (and the slot to give it away from), how many were ever posted, and the programs the user has switched off.
@@ -610,6 +613,7 @@ impl Mgr {
         remove_tree(&upd_path(id, "data"), 3);
         self.trials.retain(|t| t.0 != id);
         let _ = fs::remove_file(&policy_path(id));
+        self.tiles.forget(id);
         if is_default(id) {
             let _ = fs::write(&format!("/data/programs/{id}.gone"), b"uninstalled"); // (a default program the user removed stays removed)
         }
@@ -1871,6 +1875,19 @@ impl Mgr {
                 let (id, ab) = (self.insts[ix].program.clone(), self.insts[ix].ability);
                 return [self.switch(&id, ab, ST_BACKGROUND), 0, 0];
             }
+            tile::OP_SET => {
+                // (an app's own tile: whose it is comes from who calls, never from the call)
+                let Some(ix) = self.sender_inst(sender) else { return [E_NOAPP, 0, 0] };
+                let id = self.insts[ix].program.clone();
+                return self.tiles.set(&id, sender, w);
+            }
+            tile::OP_GET | tile::OP_SEQ => {
+                let allowed = self.sender_inst(sender).and_then(|ix| self.program(&self.insts[ix].program)).is_some_and(|m| m.launcher || m.desktop);
+                if !allowed {
+                    return [E_REFUSED, 0, 0];
+                }
+                return if w[0] & 0xFF == tile::OP_SEQ { self.tiles.seq() } else { self.tiles.get(&id_of(w[1], w[2]), ((w[0] >> 8) & 0xFFFF) as usize) };
+            }
             OP_APP_AT | OP_APP_NAME | OP_APP_ICON | OP_APP_LAUNCH | OP_RECENT_AT | OP_APP_CLOSE | OP_APP_REMOVE => {
                 // the launcher's (and the desktop's): which apps there are, and starting one; Settings may see which apps there are, not start or close them
                 let listing = matches!(w[0] & 0xFF, OP_APP_AT | OP_APP_NAME | OP_APP_ICON);
@@ -2473,7 +2490,7 @@ program!("progmgr", |_c| {
     let keys = fs::read_to_string("/system/etc/program-keys").ok().and_then(|t| metallium_map::parse_keys(&t).ok()).unwrap_or_default();
     let policy = fs::read_to_string("/system/etc/program-policy").ok().and_then(|t| metallium_map::parse_policy(&t).ok()).unwrap_or_default();
     println!("[progmgr] {} trusted signing keys, unsigned programs {}", keys.len(), if policy.allow_unsigned { "allowed (developer mode)" } else { "not allowed" });
-    let mut m = Mgr { board_slot: board_slot as u64, shared: shared::Shared::default(), board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), front: None, recent: Vec::new(), prompts: Vec::new(), pick: None, picked: Vec::new(), keys, policy };
+    let mut m = Mgr { board_slot: board_slot as u64, shared: shared::Shared::default(), tiles: tile::Tiles::default(), board: base as usize as *mut u8, program_ep, services: Vec::new(), drafts: Vec::new(), role_wait: Vec::new(), notifs: Vec::new(), nboard: core::ptr::null_mut(), nboard_slot: 0, nposted: 0, blocked: fs::read_to_string(BLOCKED_PATH).map(|t| t.lines().map(String::from).filter(|l| !l.is_empty()).collect()).unwrap_or_default(), programs: Vec::new(), insts: Vec::new(), scheds: Vec::new(), next_task: None, locales: fs::read_to_string(LOCALE_PATH).ok().filter(|t| l10n::locales_ok(t.trim())).map_or_else(|| String::from("en"), |t| String::from(t.trim())), lseq: 0, bundles: Vec::new(), trials: Vec::new(), front: None, recent: Vec::new(), prompts: Vec::new(), pick: None, picked: Vec::new(), keys, policy };
     process::set_capabilities(SPAWN, FACTORY);
     // a package pushed from a debugging host (`<id>.dev` beside its copy: user/src/programs.rs, `DevPush`) lasts until the manager starts again: then the installed one is back
     if let Ok(list) = fs::read_dir("/data/programs") {

@@ -63,6 +63,7 @@ pub mod services;
 pub mod shared;
 pub mod sync;
 pub mod tasks;
+pub mod tile;
 pub mod thread;
 pub mod time;
 
