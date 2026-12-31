@@ -78,6 +78,9 @@ ifneq ($(DESKTOP),)
 DESKTOP_DIR := $(abspath $(DESKTOP))
 DESKTOP_OUT := $(DESKTOP_DIR)/target-metallium-os/$(TARGET)/release
 DESKTOP_REPO := "https://github.com/MetalliumOS/Metallium-kernel"
+# the SDK's TLS and HTTP come from the networking checkout too (without these the desktop's programs would take the pinned revision from GitHub)
+NET_PATCH := "https://github.com/MetalliumOS/Metallium-networking"
+NET_CONFIG = --config 'patch.$(NET_PATCH).metallium-tls.path="$(abspath $(NET_REPO))/crates/metallium-tls"' --config 'patch.$(NET_PATCH).metallium-http.path="$(abspath $(NET_REPO))/crates/metallium-http"' --config 'patch.$(NET_PATCH).metallium-net-client.path="$(abspath $(NET_REPO))/crates/metallium-net-client"'
 # (the desktop's dependencies sit in `deps/` or, with newer cargo, in `build/<crate>/<hash>/out/`: every such directory is searched)
 DESKTOP_FLAGS := --cfg desktop --extern metallium_desktop_boot=$(DESKTOP_OUT)/libmetallium_desktop_boot.rlib $$(for d in $(DESKTOP_OUT)/deps $(DESKTOP_OUT)/build/*/*/out; do test -d $$d && printf -- '-L dependency=%s ' $$d; done)
 # The desktop's programs: its `os/` workspace builds them as position-independent programs; they are signed and put in the system image by
@@ -90,6 +93,7 @@ DESKTOP_PIE := -C relocation-model=pic -C link-arg=-pie -C link-arg=--no-dynamic
 desktop-programs:
 	cp $(DESKTOP_DIR)/os/Cargo.lock $(DESKTOP_DIR)/os/Cargo.lock.metallium-os-bak 2>/dev/null || true
 	cd $(DESKTOP_DIR)/os && METALLIUM_OS_DIR=$(CURDIR) RUSTFLAGS='$(DESKTOP_PIE) -Zembed-metadata=yes' cargo build --release --target $(TARGET) --target-dir ../target-metallium-os-programs \
+	  $(NET_CONFIG) \
 	  --config 'patch.$(DESKTOP_REPO).metallium-driver-rt.path="$(CURDIR)/libs/metallium-driver-rt"' \
 	  --config 'patch.$(DESKTOP_REPO).metallium-gfx.path="$(CURDIR)/libs/metallium-gfx"' \
 	  --config 'patch.$(DESKTOP_REPO).metallium-programs.path="$(CURDIR)/programs"'; rc=$$?; \
@@ -98,6 +102,7 @@ desktop-programs:
 	if [ -n "$(FP_DESKTOP_PROGRAMS)" ]; then \
 	  cp $(DESKTOP_DIR)/os/Cargo.lock $(DESKTOP_DIR)/os/Cargo.lock.metallium-os-bak 2>/dev/null || true; \
 	  cd $(DESKTOP_DIR)/os && METALLIUM_OS_DIR=$(CURDIR) RUSTFLAGS='$(DESKTOP_PIE) -Zembed-metadata=yes' cargo build --release --target $(FP_TARGET) $(foreach p,$(FP_DESKTOP_PROGRAMS),--bin $(p)) --target-dir ../target-metallium-os-programs-fp \
+	  $(NET_CONFIG) \
 	    --config 'patch.$(DESKTOP_REPO).metallium-driver-rt.path="$(CURDIR)/libs/metallium-driver-rt"' \
 	    --config 'patch.$(DESKTOP_REPO).metallium-gfx.path="$(CURDIR)/libs/metallium-gfx"' \
 	    --config 'patch.$(DESKTOP_REPO).metallium-programs.path="$(CURDIR)/programs"'; rc=$$?; \

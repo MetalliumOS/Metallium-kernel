@@ -11,9 +11,11 @@ description = "Programs that run on MetalliumOS as ordinary tasks (started with 
 metallium-loader = { path = "../libs/metallium-loader" }
 metallium-map = { path = "../libs/metallium-map" }
 metallium-crypt = { path = "../libs/metallium-crypt" }
-# TLS for HTTPS (stacks live in their own repositories)
-metallium-tls = { path = "../../Metallium-networking/crates/metallium-tls" }
-metallium-http = { path = "../../Metallium-networking/crates/metallium-http" }
+# TLS and HTTP (stacks live in their own repositories). A pinned revision, so a copy of this crate fetched from GitHub has them too; see `[patch]` below.
+metallium-tls = { git = "https://github.com/MetalliumOS/Metallium-networking", rev = "74d79d3" }
+metallium-http = { git = "https://github.com/MetalliumOS/Metallium-networking", rev = "74d79d3" }
+# where the client API sources are (`net`, `tls`, `http` below the SDK's root; see build.rs)
+metallium-net-client = { git = "https://github.com/MetalliumOS/Metallium-networking", rev = "74d79d3" }
 
 # The network programs (tests and tools for the network service) are in the networking repository, checked out next to this one.
 [[bin]]
@@ -31,6 +33,13 @@ path = "../../Metallium-networking/programs/tlstest.rs"
 [[bin]]
 name = "fetch"
 path = "../../Metallium-networking/programs/fetch.rs"
+
+# Built here, the checkout next to this repository is used (a patch counts only for the workspace being built: a program that depends on this crate by path
+# names these two itself if it wants its own checkout).
+[patch."https://github.com/MetalliumOS/Metallium-networking"]
+metallium-tls = { path = "../../Metallium-networking/crates/metallium-tls" }
+metallium-http = { path = "../../Metallium-networking/crates/metallium-http" }
+metallium-net-client = { path = "../../Metallium-networking/crates/metallium-net-client" }
 
 [features]
 # For a program written against Rust's std (the Metallium-std repository): std provides the allocator and the panic handler, and the program's

@@ -48,13 +48,8 @@ pub mod msg;
 pub mod notifications;
 pub mod permissions;
 pub mod picker;
-// the network client API (sockets, name lookup, ping) lives in the networking repository, checked out next to this one
-#[path = "../../../Metallium-networking/client/net.rs"]
-pub mod net;
-#[path = "../../../Metallium-networking/client/tls.rs"]
-pub mod tls;
-#[path = "../../../Metallium-networking/client/http.rs"]
-pub mod http;
+// the network client API (`net`, `tls`, `http`) lives in the networking repository; build.rs writes these `mod`s with the paths it has there
+include!(concat!(env!("OUT_DIR"), "/net_client.rs"));
 pub mod process;
 pub mod random;
 pub mod resources;
