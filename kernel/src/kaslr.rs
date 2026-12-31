@@ -104,7 +104,8 @@ extern "C" fn kaslr_place(dtb: usize) -> usize {
         // (clear of the old image, which is still being read, and of the device tree, which is read after the move)
         let clear_of = |lo: usize, len: usize| at + size <= lo || at >= lo + len;
         let blocks_ok = ((at + size - 1) >> 21) - (at >> 21) < crate::mmu::KERNEL_L3_N; // (`mmu::init` maps the image with one table per 2 MiB block)
-        if blocks_ok && clear_of(start, size) && crate::platform::dtb_span().is_none_or(|(d, n)| clear_of(d, n)) {
+        // (and of what the board keeps for a large contiguous allocation: the image in the middle of it would leave none)
+        if blocks_ok && clear_of(start, size) && crate::platform::dtb_span().is_none_or(|(d, n)| clear_of(d, n)) && crate::platform::kaslr_keep_clear().is_none_or(|(k, n)| clear_of(k, n)) {
             OUTCOME.store(MOVED, Ordering::Relaxed);
             return at;
         }

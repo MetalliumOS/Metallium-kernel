@@ -260,8 +260,9 @@ fn run(cur: usize) -> (u64, Out) {
             const MODEM_ROLE: u8 = 25; // the modem service: the packet-processing block's firmware (a board decides what each coprocessor number is)
             const CAMERA_ROLE: u8 = 28; // the camera service: its streams' SMMU entries
             const MTP_ROLE: u8 = 29; // the file-transfer service: it tells the platform that it has filled or emptied a USB buffer
+            const USB_ROLE: u8 = 30; // a board's USB device driver: a computer on the cable asks for a restart
             let role = task::info(cur).role;
-            if role != AUDIO_ROLE && role != GPU_ROLE && role != MODEM_ROLE && role != CAMERA_ROLE && role != MTP_ROLE {
+            if role != AUDIO_ROLE && role != GPU_ROLE && role != MODEM_ROLE && role != CAMERA_ROLE && role != MTP_ROLE && role != USB_ROLE {
                 Out::Ret(E_PERM)
             } else {
                 Out::Ret(crate::frame::cpu::coproc_start(role, a1))

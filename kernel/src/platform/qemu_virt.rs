@@ -494,9 +494,6 @@ pub fn psci_power(reset: bool) {
     Power::power(reset)
 }
 
-/// Core 0's jiffy tick (10 ms): for hardware that is watched by time; none here.
-pub fn tick() {}
-
 /// Restart into the boot loader's own menu (fastboot). QEMU has no boot loader: this is a plain restart.
 /// No computer on a cable to shut out here.
 pub fn usb_control(_arg: u64) -> i64 {
@@ -546,6 +543,11 @@ pub fn exit_machine(code: u32) {
 
 /// Before anything is set up, right after the first line (a board can wait here for a kernel sent over a serial line).
 pub fn early_boot() {}
+
+/// Nothing on the emulator has to stay in one piece.
+pub fn kaslr_keep_clear() -> Option<(usize, usize)> {
+    None
+}
 
 /// A report on the entropy source, before it is used.
 pub fn entropy_report() {}

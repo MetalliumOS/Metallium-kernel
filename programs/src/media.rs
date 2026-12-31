@@ -19,6 +19,9 @@ const OP_STILL: u64 = 6;
 const OP_FOCUS: u64 = 7;
 /// Buffer `k` of the pool starts at `k * BUF_PITCH` (the service's layout).
 const BUF_PITCH: usize = 0x13_0000;
+/// Where the service leaves the sensor module's tuning in the pool (`metallium_camera::TUNING_OFFSET`), and how much is there to read.
+const TUNING_AT: usize = 0x3F_0000;
+const TUNING_BYTES: usize = 4096;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum CameraError {
@@ -86,14 +89,19 @@ impl Camera {
     pub fn height(&self) -> usize {
         self.height
     }
+    /// The block the service left about its sensor module (`metallium_camera::Tuning::from_bytes` reads it; it says so if there is none).
+    pub fn tuning(&self) -> &[u8] {
+        // SAFETY: the pool is mapped read-only for as long as the camera lives and is larger than this; the service writes the block while it answers OPEN, before this client has the camera.
+        unsafe { core::slice::from_raw_parts((self.pool + TUNING_AT) as *const u8, TUNING_BYTES) }
+    }
     /// Bytes in a row of the packed RAW10 frame.
     pub fn row_bytes(&self) -> usize {
         self.width / 4 * 5
     }
-    /// Set the sensor's exposure (in lines, 1..=780) and analogue gain (the sensor's code: gain = 1024 / (1024 - code), codes 0..=960 are 1x to 16x), for the frames that follow
+    /// Set the sensor's exposure (in lines, 1..=780) and analogue gain (256 is 1x, up to 16x; the service turns it into its sensor's code), for the frames that follow
     /// (a frame or two later). The receiver's test pattern ignores it. Returns whether the service accepted it.
-    pub fn set_exposure(&self, lines: u32, gain_code: u32) -> bool {
-        let (st, r) = crate::call(EP_SLOT, [OP_SET, lines as u64, gain_code as u64]);
+    pub fn set_exposure(&self, lines: u32, gain: u32) -> bool {
+        let (st, r) = crate::call(EP_SLOT, [OP_SET, lines as u64, gain as u64]);
         st >= 0 && r[0] == 0
     }
 
@@ -103,10 +111,10 @@ impl Camera {
         st >= 0 && r[0] == 0
     }
 
-    /// Take a still picture: the sensor changes to its binned 2328x1748 mode, settles with `exposure_lines` (counted as in [`Camera::set_exposure`]) and `gain_code`, and one frame comes back;
+    /// Take a still picture: the sensor changes to its binned mode, settles with `exposure_lines` (counted as in [`Camera::set_exposure`]) and `gain`, and one frame comes back;
     /// the viewfinder mode returns after. Takes about a second, and the viewfinder's frames are gone meanwhile (drop any held [`Frame`] first). The picture stays valid until the next call.
-    pub fn still(&self, exposure_lines: u32, gain_code: u32) -> Option<Still<'_>> {
-        let (st, r) = crate::call(EP_SLOT, [OP_STILL, exposure_lines as u64, gain_code as u64]);
+    pub fn still(&self, exposure_lines: u32, gain: u32) -> Option<Still<'_>> {
+        let (st, r) = crate::call(EP_SLOT, [OP_STILL, exposure_lines as u64, gain as u64]);
         if st < 0 || r[0] != 0 {
             return None;
         }
