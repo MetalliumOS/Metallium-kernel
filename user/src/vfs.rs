@@ -66,9 +66,12 @@ pub const O_WRITE: u64 = 2;
 pub const O_CREATE: u64 = 4;
 pub const O_TRUNC: u64 = 8;
 
-/// Largest file the data store accepts. (An offset near 2^40 would alias another inode's block keys,
-/// and truncating such a file would loop for ever.) The store itself is only a few MiB.
-const MAX_FILE: u64 = 16 << 20;
+/// Largest file the data store accepts: 65,536 blocks, which is what the block number of an undo key holds (`undo_key`). (An offset near 2^40 would also alias another
+/// inode's block keys, and truncating such a file would loop for ever.)
+const MAX_FILE: u64 = 256 << 20;
+/// The store keeps written blocks in memory until a sync, so a long write is synced after this many bytes. Safe between blocks of file data (never inside a commit of the
+/// table): an update cut off after it is rolled back by its journal entry like any other.
+const SYNC_EVERY: u64 = 8 << 20;
 const DATA: usize = 256;
 const MAXIO: usize = 4096 - DATA;
 const BS: usize = 4096;
@@ -550,6 +553,8 @@ struct Datafs {
     meta_hash: Vec<u64>,
     /// The same for the journal blocks after the first (0: empty and never written).
     jhash: Vec<u64>,
+    /// Bytes of file data written since the last sync (`SYNC_EVERY`).
+    unsynced: u64,
 }
 
 fn fnv(b: &[u8]) -> u64 {
@@ -573,6 +578,7 @@ impl Datafs {
             jdirty: false,
             meta_hash: vec![0; META_BLOCKS],
             jhash: vec![0; JOURNAL_BLOCKS],
+            unsynced: 0,
         };
         match lfs_get(META_KEY) {
             Ok(true) => {
@@ -802,6 +808,7 @@ impl Datafs {
             }
         }
         lfs_sync()?;
+        self.unsynced = 0;
         self.meta_hash = hashes;
         self.jhash = jhashes;
         self.dirty = false;
@@ -1047,6 +1054,11 @@ impl Datafs {
             None => self.ents[slot].size = new_size,
         }
         self.dirty = true;
+        self.unsynced += done as u64;
+        if self.unsynced >= SYNC_EVERY {
+            lfs_sync()?;
+            self.unsynced = 0;
+        }
         Ok(done)
     }
 
@@ -1764,6 +1776,41 @@ pub fn program() -> ! {
         r
     });
     println!("[program] TEST file size is bounded (seek past the limit {big:?}, write past it {wr:?}): {}", verdict(big == Err(EINVAL as i64) && wr == Err(ENOSPC as i64)));
+
+    // a long file, past the 16 MiB it once stopped at: written in pieces (the store is synced on the way), a block of it overwritten in place, read back whole.
+    // Only where the disk has room (the test disks are small: DATA_MIB=200 makes one that runs this). Tried again like the runs below if the crash tests cut it off.
+    if v.space().is_ok_and(|(free, _)| free > 60 << 20) {
+        const LEN: u64 = 20 << 20;
+        const PIECE: usize = 64 << 10;
+        let fill = |at: u64, b: &mut [u8], mark: u8| b.iter_mut().enumerate().for_each(|(i, x)| *x = ((at + i as u64) / 4096 + (at + i as u64) % 251) as u8 ^ mark);
+        let attempt = || -> VResult<bool> {
+            let (mut buf, mut want) = (vec![0u8; PIECE], vec![0u8; PIECE]);
+            let fd = v.open("/data/large.bin", O_WRITE | O_CREATE | O_TRUNC)?;
+            for k in 0..LEN / PIECE as u64 {
+                fill(k * PIECE as u64, &mut buf, 0);
+                v.write(fd, &buf)?;
+            }
+            v.close(fd)?;
+            let fd = v.open("/data/large.bin", O_WRITE)?;
+            v.seek(fd, 17 << 20)?;
+            fill(17 << 20, &mut buf, 0x5A);
+            v.write(fd, &buf)?;
+            v.close(fd)?;
+            let (_, size) = v.stat("/data/large.bin")?;
+            let fd = v.open("/data/large.bin", O_READ)?;
+            let mut same = size == LEN;
+            for k in 0..LEN / PIECE as u64 {
+                let at = k * PIECE as u64;
+                fill(at, &mut want, if at == 17 << 20 { 0x5A } else { 0 });
+                same &= v.read(fd, &mut buf)? == PIECE && buf == want;
+            }
+            v.close(fd)?;
+            v.unlink("/data/large.bin")?;
+            Ok(same)
+        };
+        let ok = (0..3).any(|_| attempt() == Ok(true));
+        println!("[program] TEST a file of 20 MiB is written, overwritten in place past 16 MiB and read back: {}", verdict(ok));
+    }
 
     // system-image runs: a sequential read is served from runs, and must give the same bytes as reads that start anywhere, in any order, over two files.
     // (The conductor runs its crash tests at the same time as this task: when the file server is killed in the middle of an attempt, the descriptors are gone and the attempt reads

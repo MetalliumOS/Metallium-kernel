@@ -86,7 +86,7 @@ rather than rely on that (`docs/DESKTOP-INTERFACE.md`).
 A program with `permission = files` has its own directory, `/data/programdata/<id>`, and for the program **that directory is `/data`**: the VFS
 rewrites its paths after refusing `..`, so it cannot name another program's data, the manager's packages or anything else on the data
 partition; `/system` stays readable and read-only. The directory is made when the program first starts and removed when it is
-uninstalled. A program may have at most `quota` files and directories in it (default 12, at most 1024). The manager asks
+uninstalled. A program may have at most `quota` files and directories in it (default 12, at most 1024). A file holds at most 256 MiB. The manager asks
 the VFS to confine the program *after the program is loaded and before it runs its first instruction* (`Command::scope`,
 `metallium_loader::spawn_with`, VFS `SCOPE`, see `docs/ABI.md`), and the VFS accepts that request only from the program's parent. The `fsprog`
 sample checks all of it from inside two programs with the same code.

@@ -32,7 +32,7 @@ const M_IN_END: usize = 7;
 const M_IN_DONE: usize = 8;
 
 /// The largest file the file system takes.
-const MAX_FILE: u64 = 16 << 20;
+const MAX_FILE: u64 = 256 << 20;
 /// Files and folders a home may hold in all (the session service's quota for the user's own programs; the computer gets no more).
 const HOME_ENTRIES: usize = 768;
 
