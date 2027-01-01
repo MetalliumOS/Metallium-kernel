@@ -19,11 +19,12 @@ program!("spawner", |c| {
         loop {
             let mut p = Spawn::new(SLEEPER);
             p.fs = true;
+            p.heap_pages = 1; // (so that it is the sessions that run out, not the budget)
             if spawn(0, &p) < 0 {
                 return n;
             }
             n += 1;
-            if n >= 8 {
+            if n >= 40 {
                 return n;
             }
         }

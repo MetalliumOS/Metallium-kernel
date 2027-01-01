@@ -1148,10 +1148,25 @@ pub fn tests() {
         let q13 = run_with_console3(Req::new().arg(13).heap(400).threads(7), &race, b"").0;
         let q14 = run_with_console3(Req::new().arg(14).heap(200).threads(7).give_masked(1, FACTORY_SLOT as u8, 0xFFFF & !4), &race, b"").0;
         let q15 = run_with_console3(Req::new().arg(15).heap(64).threads(1).give_masked(1, FACTORY_SLOT as u8, 0xFFFF & !4), &race, b"").0;
-        // ... and more than its share of the file-system sessions for the programs it starts (5 of 8; the last 2 are the boot-time tasks')
+        // ... and more than its share of the file-system sessions for the programs it starts: 32 of its own, and never the last 2 of the machine's (those are the
+        // boot-time tasks'). How many are free now is counted by taking them all, which a boot-time task may.
+        let mut held: Vec<i64> = Vec::new();
+        while held.len() < 256 {
+            let t = Req::new().fs().heap(2).go(&sleeper);
+            if t < 0 {
+                break;
+            }
+            held.push(t);
+        }
+        let free = held.len() as i64;
+        for &t in &held {
+            kill(t);
+            wait(t, false);
+        }
+        let share = (free - 2).min(32);
         let t = Req::new().arg(2).budget(3000).give(&[SPAWN_SLOT as u8]).go(&spawner);
         let sessions = if t > 0 { wait(t, false) } else { -1 };
-        println!("[client] TEST one program cannot fill an endpoint's queue (failure bits {q15:#x}) or take more than 5 file sessions for its children (got {sessions}): {}", verdict(q15 == 0 && sessions == 5));
+        println!("[client] TEST one program cannot fill an endpoint's queue (failure bits {q15:#x}) or take more than its share of file sessions for its children (got {sessions} of {free} free, share {share}): {}", verdict(q15 == 0 && sessions == share));
         println!("[client] TEST one program cannot take more than its share of memory objects, capability nodes and endpoints, with threads (failure bits {q12:#x}, {q13:#x}, {q14:#x}): {}", verdict(q12 == 0 && q13 == 0 && q14 == 0));
         // L1: what other tasks hold is shown only to a holder of an Admin capability (the conductor has one)
         let l1 = run_with_console3(Req::new().arg(9).heap(64), &race, b"").0;
@@ -1233,11 +1248,11 @@ pub fn tests() {
         let packed = if t > 0 { wait(t, false) as u64 } else { 0 };
         let (count, err) = (packed & 0xFF, (packed >> 8) as i64);
         println!("[client] TEST a program with a budget of 700 pages starts two default programs and the third is refused for memory, then gets the budget back (started {count}, error -{err}, code {packed:#x}): {}", verdict(count == 2 && err == 8));
-        // at most 8 programs at a time, however small
+        // at most 32 programs at a time, however small
         let t = Req::new().arg(4).heap(300).budget(4000).give(&[SPAWN_SLOT as u8]).go(&quotatest);
         let packed = if t > 0 { wait(t, false) as u64 } else { 0 };
         let (count, err) = (packed & 0xFF, (packed >> 8) as i64);
-        println!("[client] TEST a program may have at most 8 programs at a time, however much budget it has (started {count}, error -{err}): {}", verdict(count == 8 && err == 3));
+        println!("[client] TEST a program may have at most 32 programs at a time, however much budget it has (started {count}, error -{err}): {}", verdict(count == 32 && err == 3));
         // the kernel's side: the cost of a program is charged to its parent's budget, with each loaded page, and refunded when it dies
         let own = q(0, 0, 0, 0);
         let (d0, children0) = (own[3], own[4]);
@@ -1798,7 +1813,11 @@ pub fn tests() {
     // raises their high-water marks, which would eat into those checks' slack (see docs/PROGRAMS.md)
     {
         let (progmgr, progctl) = (load("progmgr"), load("progctl"));
-        let (frames0, nodes0, busy0) = (sysinfo(0)[3], sysinfo(1)[5], live_dynamic());
+        // (the read-only file server keeps the last extents it decompressed, and its heap does not give pages back: what it grows by while the manager loads programs
+        // is its cache, not something left behind)
+        let rofs = (0..28u64).find(|&t| svc(21, 3, t, 0, 0, 0)[1] == u64::from_le_bytes(*b"rofs-ser"));
+        let cache = || rofs.map_or(0, |t| svc(21, 7, t, 0, 0, 0)[1]);
+        let (frames0, nodes0, busy0, cache0) = (sysinfo(0)[3], sysinfo(1)[5], live_dynamic(), cache());
         let ctl = mk();
         // a display endpoint as a session's console gives one, but served by the driver: it stands in for the window service and hears which app the manager puts in front
         let disp = mk();
@@ -1816,7 +1835,8 @@ pub fn tests() {
         destroy(disp as i64);
         sleep(30);
         let (frames1, nodes1, busy1) = (sysinfo(0)[3], sysinfo(1)[5], live_dynamic());
-        println!("[client] TEST nothing is left behind once the program manager is gone (tasks {busy0} -> {busy1}, frames {frames0} -> {frames1}, capability nodes {nodes0} -> {nodes1}): {}", verdict(busy1 == busy0 && frames1 + 8 >= frames0 && nodes1 <= nodes0 + 1));
+        let cached = cache().saturating_sub(cache0);
+        println!("[client] TEST nothing is left behind once the program manager is gone (tasks {busy0} -> {busy1}, frames {frames0} -> {frames1}, capability nodes {nodes0} -> {nodes1}, file server cache +{cached}): {}", verdict(busy1 == busy0 && rofs.is_some() && frames1 + 8 + cached >= frames0 && nodes1 <= nodes0 + 1));
     }
 
 }

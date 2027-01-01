@@ -437,7 +437,7 @@ qemu-test: kernel disk
 	 grep -q "TEST a program that allocates without checking is stopped at its limit.*PASS" build.log && \
 	 grep -q "TEST contiguous allocations count against the program's limit.*PASS" build.log && \
 	 grep -q "TEST a program with a budget of 700 pages starts two default programs.*PASS" build.log && \
-	 grep -q "TEST a program may have at most 8 programs at a time.*PASS" build.log && \
+	 grep -q "TEST a program may have at most 32 programs at a time.*PASS" build.log && \
 	 grep -q "TEST a program costs its heap + budget + 24 pages.*PASS" build.log && \
 	 grep -q "TEST a child's limits can be raised within the parent's budget.*PASS" build.log && \
 	 grep -q "TEST every frame and capability node the memory-limit tests used is back.*PASS" build.log && \

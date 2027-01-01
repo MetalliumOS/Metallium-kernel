@@ -110,11 +110,11 @@ program!("shmtest", |c| {
             if revoke_self(one as u64) < 0 || revoke_self(s) < 0 || quota().held != held0 {
                 return 12;
             }
-            // capability slots run out cleanly
+            // capability slots run out cleanly (a program has 64)
             let mut made = 0;
             let mut err = 0;
-            let mut slots = [0i64; 32];
-            for _ in 0..32 {
+            let mut slots = [0i64; 80];
+            for _ in 0..80 {
                 let r = shm_create(1);
                 if r < 0 {
                     err = r;

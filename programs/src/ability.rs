@@ -153,6 +153,12 @@ pub fn run<A: Ability>(mut a: A, entry: u64) -> u64 {
         // an intent in the mailbox: handled here, then acknowledged so the next one can follow
         let c = intent_counter.load(Ordering::Acquire);
         if c != last_intent && !suspended {
+            // The manager sets the state the sender asked for and then writes the intent, and both may have happened since the state was read above: the
+            // ability is told of that change first (an app brought to the front by an intent must be in front when it handles it).
+            let st = state.load(Ordering::Acquire);
+            if matches!(st, ST_FOREGROUND | ST_BACKGROUND) && st != shown {
+                continue;
+            }
             last_intent = c;
             // SAFETY: `mail` is this entry's mailbox inside the mapped board page (MAIL_SIZE bytes); the manager wrote it before it raised the counter read above (Acquire), and writes the next one only after the acknowledgement.
             let intent = unsafe { crate::intents::read_mailbox(mail) };
