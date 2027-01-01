@@ -1537,6 +1537,10 @@ impl Mgr {
                 let (k, allow) = (((w[0] >> 8) & 0xFF) as usize, (w[0] >> 16) & 1 != 0);
                 let Some(pos) = self.prompts.iter().position(|p| p.0 == id && p.1 as usize == k) else { return [E_STATE, 0, 0] };
                 self.prompts.remove(pos);
+                // (the question put away unanswered: nothing is recorded, and the program's next request asks again)
+                if (w[0] >> 17) & 1 != 0 {
+                    return [OK, 0, 0];
+                }
                 let state = if allow {
                     ASK_ALLOWED
                 } else if answers_of(&id)[k] == ASK_DENIED_ONCE {

@@ -206,6 +206,12 @@ pub fn answer(id: &str, k: usize, allow: bool) -> bool {
     ask([OP_ANSWER | (k as u64) << 8 | (allow as u64) << 16, a, b]).is_some()
 }
 
+/// The question for program `id`'s permission `k` was put away without an answer: nothing is recorded, and the program's next request asks again.
+pub fn dismiss(id: &str, k: usize) -> bool {
+    let (a, b) = pack(id);
+    ask([OP_ANSWER | (k as u64) << 8 | 1 << 17, a, b]).is_some()
+}
+
 /// Where a program's asked-for permission stands (Settings): never asked, allowed, not allowed once (asked again), not allowed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Consent {
