@@ -176,7 +176,7 @@ Not done yet: dates and times, right-to-left layout, the system's own strings (S
 
 **Control endpoint.** `HOME` (50): the app in front goes to the background (SystemUI's home button; `ctl::home()` for a shell client). `FRONT` (55): `[OK, id, id]` of the program in front, `E_STATE` when none is.
 
-**Recents.** `RECENT_AT` (56, launcher and desktop only): the `w1`-th running app, the one in front last first, then the ones that never were: `[OK, task, n]` (`n` its place in `APP_AT`'s order; the task names it to the window service). `APP_CLOSE` (57, the same): end the app as `STOP` does. In the SDK: `apps::recent()` (id, name, task) and `apps::close(id)`. `APP_REMOVE` (73, the same) uninstalls an app that does not run, data and all, or with `w0` bit 8 only says whether it may be (the system's own may not): `apps::remove(id)`, `apps::removable(id)`. `APP_WIDGET` (74, the same) answers what the app's `res/widget` asks of its tile (see *A tile's size and color*). The home screen's long press on an app offers to pin or unpin it, uninstall it, edit the home screen, and "permissions": an `app.settings` intent to Settings with the app's id, which opens that app's page.
+**Recents.** `RECENT_AT` (56, launcher and desktop only): the `w1`-th running app, the one in front last first, then the ones that never were: `[OK, task, n]` (`n` its place in `APP_AT`'s order; the task names it to the window service). `APP_CLOSE` (57, the same): end the app as `STOP` does. In the SDK: `apps::recent()` (id, name, task) and `apps::close(id)`. `APP_REMOVE` (73, the same) uninstalls an app that does not run, data and all, or with `w0` bit 8 only says whether it may be (the system's own may not): `apps::remove(id)`, `apps::removable(id)`. `APP_WIDGET` (74, the same) answers what the app's `res/widget` asks of its tile (see *A tile's size*). The home screen's long press on an app offers to pin or unpin it, uninstall it, edit the home screen, and "permissions": an `app.settings` intent to Settings with the app's id, which opens that app's page.
 
 **Program endpoint.** `TO_BACK` (51): the caller's own UI ability goes to the background (`ctx.move_to_background()`; the window SDK does this when the user goes back from an app's last screen). For the launcher and the desktop only (others get `E_REFUSED`): `APP_AT` (52, `w1 = n`) the n-th installed app (`[OK, id, id]`, `E_NOAPP` past the end; in the order of installation), `APP_NAME` (54) its manifest name (16 bytes at most), `APP_ICON` (72) its icon file, 16 bytes a call (see *An app's icon*; SDK `apps::icon(id)`), `APP_LAUNCH` (53) starts its first UI ability, or brings it to the front when it runs (also out of suspension). In the SDK: `ctx.apps().list()` and `ctx.apps().launch(id)` (`apps::list`/`apps::launch` without a context).
 
@@ -288,7 +288,7 @@ tile::clear(); // the icon and name alone again
 
 `notepad` (Notes) puts the newest notes on its tile.
 
-### A tile's size and color
+### A tile's size
 
 `res/widget` in an app's package (in the sources: `packages/<id>.res/widget`) says how its home tile should be. The line is optional:
 
