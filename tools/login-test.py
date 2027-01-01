@@ -2,9 +2,10 @@
 """Logging in at the desktop's own lock screen, end to end under QEMU (`make login-test DESKTOP=<Metallium-window-service>`): the interactive boot, the window service
 in the screen task with its login screen (docs/DESKTOP-INTERFACE.md, *Logging in*), and this script typing at it through QMP. No other login screen runs in any of it.
 
-  * first boot on a blank data partition (a machine secret: an encrypted volume, no account): the setup screen; passphrases that differ make nothing; a name and the
-    passphrase twice make the administrator and log them in; the session has its own program manager and the desktop starts; no passphrase is on the disk in the clear
-  * second boot on the same disk: the login screen; a wrong passphrase does not log in, the right one does
+  * first boot on a blank data partition (a machine secret: an encrypted volume, no account): the setup screen; passphrases that differ make nothing; the
+    passphrase twice makes the administrator (the account is always `computer`: no name is asked for) and logs them in; the session has its own program manager and the desktop starts; no passphrase is on the disk in the clear
+  * second boot on the same disk: the login screen under its cover (the first key sends the cover off and is typed); a wrong passphrase does not log in,
+    the right one does
   * a locked volume (a passphrase set under one machine secret, booted under another): its passphrase is asked for first; a wrong one does not open it, the right one
     does, and the setup screen follows
   * a damaged volume (its store zeroed behind the header): it says so, and nothing else happens (no login, nothing formatted over)
@@ -18,7 +19,7 @@ DISK = "build-login.img"
 SOCK = "build-login.sock"
 RAM_MIB = 256  # (the window service and the session's desktop)
 HEADER = 4096  # (metallium_crypt::HEADER_LEN: the volume's header, before its store)
-NAME, PASS = "root", "correct-horse-1"
+NAME, PASS = "computer", "correct-horse-1"  # (the owner's account: the screens ask for no name)
 VOLUME_PHRASE = "hunter2-correct horse"  # (what `opt/metallium/only=11` sets: user/src/vfs.rs)
 for n, s in (("1", bytes(range(32))), ("2", bytes(range(32, 64)))):
     open(f"build-login-secret{n}.bin", "wb").write(s)
@@ -120,15 +121,14 @@ b = Boot("first", "1", INTERACTIVE)
 check("a blank machine starts at the window service's setup screen", b.wait("[window-service] the setup screen is up"))
 time.sleep(3)
 b.shot("1-setup")
-b.line(NAME)
 b.line(PASS)
 b.line("something-else")
 time.sleep(3)
-check("passphrases that differ make no account", "account root created" not in b.log())
-# (the name is kept, and the passphrase is the field typed in: both passphrases again)
+check("passphrases that differ make no account", f"account {NAME} created" not in b.log())
+# (the passphrase is the field typed in: both again)
 b.line(PASS)
 b.line(PASS)
-check("a name and the passphrase twice make the administrator", b.wait("[sessiond] account root created (uid 1, the administrator)", 60))
+check("the passphrase twice makes the administrator", b.wait(f"[sessiond] account {NAME} created (uid 1, the administrator)", 60))
 check("and log them in", b.wait("[window-service] logged in at the login screen", 60))
 check("the screen task learns whose session has the screen", b.wait("session 1 has the screen", 60))
 check("the session has its own program manager", b.wait("[progmgr] starting", 120))
@@ -145,13 +145,14 @@ b = Boot("second", "1", INTERACTIVE)
 check("with an account it starts at the login screen", b.wait("[window-service] the login screen is up"))
 time.sleep(3)
 b.shot("3-login")
-b.line(NAME)
+# (the cover is up: the first key sends it off, and is typed)
 b.line("not-the-passphrase")
 time.sleep(6)
 check("a wrong passphrase does not log in", "logged in at the login screen" not in b.log())
 b.shot("4-wrong")
-b.line(PASS)  # (the name stays; the passphrase field is the one typed in)
-check("the right one does", b.wait("[window-service] logged in at the login screen", 60) and b.wait("[sessiond] root logged in", 30))
+b.shot("4b-after-wrong")
+b.line(PASS)
+check("the right one does", b.wait("[window-service] logged in at the login screen", 60) and b.wait(f"[sessiond] {NAME} logged in", 30))
 check("no other login screen ran", b.no_other_login())
 b.stop()
 
