@@ -149,7 +149,7 @@ metallium_app!({ty});
 WINDOW_MANIFEST = """id = {name}
 name = {title}
 version = 0.1.0
-heap_pages = 256
+heap_pages = 1024
 class = interactive
 permission = display
 ability = main ui bin/{name}
