@@ -87,8 +87,10 @@ pub const POWER: u64 = 42;
 pub const GETRANDOM: u64 = 43;
 /// Sleep for `a1` microseconds (not rounded up to the 10 ms scheduler tick): the wake-up is an exact counter deadline.
 pub const SLEEP_US: u64 = 44;
-/// SETTIME(unix_ns): set the wall clock (a machine without a battery-backed clock: the network service sets it from NTP). Only the network service
-/// (role 19) may, or a task that passes an `Admin` capability with `R_POWER` in `a2` (the desktop's screen task, for a date and time the user typed); the value must lie between 2024 and 2100.
+/// SETTIME(unix_ns, cap, how): set the wall clock (a machine without a battery-backed clock: the network service sets it from NTP). Only the network service
+/// (role 19) may, or a task that passes an `Admin` capability with `R_POWER` in `a2` (the session service, for the time it kept or one the user typed); the
+/// value must lie between 2024 and 2100. `a3`: 0 set it; 1 set it by hand and hold it (`a1` 0: hold what it is), 2 let it go again. While held (`CLOCK` op
+/// 2 tells) the network service is refused (`E_PERM`). 1 and 2 take the capability.
 pub const SETTIME: u64 = 45;
 /// DEVICE_SECRET() -> 0 and 32 bytes in x1..x4: a secret that belongs to this machine (a chip's unique value; QEMU: the fw_cfg file `opt/metallium/device-secret`), the
 /// one thing that opens an encrypted data volume without anyone typing a passphrase. Only the data store server (role 6) may ask (`E_PERM`); `E_NOSYS` if the machine has none.
@@ -246,6 +248,7 @@ fn run(cur: usize) -> (u64, Out) {
         CLOCK => match a1 {
             0 => Out::Ret(timer::now_ns() as i64),
             1 => timer::wall_ns().map_or(Out::Ret(E_NOSYS), |ns| Out::Ret(ns as i64)),
+            2 => Out::Ret(timer::wall_held() as i64),
             _ => Out::Ret(E_INVAL),
         },
         SLEEP_US => {
@@ -295,13 +298,30 @@ fn run(cur: usize) -> (u64, Out) {
             const NETD_ROLE: u8 = 19;
             const Y2024: u64 = 1_704_067_200;
             const Y2100: u64 = 4_102_444_800;
-            if task::info(cur).role != NETD_ROLE && lookup(cur, a2, Kind::Admin, R_POWER).is_err() {
-                Out::Ret(E_PERM)
-            } else if !(Y2024 * 1_000_000_000..Y2100 * 1_000_000_000).contains(&a1) {
-                Out::Ret(E_INVAL)
-            } else {
-                timer::set_wall(a1);
-                Out::Ret(0)
+            let netd = task::info(cur).role == NETD_ROLE;
+            let cap = lookup(cur, a2, Kind::Admin, R_POWER).is_ok();
+            let in_range = (Y2024 * 1_000_000_000..Y2100 * 1_000_000_000).contains(&a1);
+            match a3 {
+                _ if !netd && !cap => Out::Ret(E_PERM),
+                1 | 2 if !cap => Out::Ret(E_PERM),
+                0 if !cap && timer::wall_held() => Out::Ret(E_PERM),
+                1 if a1 == 0 => {
+                    timer::hold_wall(true);
+                    Out::Ret(0)
+                }
+                0 | 1 if !in_range => Out::Ret(E_INVAL),
+                0 | 1 => {
+                    timer::set_wall(a1);
+                    if a3 == 1 {
+                        timer::hold_wall(true);
+                    }
+                    Out::Ret(0)
+                }
+                2 => {
+                    timer::hold_wall(false);
+                    Out::Ret(0)
+                }
+                _ => Out::Ret(E_INVAL),
             }
         }
         DEVICE_SECRET => {

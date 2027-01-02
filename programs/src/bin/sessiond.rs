@@ -92,11 +92,18 @@ const CONSOLE_ROLE: u64 = 13;
 /// The machine's time (a console only). Action (bits 8..16 of w0) 0: `w1` = the count of a clock that only counts (`proto::input::CLOCK_COUNTER`, which
 /// the console hears from the input driver; 0: the machine has none). The seconds to add to it to have the time of day are kept here: while no wall clock
 /// is set, it is set from the two; once it is, however it was set, the kept seconds are kept right. Reply `[OK, set now, time zone]`: the zone kept here
-/// for the whole machine. Action 1: keep `w1` as the zone. Here and not in the console, which has no right to set the clock before anybody is logged in.
+/// for the whole machine. Bit 1 of the middle word: the time is set by hand. Action 1: keep `w1` as the zone. Action 2: `w1` = 1 the time comes from the
+/// network, 0 it is set by hand from now on (the kernel holds it, and does so again at each start). Action 3: set the time by hand to `w1` seconds since 1970.
+/// Here and not in the console, which has no right to set the clock before anybody is logged in.
 const OP_CLOCK: u64 = 21;
 /// (the root of `/data`, which no program reaches)
 const CLOCK_FILE: &str = "/data/clock-offset";
 const ZONE_FILE: &str = "/data/time-zone";
+/// There while the time is set by hand.
+const MANUAL_FILE: &str = "/data/time-by-hand";
+/// `SETTIME`'s third argument.
+const TIME_BY_HAND: u64 = 1;
+const TIME_LET_GO: u64 = 2;
 /// The consoles of the other ttys (a second user's): they show the time as the first one does.
 const TTY_CONSOLE_ROLE: u64 = 22;
 const OP_CHILD: u64 = 19;
@@ -418,6 +425,14 @@ impl Svc {
         }
     }
 
+    /// A time set by hand stays so over a restart: held before the network is up.
+    fn restore_clock() {
+        if fs::read_to_string(MANUAL_FILE).is_ok() {
+            svc(SYS_SETTIME, 0, ADMIN, TIME_BY_HAND, 0, 0);
+            println!("[sessiond] the time is set by hand");
+        }
+    }
+
     fn set_usb(&mut self, sender: u64, on: bool) -> [u64; 3] {
         if svc(SYSINFO, 3, sender, 0, 0, 0)[5] != CONSOLE_ROLE {
             return [E_BAD, 0, 0];
@@ -438,25 +453,37 @@ impl Svc {
             let ok = fs::write(ZONE_FILE, format!("{arg}\n").as_bytes()).is_ok() && fs::sync().is_ok();
             return [if ok { OK } else { E_BAD }, 0, arg];
         }
+        if action == 2 {
+            let by_hand = arg == 0;
+            let kept = if by_hand { fs::write(MANUAL_FILE, b"1\n").is_ok() } else { fs::read_to_string(MANUAL_FILE).is_err() || fs::remove_file(MANUAL_FILE).is_ok() };
+            let held = svc(SYS_SETTIME, 0, ADMIN, if by_hand { TIME_BY_HAND } else { TIME_LET_GO }, 0, 0)[0] == 0;
+            return [if kept && held && fs::sync().is_ok() { OK } else { E_BAD }, 0, 0];
+        }
+        let by_hand = fs::read_to_string(MANUAL_FILE).is_ok();
+        if action == 3 {
+            let set = by_hand && svc(SYS_SETTIME, arg.saturating_mul(1_000_000_000), ADMIN, TIME_BY_HAND, 0, 0)[0] == 0;
+            return [if set { OK } else { E_BAD }, 0, 0];
+        }
         let zone = fs::read_to_string(ZONE_FILE).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+        let hand = (by_hand as u64) << 1;
         if action != 0 || arg == 0 {
-            return [if action == 0 { OK } else { E_BAD }, 0, zone];
+            return [if action == 0 { OK } else { E_BAD }, hand, zone];
         }
         let kept = fs::read_to_string(CLOCK_FILE).ok().and_then(|s| s.trim().parse::<u64>().ok());
         let wall = svc(SYS_CLOCK, 1, 0, 0, 0, 0)[0] as i64;
         if wall <= 0 {
-            let Some(offset) = kept else { return [OK, 0, zone] };
+            let Some(offset) = kept else { return [OK, hand, zone] };
             let ns = offset.saturating_add(arg).saturating_mul(1_000_000_000);
             let set = svc(SYS_SETTIME, ns, ADMIN, 0, 0, 0)[0] == 0;
             println!("[sessiond] the clock set from the machine's count: {}", if set { "done" } else { "refused" });
-            return [OK, set as u64, zone];
+            return [OK, set as u64 | hand, zone];
         }
         // (a second or two either way is the reading's own grain: not written again for that)
-        let Some(offset) = (wall as u64 / 1_000_000_000).checked_sub(arg) else { return [OK, 0, zone] };
+        let Some(offset) = (wall as u64 / 1_000_000_000).checked_sub(arg) else { return [OK, hand, zone] };
         if kept.is_none_or(|k| k.abs_diff(offset) > 2) && !(fs::write(CLOCK_FILE, format!("{offset}\n").as_bytes()).is_ok() && fs::sync().is_ok()) {
-            return [E_BAD, 0, zone];
+            return [E_BAD, hand, zone];
         }
-        [OK, 0, zone]
+        [OK, hand, zone]
     }
 
     fn keep_logs(&mut self, sender: u64, action: u64) -> [u64; 3] {
@@ -989,6 +1016,7 @@ program!("sessiond", |_c| {
     let mut svc = Svc { accounts: Svc::load(), sessions: Vec::new(), next_session: 0, pending: None, resetting: None, last: Svc::load_last(), looks: Svc::load_looks(), theme: Svc::load_theme(), theme_half: None, netconf: Svc::load_netconf(), restart: false, apps_told: None };
     println!("[sessiond] up: {} account(s)", svc.accounts.len());
     Svc::restore_usb();
+    Svc::restore_clock();
     let ctl = Endpoint(0);
     loop {
         match ctl.recv() {

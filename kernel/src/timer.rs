@@ -7,7 +7,7 @@
 //! do not all enter the kernel at once); core 0's drives the async-call timeouts.
 use crate::smp::MAX_CPUS;
 use core::arch::asm;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub const TIMER_PPI: u32 = 30;
 pub const HZ: u64 = 100;
@@ -59,6 +59,17 @@ pub fn now_ns() -> u64 {
 
 /// `wall = WALL_OFFSET_NS + now_ns()`, set once at boot from the real-time clock (0 = the platform has none).
 static WALL_OFFSET_NS: AtomicU64 = AtomicU64::new(0);
+
+/// The wall clock was set by hand and stays so: the network's time is refused (`SETTIME`).
+static WALL_HELD: AtomicBool = AtomicBool::new(false);
+
+pub fn hold_wall(held: bool) {
+    WALL_HELD.store(held, Ordering::Relaxed);
+}
+
+pub fn wall_held() -> bool {
+    WALL_HELD.load(Ordering::Relaxed)
+}
 
 /// Set the wall clock to `unix_ns` nanoseconds since 1970 (from network time): the offset to the monotonic clock is what is stored.
 pub fn set_wall(unix_ns: u64) {
