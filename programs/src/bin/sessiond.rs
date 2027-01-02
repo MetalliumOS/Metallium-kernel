@@ -89,13 +89,16 @@ const OP_LOGS: u64 = 18;
 const LOGS_FILE: &str = "/data/keep-logs";
 /// The console's role: the screen task.
 const CONSOLE_ROLE: u64 = 13;
-/// The clock of a machine whose own clock only counts (`proto::input::CLOCK_COUNTER`; the console only, which hears the count from the input driver):
-/// `w1` = the count. The seconds to add to it to have the time of day are kept here: while no wall clock is set, it is set from the two (reply
-/// `[OK, 1, 0]`); once it is, however it was set, the kept seconds are kept right (`[OK, 0, 0]`). Here and not in the console, which has no right to
-/// set the clock before anybody is logged in.
+/// The machine's time (a console only). Action (bits 8..16 of w0) 0: `w1` = the count of a clock that only counts (`proto::input::CLOCK_COUNTER`, which
+/// the console hears from the input driver; 0: the machine has none). The seconds to add to it to have the time of day are kept here: while no wall clock
+/// is set, it is set from the two; once it is, however it was set, the kept seconds are kept right. Reply `[OK, set now, time zone]`: the zone kept here
+/// for the whole machine. Action 1: keep `w1` as the zone. Here and not in the console, which has no right to set the clock before anybody is logged in.
 const OP_CLOCK: u64 = 21;
 /// (the root of `/data`, which no program reaches)
 const CLOCK_FILE: &str = "/data/clock-offset";
+const ZONE_FILE: &str = "/data/time-zone";
+/// The consoles of the other ttys (a second user's): they show the time as the first one does.
+const TTY_CONSOLE_ROLE: u64 = 22;
 const OP_CHILD: u64 = 19;
 const OP_APPS: u64 = 20;
 /// What can be taken from a child's account (a bit set: not allowed); 2 (installing from storage), 16 (uninstalling) and 32 (changing app permissions) are the program manager's alone to know.
@@ -426,25 +429,34 @@ impl Svc {
         [if ok && fs::sync().is_ok() { OK } else { E_BAD }, 0, 0]
     }
 
-    fn keep_clock(&mut self, sender: u64, counter: u64) -> [u64; 3] {
-        if svc(SYSINFO, 3, sender, 0, 0, 0)[5] != CONSOLE_ROLE {
+    fn keep_clock(&mut self, sender: u64, action: u64, arg: u64) -> [u64; 3] {
+        let role = svc(SYSINFO, 3, sender, 0, 0, 0)[5];
+        if role != CONSOLE_ROLE && role != TTY_CONSOLE_ROLE {
             return [E_BAD, 0, 0];
+        }
+        if action == 1 {
+            let ok = fs::write(ZONE_FILE, format!("{arg}\n").as_bytes()).is_ok() && fs::sync().is_ok();
+            return [if ok { OK } else { E_BAD }, 0, arg];
+        }
+        let zone = fs::read_to_string(ZONE_FILE).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+        if action != 0 || arg == 0 {
+            return [if action == 0 { OK } else { E_BAD }, 0, zone];
         }
         let kept = fs::read_to_string(CLOCK_FILE).ok().and_then(|s| s.trim().parse::<u64>().ok());
         let wall = svc(SYS_CLOCK, 1, 0, 0, 0, 0)[0] as i64;
         if wall <= 0 {
-            let Some(offset) = kept else { return [OK, 0, 0] };
-            let ns = offset.saturating_add(counter).saturating_mul(1_000_000_000);
+            let Some(offset) = kept else { return [OK, 0, zone] };
+            let ns = offset.saturating_add(arg).saturating_mul(1_000_000_000);
             let set = svc(SYS_SETTIME, ns, ADMIN, 0, 0, 0)[0] == 0;
             println!("[sessiond] the clock set from the machine's count: {}", if set { "done" } else { "refused" });
-            return [OK, set as u64, 0];
+            return [OK, set as u64, zone];
         }
         // (a second or two either way is the reading's own grain: not written again for that)
-        let Some(offset) = (wall as u64 / 1_000_000_000).checked_sub(counter) else { return [OK, 0, 0] };
+        let Some(offset) = (wall as u64 / 1_000_000_000).checked_sub(arg) else { return [OK, 0, zone] };
         if kept.is_none_or(|k| k.abs_diff(offset) > 2) && !(fs::write(CLOCK_FILE, format!("{offset}\n").as_bytes()).is_ok() && fs::sync().is_ok()) {
-            return [E_BAD, 0, 0];
+            return [E_BAD, 0, zone];
         }
-        [OK, 0, 0]
+        [OK, 0, zone]
     }
 
     fn keep_logs(&mut self, sender: u64, action: u64) -> [u64; 3] {
@@ -858,7 +870,7 @@ impl Svc {
             OP_USB_SET => self.set_usb(sender, (w[0] >> 8) & 1 != 0),
             OP_FILES => self.usb_files(sender, (w[0] >> 8) & 0xFF),
             OP_LOGS => self.keep_logs(sender, (w[0] >> 8) & 0xFF),
-            OP_CLOCK => self.keep_clock(sender, w[1]),
+            OP_CLOCK => self.keep_clock(sender, (w[0] >> 8) & 0xFF, w[1]),
             OP_LOOK_OF => {
                 let mut raw = [0u8; 16];
                 raw[..8].copy_from_slice(&w[1].to_le_bytes());
