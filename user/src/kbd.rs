@@ -617,6 +617,8 @@ pub fn kbd_driver() -> ! {
             POWER_STATUS => reply([0, 0, 0]),
             // (a machine without a vibration motor; the phone's build replaces this line with its haptics driver's answer)
             VIBRATE => reply([1, 0, 0]),
+            // (a machine whose real-time clock tells the time itself has no counter to add to; the phone's build replaces this line with its power chip's)
+            CLOCK_COUNTER => reply([0, 0, 0]),
             INPUT_TTYS => {
                 // tty 0 is the screen task's (role 13: it is not assigned a tty, its input is tty 0's)
                 let mut w = [0u64; 3];

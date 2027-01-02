@@ -89,6 +89,13 @@ const OP_LOGS: u64 = 18;
 const LOGS_FILE: &str = "/data/keep-logs";
 /// The console's role: the screen task.
 const CONSOLE_ROLE: u64 = 13;
+/// The clock of a machine whose own clock only counts (`proto::input::CLOCK_COUNTER`; the console only, which hears the count from the input driver):
+/// `w1` = the count. The seconds to add to it to have the time of day are kept here: while no wall clock is set, it is set from the two (reply
+/// `[OK, 1, 0]`); once it is, however it was set, the kept seconds are kept right (`[OK, 0, 0]`). Here and not in the console, which has no right to
+/// set the clock before anybody is logged in.
+const OP_CLOCK: u64 = 21;
+/// (the root of `/data`, which no program reaches)
+const CLOCK_FILE: &str = "/data/clock-offset";
 const OP_CHILD: u64 = 19;
 const OP_APPS: u64 = 20;
 /// What can be taken from a child's account (a bit set: not allowed); 2 (installing from storage), 16 (uninstalling) and 32 (changing app permissions) are the program manager's alone to know.
@@ -101,6 +108,8 @@ const MAX_APPS: usize = 64;
 /// The admin capability's slot here (`R_FREEZE` to hand on, `R_POWER` for the switch).
 const ADMIN: u64 = 7;
 const SYS_POWER: u64 = 42;
+const SYS_CLOCK: u64 = 34;
+const SYS_SETTIME: u64 = 45;
 /// There when the switch is on (the root of `/data`, which no program reaches).
 const USB_FILE: &str = "/data/usb-control";
 const NETD_ROLE: u64 = 19;
@@ -415,6 +424,27 @@ impl Svc {
         }
         let ok = if on { fs::write(USB_FILE, b"1\n").is_ok() } else { fs::read_to_string(USB_FILE).is_err() || fs::remove_file(USB_FILE).is_ok() };
         [if ok && fs::sync().is_ok() { OK } else { E_BAD }, 0, 0]
+    }
+
+    fn keep_clock(&mut self, sender: u64, counter: u64) -> [u64; 3] {
+        if svc(SYSINFO, 3, sender, 0, 0, 0)[5] != CONSOLE_ROLE {
+            return [E_BAD, 0, 0];
+        }
+        let kept = fs::read_to_string(CLOCK_FILE).ok().and_then(|s| s.trim().parse::<u64>().ok());
+        let wall = svc(SYS_CLOCK, 1, 0, 0, 0, 0)[0] as i64;
+        if wall <= 0 {
+            let Some(offset) = kept else { return [OK, 0, 0] };
+            let ns = offset.saturating_add(counter).saturating_mul(1_000_000_000);
+            let set = svc(SYS_SETTIME, ns, ADMIN, 0, 0, 0)[0] == 0;
+            println!("[sessiond] the clock set from the machine's count: {}", if set { "done" } else { "refused" });
+            return [OK, set as u64, 0];
+        }
+        // (a second or two either way is the reading's own grain: not written again for that)
+        let Some(offset) = (wall as u64 / 1_000_000_000).checked_sub(counter) else { return [OK, 0, 0] };
+        if kept.is_none_or(|k| k.abs_diff(offset) > 2) && !(fs::write(CLOCK_FILE, format!("{offset}\n").as_bytes()).is_ok() && fs::sync().is_ok()) {
+            return [E_BAD, 0, 0];
+        }
+        [OK, 0, 0]
     }
 
     fn keep_logs(&mut self, sender: u64, action: u64) -> [u64; 3] {
@@ -828,6 +858,7 @@ impl Svc {
             OP_USB_SET => self.set_usb(sender, (w[0] >> 8) & 1 != 0),
             OP_FILES => self.usb_files(sender, (w[0] >> 8) & 0xFF),
             OP_LOGS => self.keep_logs(sender, (w[0] >> 8) & 0xFF),
+            OP_CLOCK => self.keep_clock(sender, w[1]),
             OP_LOOK_OF => {
                 let mut raw = [0u8; 16];
                 raw[..8].copy_from_slice(&w[1].to_le_bytes());

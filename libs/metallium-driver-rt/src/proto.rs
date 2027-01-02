@@ -213,6 +213,11 @@ pub mod input {
     /// Vibrate the machine's vibration motor (a phone's haptics): `w1` = how long in milliseconds (0 stops it; the hardware's longest run is about four seconds), `w2` = strength in percent (1..=100). Reply `[status, played_ms, 0]`: status 0 done (`played_ms` what it will play), 1 this machine has no vibration motor or it did
     /// not answer, 3 a bad argument. Any task may ask (a driver's rate limit is the driver's). Added without a version change, like `POWER_STATUS`.
     pub const VIBRATE: u64 = 78;
+    /// A clock of the machine that keeps counting while the machine is off, but cannot be set to the time of day (a phone's power chip has one, fed by the
+    /// battery): how far it has counted. Reply `[has, seconds, 0]`: `has` 1 if the driver has such a clock and it runs, 0 if not (the rest is zero). Whoever keeps
+    /// the time adds what it remembers of the difference (the time of day was `seconds` + that much when the network last told it), and so knows the time at the
+    /// next start before any network does. Any task may ask. Added without a version change, like `POWER_STATUS`: a driver that does not know it answers zeros.
+    pub const CLOCK_COUNTER: u64 = 80;
     /// Values of the state field of `POWER_STATUS`.
     pub mod power {
         pub const UNKNOWN: u64 = 0;
