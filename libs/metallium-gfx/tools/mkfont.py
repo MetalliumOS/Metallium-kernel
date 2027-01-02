@@ -2,7 +2,7 @@
 """Rasterise Creato Display (fonts/, SIL Open Font License 1.1: fonts/OFL-CreatoDisplay.txt) into src/font_data.rs, the faces of src/typeface.rs.
 
 Each face is one weight at one size, chosen so that its line box (ascent and descent) is the one the faces had before (IBM Plex Sans), so layouts stay where
-they were. Glyphs are printable ASCII (the clock's DIGITS: 0-9 and ':'), anti-aliased, 4-bit coverage, two pixels per byte, low nibble first; each glyph's
+they were. Glyphs are printable ASCII (the faces apps write in: also the letters of western Europe and the euro sign; the clock's DIGITS: 0-9 and ':'), anti-aliased, 4-bit coverage, two pixels per byte, low nibble first; each glyph's
 bitmap is cropped to its ink (`bx`, `by`: its offset from the pen and from the line box's top). The monospaced face is IBM Plex Mono, in src/font_mono.rs.
 
 Needs Pillow (with FreeType). Run from anywhere: python3 libs/metallium-gfx/tools/mkfont.py
@@ -29,12 +29,23 @@ FACES = [
 ]
 
 
-def face(path, size, first, last):
+# The faces apps write text in also have the letters of western European languages (and a few marks), and the euro sign.
+WIDER = {"CAPTION", "BODY", "TITLE", "LARGE"}
+MORE = {0xA1, 0xA3, 0xA5, 0xB0, 0xB7, 0xBF} | set(range(0xC0, 0x100))
+EXTRA = "€"
+
+
+def face(path, size, first, last, only=None):
     ft = ImageFont.truetype(path, size)
     ascent, descent = ft.getmetrics()
     glyphs, data = [], []
-    for c in range(first, last + 1):
-        ch = chr(c)
+    chars = [chr(c) for c in range(first, last + 1)] if only is None else list(only)
+    for ch in chars:
+        c = ord(ch)
+        if only is None and c > 126 and c not in MORE:
+            # (a gap: no advance and no bitmap, which typeface.rs takes for no glyph)
+            glyphs.append((0, 0, 0, 0, 0, len(data)))
+            continue
         adv = round(ft.getlength(ch) * 16)
         im, (ox, oy) = ft.getmask2(ch, mode="L")
         w, h = im.size
@@ -62,10 +73,19 @@ def main():
         "",
     ]
     for name, weight, size, first, last in FACES:
-        ascent, descent, glyphs, data = face(os.path.join(FONTS, f"CreatoDisplay-{weight}.otf"), size, first, last)
+        path = os.path.join(FONTS, f"CreatoDisplay-{weight}.otf")
+        ascent, descent, glyphs, data = face(path, size, first, 255 if name in WIDER else last)
+        extra = []
+        if name in WIDER:
+            _, _, more, bits = face(path, size, first, last, only=EXTRA)
+            extra = [(ch, (*g[:5], g[5] + len(data))) for ch, g in zip(EXTRA, more)]
+            data = data + bits
         out += [f"pub static {name}: Face = Face {{", f"    ascent: {ascent},", f"    descent: {descent},", f"    first: {first},", "    glyphs: &["]
         for adv, bx, by, w, h, off in glyphs:
             out.append(f"        Glyph {{ adv: {adv}, bx: {bx}, by: {by}, w: {w}, h: {h}, off: {off} }},")
+        out += ["    ],", "    extra: &["]
+        for ch, (adv, bx, by, w, h, off) in extra:
+            out.append(f"        ('{ch}', Glyph {{ adv: {adv}, bx: {bx}, by: {by}, w: {w}, h: {h}, off: {off} }}),")
         out += ["    ],", "    data: &["]
         for i in range(0, len(data), 32):
             out.append("        " + ", ".join(str(b) for b in data[i:i + 32]) + ",")

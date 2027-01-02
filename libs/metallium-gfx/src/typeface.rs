@@ -21,6 +21,8 @@ pub struct Face {
     pub descent: i32,
     pub first: u8,
     pub glyphs: &'static [Glyph],
+    /// Glyphs of characters outside the run from `first`.
+    pub extra: &'static [(char, Glyph)],
     pub data: &'static [u8],
 }
 
@@ -31,7 +33,8 @@ impl Face {
     pub fn glyph(&self, ch: char) -> Option<&Glyph> {
         let c = ch as u32;
         let i = c.checked_sub(self.first as u32)? as usize;
-        self.glyphs.get(i)
+        // (an entry with no advance and no bitmap is a gap in the run)
+        self.glyphs.get(i).filter(|g| g.adv != 0 || g.w != 0).or_else(|| self.extra.iter().find(|e| e.0 == ch).map(|e| &e.1))
     }
 
     /// A character without a glyph is drawn as the replacement box's advance.
@@ -84,13 +87,14 @@ impl Canvas<'_> {
                     for row in r0..r1 {
                         let py = gy + row;
                         let base = (row * w) as usize;
-                        let o = (py * self.stride + gx) as usize;
+                        // (negative for a glyph hanging over the left edge of the top row: the column is added before it is made an index)
+                        let o = py * self.stride + gx;
                         for col in c0..c1 {
                             let i = base + col as usize;
                             let byte = face.data[g.off as usize + i / 2];
                             let nib = (if i % 2 == 0 { byte & 15 } else { byte >> 4 }) as usize;
                             if nib != 0 {
-                                let p = &mut self.px[o + col as usize];
+                                let p = &mut self.px[(o + col) as usize];
                                 *p = blend(*p, color, cov_of[nib]);
                             }
                         }
